@@ -1,6 +1,6 @@
 import type { CompanySettings, Order } from '@/types';
 import type { Lang } from '@/i18n';
-import { getDueAmount, getPaidAmount } from './format';
+import { formatCompactItemCode, getPaymentBreakdown } from './format';
 import { getMediaUrl } from './supabase';
 
 function esc(s: unknown): string {
@@ -32,6 +32,7 @@ export function buildOrdersPrintHtml(params: {
   let totalPcs = 0;
   let totalAmount = 0;
   let totalAdvance = 0;
+  let totalCod = 0;
   let totalDue = 0;
   const statusCounts = { pending: 0, confirmed: 0, delivered: 0, cancelled: 0 };
 
@@ -62,25 +63,21 @@ export function buildOrdersPrintHtml(params: {
   const rowsHtml = orders
     .map((o, idx) => {
       statusCounts[o.status] = (statusCounts[o.status] || 0) + 1;
-      const paid = getPaidAmount(o);
-      const due = getDueAmount(o);
+      const { advancePaid, codCollected, dueAmount } = getPaymentBreakdown(o);
       totalAmount += Number(o.total) || 0;
-      totalAdvance += paid;
-      totalDue += due;
+      totalAdvance += advancePaid;
+      totalCod += codCollected;
+      totalDue += dueAmount;
 
-      const itemsList = (o.items || []).map((it) => {
+      const compactCodes = (o.items || []).map((it) => {
         if (it.kind !== 'return') totalPcs += Number(it.qty) || 0;
-        const vr = it.variant ? ` (${it.variant})` : '';
-        const sz = it.size ? ` · ${it.size}` : '';
-        const ret = it.kind === 'return' ? (isBn ? ' ↩ফেরত' : ' ↩Ret') : '';
-        return `${esc(it.name)}${esc(vr)}${esc(sz)} × ${it.qty}${ret}`;
+        return `<span class="code-chip">${esc(formatCompactItemCode(it))}</span>`;
       });
 
       const dt = new Date(o.created_at);
       const dateStr = dt.toLocaleDateString('en-GB', {
         day: '2-digit',
         month: 'short',
-        year: '2-digit',
       });
       const timeStr = dt.toLocaleTimeString('en-US', {
         hour: '2-digit',
@@ -91,36 +88,37 @@ export function buildOrdersPrintHtml(params: {
       const sourceLabel = esc(SOURCE_LABELS[o.source] || o.source);
 
       return `<tr style="${zebra}">
-        <td class="num bold">#${o.order_no > 0 ? o.order_no : 'Q'}</td>
-        <td class="num">${dateStr}<br><span class="sub">${timeStr}</span></td>
+        <td class="num bold nowrap">#${o.order_no > 0 ? o.order_no : 'Q'}</td>
+        <td class="num nowrap">${dateStr}<br><span class="sub">${timeStr}</span></td>
         <td><strong>${esc(o.name)}</strong><br><span class="sub num">${esc(o.phone)}</span></td>
         <td>${esc(o.address)}${o.notes ? `<br><span class="sub">Note: ${esc(o.notes)}</span>` : ''}</td>
-        <td>${itemsList.join('<br>')}</td>
-        <td><strong>${staffName}</strong><br><span class="sub">${sourceLabel}</span></td>
-        <td class="right num">
+        <td class="codes-cell">${compactCodes.join(' ')}</td>
+        <td class="nowrap"><strong>${staffName}</strong><br><span class="sub">${sourceLabel}</span></td>
+        <td class="right num nowrap">
           <strong>৳${o.total}</strong>
-          ${paid > 0 ? `<br><span class="sub">Adv: ৳${paid}</span>` : ''}
-          ${due > 0 ? `<br><span class="bold">Due: ৳${due}</span>` : ''}
+          ${advancePaid > 0 ? `<br><span class="sub">Adv: ৳${advancePaid}</span>` : ''}
+          ${codCollected > 0 ? `<br><span class="sub">COD: ৳${codCollected}</span>` : ''}
+          ${dueAmount > 0 ? `<br><span class="bold">Due: ৳${dueAmount}</span>` : ''}
         </td>
-        <td class="center bold">${esc(statusText(o.status))}<br><span class="sub">${esc(payText(o))}</span></td>
+        <td class="center bold nowrap">${esc(statusText(o.status))}<br><span class="sub">${esc(payText(o))}</span></td>
       </tr>`;
     })
     .join('');
 
   const logoUrl = getMediaUrl(company.logo_path);
   const logoHtml = logoUrl
-    ? `<img src="${esc(logoUrl)}" crossorigin="anonymous" alt="Logo" style="height:34px;width:34px;object-fit:contain;border-radius:4px;" />`
+    ? `<img src="${esc(logoUrl)}" crossorigin="anonymous" alt="Logo" style="height:32px;width:32px;object-fit:contain;border-radius:4px;" />`
     : '';
 
   const printedAt = new Date().toLocaleString(isBn ? 'bn-BD' : 'en-GB');
   const headers = `<tr>
     <th style="width:7%">#</th>
-    <th style="width:10%">${isBn ? 'তারিখ' : 'Date'}</th>
+    <th style="width:9%">${isBn ? 'তারিখ' : 'Date'}</th>
     <th style="width:16%">${isBn ? 'কাস্টমার' : 'Customer'}</th>
-    <th style="width:19%">${isBn ? 'ঠিকানা' : 'Address'}</th>
-    <th style="width:20%">${isBn ? 'প্রোডাক্ট' : 'Items'}</th>
-    <th style="width:10%">${isBn ? 'স্টাফ / এন্ট্রি' : 'Staff / Added By'}</th>
-    <th class="right" style="width:9%">${isBn ? 'বিল' : 'Bill'}</th>
+    <th style="width:21%">${isBn ? 'ঠিকানা' : 'Address'}</th>
+    <th style="width:18%">${isBn ? 'কোড ও সাইজ' : 'Codes'}</th>
+    <th style="width:10%">${isBn ? 'স্টাফ' : 'Added By'}</th>
+    <th class="right" style="width:10%">${isBn ? 'বিল' : 'Bill'}</th>
     <th class="center" style="width:9%">${isBn ? 'স্ট্যাটাস' : 'Status'}</th>
   </tr>`;
 
@@ -137,27 +135,27 @@ export function buildOrdersPrintHtml(params: {
           background: #ffffff;
           color: #000000;
           font-family: 'Noto Sans Bengali', system-ui, -apple-system, sans-serif;
-          font-size: 8.5pt;
-          line-height: 1.32;
+          font-size: 8.2pt;
+          line-height: 1.28;
         }
         .sheet {
           width: 100%;
           max-width: 100%;
-          padding: 10px;
+          padding: 8px;
         }
         .header {
           display: flex;
           justify-content: space-between;
           align-items: center;
           border-bottom: 2px solid #000000;
-          padding-bottom: 7px;
-          margin-bottom: 8px;
+          padding-bottom: 6px;
+          margin-bottom: 7px;
           gap: 10px;
         }
-        .brand-wrap { display: flex; align-items: center; gap: 9px; }
-        .brand-title { font-size: 14.5pt; font-weight: 800; color: #000000; margin: 0; }
-        .brand-sub { font-size: 8pt; color: #000000; margin-top: 1px; }
-        .meta { text-align: right; font-size: 8pt; color: #000000; }
+        .brand-wrap { display: flex; align-items: center; gap: 8px; }
+        .brand-title { font-size: 14pt; font-weight: 800; color: #000000; margin: 0; }
+        .brand-sub { font-size: 7.8pt; color: #000000; margin-top: 1px; }
+        .meta { text-align: right; font-size: 7.8pt; color: #000000; }
         table {
           width: 100%;
           border-collapse: collapse;
@@ -167,7 +165,7 @@ export function buildOrdersPrintHtml(params: {
         tr { break-inside: avoid; page-break-inside: avoid; }
         th, td {
           border: 1px solid #000000;
-          padding: 4px 5px;
+          padding: 3.5px 4.5px;
           text-align: left;
           vertical-align: top;
           color: #000000;
@@ -178,16 +176,27 @@ export function buildOrdersPrintHtml(params: {
           background: #ebebeb;
           color: #000000;
           font-weight: 800;
-          font-size: 8pt;
+          font-size: 7.8pt;
         }
+        .codes-cell {
+          line-height: 1.35;
+        }
+        .code-chip {
+          display: inline-block;
+          font-weight: 700;
+          font-size: 7.8pt;
+          white-space: nowrap;
+          margin-right: 4px;
+        }
+        .nowrap { white-space: nowrap; }
         .num { font-variant-numeric: tabular-nums; }
         .right { text-align: right; }
         .center { text-align: center; }
         .bold { font-weight: 700; }
-        .sub { font-size: 7.5pt; font-weight: 400; color: #111111; }
+        .sub { font-size: 7.2pt; font-weight: 400; color: #111111; }
         .summary-box {
-          margin-top: 10px;
-          padding: 8px 10px;
+          margin-top: 9px;
+          padding: 7px 10px;
           border: 1.5px solid #000000;
           background: #ffffff;
           color: #000000;
@@ -195,7 +204,7 @@ export function buildOrdersPrintHtml(params: {
           flex-wrap: wrap;
           justify-content: space-between;
           gap: 8px;
-          font-size: 8.5pt;
+          font-size: 8.2pt;
           break-inside: avoid;
         }
         @media print {
@@ -245,6 +254,7 @@ export function buildOrdersPrintHtml(params: {
           <div><strong>${isBn ? 'মোট পিস:' : 'Pcs:'}</strong> <span class="num">${totalPcs}</span></div>
           <div><strong>${isBn ? 'মোট বিল:' : 'Total:'}</strong> <span class="num">৳${totalAmount.toLocaleString('en-IN')}</span></div>
           <div><strong>${isBn ? 'অগ্রিম:' : 'Advance:'}</strong> <span class="num">৳${totalAdvance.toLocaleString('en-IN')}</span></div>
+          <div><strong>${isBn ? 'COD আদায়:' : 'COD:'}</strong> <span class="num">৳${totalCod.toLocaleString('en-IN')}</span></div>
           <div><strong>${isBn ? 'বাকি:' : 'Due:'}</strong> <span class="num">৳${totalDue.toLocaleString('en-IN')}</span></div>
           <div>
             <strong>${isBn ? 'স্ট্যাটাস:' : 'Status:'}</strong>

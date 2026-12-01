@@ -183,7 +183,7 @@
   "monthly_wages": "Monthly Wages",
   "save_expenses": "Save Expense Settings",
   "data_backup": "Data Export & Backup",
-  "export_csv": "Export CSV",
+  "export_csv": "Export Excel (CSV)",
   "export_json": "Full Backup (JSON)",
   "product_management": "Product Management",
   "variant_management": "Variant Management",

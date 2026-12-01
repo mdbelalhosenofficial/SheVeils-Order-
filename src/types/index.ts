@@ -85,6 +85,8 @@ export interface Order {
   advance_amount: number;
   advance_method: string;
   payment_status: PaymentStatus;
+  cod_collected?: number;
+  original_advance?: number;
   status: OrderStatus;
   cancel_reason?: string | null;
   created_at: string;

@@ -8,6 +8,7 @@ import {
   type QueryClient,
 } from '@tanstack/react-query';
 import { isSupabaseConfigured, supabase } from '@/lib/supabase';
+import { normalizeBdPhone } from '@/lib/phone';
 import { useAuth } from './useAuth';
 import { useToast } from './useToast';
 import { useI18n } from '@/i18n';
@@ -178,6 +179,55 @@ function mapOrderRow(row: Record<string, unknown>): Order {
 
   const createdBy = (row.created_by as string | null) ?? null;
   const updatedBy = (row.updated_by as string | null) ?? null;
+  const total = Number(row.total) || 0;
+  let advAmount = Number(row.advance_amount) || 0;
+  let originalAdvance: number | undefined;
+  let codCollected: number | undefined;
+  const payStatus = (row.payment_status as Order['payment_status']) || 'unpaid';
+
+  const rawEvents = Array.isArray(row.order_events) ? (row.order_events as Array<Record<string, unknown>>) : [];
+  if (rawEvents.length > 0) {
+    const settledEvents = rawEvents
+      .filter((ev) => ev.action === 'payment_settled')
+      .sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')));
+    const latest = settledEvents[0];
+    if (latest && typeof latest.detail === 'object' && latest.detail !== null) {
+      const det = latest.detail as Record<string, unknown>;
+      const mode = String(det.mode || '');
+      if (payStatus === 'partial' && mode === 'partial_cod') {
+        const orig = Math.max(0, Number(det.original_advance ?? 0) || 0);
+        const cod = Math.max(0, Number(det.cod_collected ?? 0) || 0);
+        originalAdvance = orig;
+        advAmount = orig;
+        codCollected = cod;
+      } else if (payStatus === 'paid') {
+        const orig = det.original_advance !== undefined ? Math.max(0, Number(det.original_advance) || 0) : advAmount;
+        originalAdvance = orig;
+        advAmount = orig;
+        codCollected = Math.max(0, total - orig);
+      } else if (payStatus === 'unpaid') {
+        originalAdvance = 0;
+        advAmount = 0;
+        codCollected = 0;
+      }
+    }
+  }
+
+  if (codCollected === undefined) {
+    if (payStatus === 'paid') {
+      originalAdvance = advAmount;
+      codCollected = Math.max(0, total - advAmount);
+    } else if (payStatus === 'partial') {
+      originalAdvance = advAmount;
+      codCollected = 0;
+    } else {
+      originalAdvance = 0;
+      codCollected = 0;
+    }
+  }
+
+  const rawMethod = String(row.advance_method || '');
+  const resolvedMethod = rawMethod || (advAmount === 0 ? 'cod' : '');
 
   return {
     id: String(row.id),
@@ -209,10 +259,12 @@ function mapOrderRow(row: Record<string, unknown>): Order {
     delivery_charge: Number(row.delivery_charge) || 0,
     is_free_delivery: Boolean(row.is_free_delivery),
     discount: Number(row.discount) || 0,
-    total: Number(row.total) || 0,
-    advance_amount: Number(row.advance_amount) || 0,
-    advance_method: String(row.advance_method || ''),
-    payment_status: (row.payment_status as Order['payment_status']) || 'unpaid',
+    total,
+    advance_amount: advAmount,
+    advance_method: resolvedMethod,
+    payment_status: payStatus,
+    cod_collected: codCollected,
+    original_advance: originalAdvance,
     status: (row.status as OrderStatus) || 'pending',
     cancel_reason: (row.cancel_reason as string | null) ?? null,
     created_at: String(row.created_at || ''),
@@ -223,7 +275,7 @@ function mapOrderRow(row: Record<string, unknown>): Order {
 }
 
 const ORDER_SELECT =
-  'id, client_id, order_no, legacy_id, source, created_by, updated_by, name, phone, phone_norm, address, notes, receipt_link, location, is_exchange, product_total, delivery_charge, is_free_delivery, discount, total, advance_amount, advance_method, payment_status, status, cancel_reason, created_at, updated_at, deleted_at, order_items(id, order_id, kind, product_id, name, short, variant, size, qty, unit_price, subtotal)';
+  'id, client_id, order_no, legacy_id, source, created_by, updated_by, name, phone, phone_norm, address, notes, receipt_link, location, is_exchange, product_total, delivery_charge, is_free_delivery, discount, total, advance_amount, advance_method, payment_status, status, cancel_reason, created_at, updated_at, deleted_at, order_items(id, order_id, kind, product_id, name, short, variant, size, qty, unit_price, subtotal), order_events(action, detail, created_at)';
 
 // ============================================================================
 // Core Catalog & Settings Queries (Instant localStorage hydration + silent sync)
@@ -641,15 +693,61 @@ export function useOrderEvents(orderId?: string) {
 // Customer Lookup & Analytics RPC Hooks
 // ============================================================================
 
+function buildLocalCustomerLookup(phone: string): CustomerLookupResult | undefined {
+  const norm = normalizeBdPhone(phone);
+  if (norm.length < 10) return undefined;
+  const cachedOrders =
+    globalQueryClient
+      .getQueryData<OrdersInfinite>(['orders', '', 'all', 'all', 'all'])
+      ?.pages.flatMap((p) => p.items) ||
+    readCachedOrdersSnapshot() ||
+    [];
+  const matched = cachedOrders.filter(
+    (o) => !o.deleted_at && (o.phone_norm === norm || normalizeBdPhone(o.phone) === norm),
+  );
+  if (matched.length === 0) return undefined;
+
+  const sorted = [...matched].sort((a, b) =>
+    String(b.created_at || '').localeCompare(String(a.created_at || '')),
+  );
+  const latest = sorted[0];
+  const sevenDaysAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
+  const recent7d = sorted
+    .filter((o) => new Date(o.created_at).getTime() >= sevenDaysAgo)
+    .map((o) => ({
+      id: o.id,
+      order_no: o.order_no,
+      source: o.source,
+      status: o.status,
+      total: o.total,
+      created_at: o.created_at,
+      created_by_name: o.created_by_name || '',
+    }));
+
+  return {
+    found: true,
+    phone_norm: norm,
+    name: latest.name,
+    address: latest.address,
+    notes: latest.notes || '',
+    total_orders: sorted.length,
+    cancelled_orders: sorted.filter((o) => o.status === 'cancelled').length,
+    recent_7d_orders: recent7d,
+  };
+}
+
 export function useCustomerLookup(phone: string) {
   const { user, staff } = useAuth();
+  const norm = normalizeBdPhone(phone);
   const digits = phone.replace(/\D/g, '');
-  const enabled = Boolean(user && staff) && digits.length >= 10 && isSupabaseConfigured;
+  const enabled = Boolean(user && staff) && (digits.length >= 10 || norm.length >= 10) && isSupabaseConfigured;
+  const localSnap = buildLocalCustomerLookup(phone);
 
   return useQuery({
-    queryKey: ['customer_lookup', digits],
+    queryKey: ['customer_lookup', norm || digits],
     enabled,
     staleTime: 30_000,
+    placeholderData: localSnap,
     queryFn: async () => {
       const { data, error } = await supabase.rpc('customer_lookup', { p_phone: phone });
       if (error) throw error;
@@ -980,6 +1078,172 @@ export function useUpdateOrderStatus() {
   });
 }
 
+export interface PaymentSettlementInput {
+  orderId: string;
+  mode: 'full_cod' | 'partial_cod' | 'pending_settlement' | 'unpaid_reset' | 'advance_edit';
+  total: number;
+  originalAdvance: number;
+  codCollected: number;
+  advanceMethod?: string | null;
+  markDelivered?: boolean;
+}
+
+export function useSettleOrderPayment() {
+  const qc = useQueryClient();
+  const { user } = useAuth();
+
+  return useMutation({
+    onMutate: async (params: PaymentSettlementInput) => {
+      await qc.cancelQueries({ queryKey: ['orders'] });
+      const snapshots = qc.getQueriesData<OrdersInfinite>({ queryKey: ['orders'] });
+
+      patchOrderFieldsInInfiniteCaches(qc, params.orderId, (o) => {
+        const total = Math.max(0, Number(params.total) || Number(o.total) || 0);
+        let nextAdv = Math.min(Math.max(0, Number(params.originalAdvance) || 0), total);
+        let nextCod = Math.min(Math.max(0, Number(params.codCollected) || 0), Math.max(0, total - nextAdv));
+        let nextPayStatus: Order['payment_status'] = o.payment_status;
+
+        if (params.mode === 'full_cod') {
+          nextCod = Math.max(0, total - nextAdv);
+          nextPayStatus = 'paid';
+        } else if (params.mode === 'partial_cod') {
+          const sum = nextAdv + nextCod;
+          nextPayStatus = total === 0 || sum >= total ? 'paid' : sum > 0 ? 'partial' : 'unpaid';
+        } else if (params.mode === 'pending_settlement') {
+          nextCod = 0;
+          nextPayStatus = nextAdv > 0 ? (nextAdv >= total ? 'paid' : 'partial') : 'unpaid';
+        } else if (params.mode === 'unpaid_reset') {
+          nextAdv = 0;
+          nextCod = 0;
+          nextPayStatus = 'unpaid';
+        } else if (params.mode === 'advance_edit') {
+          const sum = nextAdv + nextCod;
+          nextPayStatus = total === 0 || sum >= total ? 'paid' : sum > 0 ? 'partial' : 'unpaid';
+        }
+
+        return {
+          ...o,
+          advance_amount: nextAdv,
+          original_advance: nextAdv,
+          cod_collected: nextCod,
+          advance_method: params.advanceMethod ?? o.advance_method,
+          payment_status: nextPayStatus,
+          status: params.markDelivered ? 'delivered' : o.status,
+          cancel_reason: params.markDelivered ? null : o.cancel_reason,
+          updated_at: new Date().toISOString(),
+        };
+      });
+
+      return { snapshots };
+    },
+    mutationFn: async (params: PaymentSettlementInput) => {
+      const total = Math.max(0, Number(params.total) || 0);
+      let origAdv = Math.min(Math.max(0, Number(params.originalAdvance) || 0), total);
+      let codCol = Math.min(Math.max(0, Number(params.codCollected) || 0), Math.max(0, total - origAdv));
+      let dbAdv = origAdv;
+      let nextPayStatus: Order['payment_status'] = 'unpaid';
+      let eventMode = params.mode;
+
+      if (params.mode === 'full_cod') {
+        codCol = Math.max(0, total - origAdv);
+        dbAdv = origAdv; // NEVER overwrite original Advance Paid with Grand Total!
+        nextPayStatus = 'paid';
+      } else if (params.mode === 'partial_cod') {
+        const sum = origAdv + codCol;
+        if (total === 0 || sum >= total) {
+          codCol = Math.max(0, total - origAdv);
+          dbAdv = origAdv;
+          nextPayStatus = 'paid';
+          eventMode = 'full_cod';
+        } else if (sum > 0) {
+          dbAdv = sum; // Keeps analytics SQL totals accurate while order_events tracks split
+          nextPayStatus = 'partial';
+        } else {
+          dbAdv = 0;
+          nextPayStatus = 'unpaid';
+        }
+      } else if (params.mode === 'pending_settlement') {
+        codCol = 0;
+        dbAdv = origAdv;
+        nextPayStatus = origAdv >= total && total > 0 ? 'paid' : origAdv > 0 ? 'partial' : 'unpaid';
+      } else if (params.mode === 'unpaid_reset') {
+        origAdv = 0;
+        codCol = 0;
+        dbAdv = 0;
+        nextPayStatus = 'unpaid';
+      } else if (params.mode === 'advance_edit') {
+        const sum = origAdv + codCol;
+        if (total === 0 || sum >= total) {
+          codCol = Math.max(0, total - origAdv);
+          dbAdv = origAdv;
+          nextPayStatus = 'paid';
+          eventMode = 'full_cod';
+        } else if (sum > 0) {
+          dbAdv = sum;
+          nextPayStatus = 'partial';
+          eventMode = codCol > 0 ? 'partial_cod' : 'advance_edit';
+        } else {
+          dbAdv = 0;
+          nextPayStatus = 'unpaid';
+        }
+      }
+
+      const updateFields: Record<string, unknown> = {
+        advance_amount: dbAdv,
+        payment_status: nextPayStatus,
+        updated_by: user?.id ?? null,
+      };
+      if (params.advanceMethod !== undefined && params.advanceMethod !== null) {
+        updateFields.advance_method = params.advanceMethod;
+      } else if (origAdv === 0 && codCol === 0) {
+        updateFields.advance_method = 'cod';
+      }
+      if (params.markDelivered) {
+        updateFields.status = 'delivered';
+        updateFields.cancel_reason = null;
+      }
+
+      const { error: updErr } = await supabase
+        .from('orders')
+        .update(updateFields)
+        .eq('id', params.orderId);
+      if (updErr) throw new Error(updErr.message);
+
+      if (user?.id) {
+        await supabase.from('order_events').insert({
+          order_id: params.orderId,
+          staff_id: user.id,
+          action: 'payment_settled',
+          detail: {
+            mode: eventMode,
+            original_advance: origAdv,
+            cod_collected: codCol,
+            payment_status: nextPayStatus,
+            ...(params.markDelivered ? { status: 'delivered' } : {}),
+          },
+        });
+      }
+
+      const { data: fresh, error: fetchErr } = await supabase
+        .from('orders')
+        .select(ORDER_SELECT)
+        .eq('id', params.orderId)
+        .single();
+      if (fetchErr) throw new Error(fetchErr.message);
+      return mapOrderRow(fresh as unknown as Record<string, unknown>);
+    },
+    onError: (_err, _vars, ctx) => {
+      if (ctx?.snapshots) rollbackOrdersQueries(qc, ctx.snapshots);
+    },
+    onSuccess: (updated, vars) => {
+      patchOrderInInfiniteCaches(qc, updated);
+      qc.invalidateQueries({ queryKey: ['order_events', vars.orderId] });
+      qc.invalidateQueries({ queryKey: ['sales_summary'] });
+      qc.invalidateQueries({ queryKey: ['profit_summary'] });
+    },
+  });
+}
+
 export function useUpdateOrderPayment() {
   const qc = useQueryClient();
   return useMutation({
@@ -999,6 +1263,8 @@ export function useUpdateOrderPayment() {
         return {
           ...o,
           advance_amount: adv,
+          original_advance: adv,
+          cod_collected: derivedStatus === 'paid' ? Math.max(0, o.total - adv) : o.cod_collected || 0,
           advance_method: params.advanceMethod ?? o.advance_method,
           payment_status: derivedStatus,
           updated_at: new Date().toISOString(),

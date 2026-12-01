@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useQueryClient, type InfiniteData } from '@tanstack/react-query';
 import {
+  FileSpreadsheet,
   Printer,
   RotateCcw,
   Search,
@@ -26,6 +27,7 @@ import { ORDER_SOURCES, SourceIcon, getSourceLabel } from '@/components/SourceBa
 import { OrderCard } from '@/components/OrderCard';
 import { OrderDetailModal } from '@/components/OrderDetailModal';
 import { printOrdersTable } from '@/lib/printOrders';
+import { exportOrdersCSV } from '@/lib/exportData';
 import { fmtBDT, formatDateShort } from '@/lib/format';
 import type { Order, OrderSource, OrderStatus } from '@/types';
 
@@ -208,6 +210,21 @@ export const OrdersPage: React.FC = () => {
     });
   };
 
+  // Export Excel-ready UTF-8 CSV (with BOM for Bangla)
+  const handleExportExcel = () => {
+    if (ordersToPrint.length === 0) {
+      showToast(t('no_orders'), { variant: 'info' });
+      return;
+    }
+    const stamp = new Date().toISOString().slice(0, 10);
+    exportOrdersCSV(ordersToPrint, `sheveils_orders_${stamp}.csv`);
+    showToast(
+      lang === 'bn'
+        ? `${ordersToPrint.length}টি অর্ডার Excel ফাইল ডাউনলোড হয়েছে`
+        : `Exported ${ordersToPrint.length} order(s) to Excel CSV`,
+    );
+  };
+
   return (
     <div className="space-y-2.5 pb-4">
       {/* Multi-Select Toolbar */}
@@ -219,6 +236,14 @@ export const OrdersPage: React.FC = () => {
           <div className="flex items-center gap-1.5">
             <button
               type="button"
+              onClick={handleExportExcel}
+              className="px-2.5 py-1.5 rounded-full bg-white/95 text-emerald-700 text-xs font-bold flex items-center gap-1 cursor-pointer tactile"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5" />
+              <span>Excel</span>
+            </button>
+            <button
+              type="button"
               onClick={handleDirectPrint}
               className="px-3 py-1.5 rounded-full bg-white text-slate-900 text-xs font-bold flex items-center gap-1 cursor-pointer tactile"
             >
@@ -228,10 +253,9 @@ export const OrdersPage: React.FC = () => {
             <button
               type="button"
               onClick={() => setSelectedIds(new Set())}
-              className="px-3 py-1.5 rounded-full bg-white/20 text-white text-xs font-bold flex items-center gap-1 cursor-pointer tactile"
+              className="px-2.5 py-1.5 rounded-full bg-white/20 text-white text-xs font-bold flex items-center gap-1 cursor-pointer tactile"
             >
               <X className="w-3.5 h-3.5" />
-              <span>{t('cancel')}</span>
             </button>
           </div>
         </div>
@@ -261,12 +285,23 @@ export const OrdersPage: React.FC = () => {
 
         <button
           type="button"
+          onClick={handleExportExcel}
+          title={lang === 'bn' ? 'Excel এক্সপোর্ট' : 'Export Excel'}
+          aria-label={lang === 'bn' ? 'Excel এক্সপোর্ট' : 'Export Excel'}
+          className="h-10 px-2.5 sm:px-3 rounded-2xl glass-card text-emerald-700 dark:text-emerald-400 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer tactile shrink-0"
+        >
+          <FileSpreadsheet className="w-4 h-4 shrink-0" />
+          <span className="hidden sm:inline">{lang === 'bn' ? 'Excel' : 'Export Excel'}</span>
+        </button>
+
+        <button
+          type="button"
           onClick={handleDirectPrint}
           title={t('print_list')}
           aria-label={t('print_list')}
-          className="h-10 px-3 rounded-2xl glass-card text-[var(--text)] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer tactile shrink-0"
+          className="h-10 px-2.5 sm:px-3 rounded-2xl glass-card text-[var(--text)] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer tactile shrink-0"
         >
-          <Printer className="w-4 h-4 text-[var(--primary)]" />
+          <Printer className="w-4 h-4 text-[var(--primary)] shrink-0" />
           <span className="hidden sm:inline">{t('print_list')}</span>
         </button>
 
@@ -448,7 +483,6 @@ export const OrdersPage: React.FC = () => {
       {/* Order Detail Modal */}
       <OrderDetailModal
         order={activeDetailOrder}
-        company={company}
         onClose={() => setDetailOrder(null)}
         onEdit={handleEditOrder}
         onDelete={handleDeleteOrder}

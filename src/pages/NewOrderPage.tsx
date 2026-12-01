@@ -89,7 +89,7 @@ export const NewOrderPage: React.FC = () => {
   const [isFreeDelivery, setIsFreeDelivery] = useState(false);
   const [discount, setDiscount] = useState<number>(0);
   const [advanceAmount, setAdvanceAmount] = useState<number>(0);
-  const [advanceMethod, setAdvanceMethod] = useState<string>('');
+  const [advanceMethod, setAdvanceMethod] = useState<string>('cod');
 
   const [showReview, setShowReview] = useState(false);
   const [showQuote, setShowQuote] = useState(false);
@@ -133,7 +133,7 @@ export const NewOrderPage: React.FC = () => {
     setIsFreeDelivery(Boolean(editOrder.is_free_delivery));
     setDiscount(Number(editOrder.discount) || 0);
     setAdvanceAmount(Number(editOrder.advance_amount) || 0);
-    setAdvanceMethod(editOrder.advance_method || '');
+    setAdvanceMethod(editOrder.advance_method || (Number(editOrder.advance_amount) > 0 ? '' : 'cod'));
     setCart(
       (editOrder.items || []).map((it) => ({
         kind: it.kind || 'new',
@@ -261,7 +261,7 @@ export const NewOrderPage: React.FC = () => {
     setIsFreeDelivery(false);
     setDiscount(0);
     setAdvanceAmount(0);
-    setAdvanceMethod('');
+    setAdvanceMethod('cod');
     setAutoFilledPhone('');
     setSelectedVariant('');
     setItemQty(1);
@@ -335,7 +335,7 @@ export const NewOrderPage: React.FC = () => {
         discount: effectiveDiscount,
         total: grandTotal,
         advance_amount: effectiveAdvance,
-        advance_method: effectiveAdvance > 0 ? advanceMethod : '',
+        advance_method: effectiveAdvance > 0 ? advanceMethod : 'cod',
         payment_status: computePaymentStatus(grandTotal, effectiveAdvance),
         items: itemsPayload.map((it) => ({
           ...it,
@@ -365,7 +365,7 @@ export const NewOrderPage: React.FC = () => {
             is_free_delivery: isFreeDelivery,
             discount: effectiveDiscount,
             advance_amount: effectiveAdvance,
-            advance_method: effectiveAdvance > 0 ? advanceMethod : '',
+            advance_method: effectiveAdvance > 0 ? advanceMethod : 'cod',
             items: itemsPayload,
           },
         },
@@ -408,7 +408,7 @@ export const NewOrderPage: React.FC = () => {
       is_free_delivery: isFreeDelivery,
       discount: effectiveDiscount,
       advance_amount: effectiveAdvance,
-      advance_method: effectiveAdvance > 0 ? advanceMethod : '',
+      advance_method: effectiveAdvance > 0 ? advanceMethod : 'cod',
       items: itemsPayload,
       _preview_total: grandTotal,
       _preview_product_total: productTotal,
@@ -951,16 +951,21 @@ export const NewOrderPage: React.FC = () => {
               </label>
               <select
                 value={advanceMethod}
-                disabled={effectiveAdvance <= 0}
-                onChange={(e) => setAdvanceMethod(e.target.value)}
-                className="w-full px-3.5 py-2 rounded-2xl glass-input text-xs font-semibold text-[var(--text)] disabled:opacity-50"
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setAdvanceMethod(val);
+                  if (val === 'cod') {
+                    setAdvanceAmount(0);
+                  }
+                }}
+                className="w-full px-3.5 py-2 rounded-2xl glass-input text-xs font-semibold text-[var(--text)]"
               >
-                <option value="">—</option>
+                <option value="cod">Cash on Delivery (COD)</option>
                 <option value="bkash">bKash</option>
                 <option value="nagad">Nagad</option>
                 <option value="rocket">Rocket</option>
+                <option value="bank">Bank Transfer</option>
                 <option value="cash">Cash</option>
-                <option value="bank">Bank</option>
               </select>
             </div>
           </div>
@@ -989,11 +994,18 @@ export const NewOrderPage: React.FC = () => {
             <span className="tabular-nums">{fmtBDT(grandTotal)}</span>
           </div>
           {effectiveAdvance > 0 && (
-            <div className="flex justify-between text-amber-600 dark:text-amber-400 font-bold">
-              <span>{t('due_amount')}</span>
-              <span className="tabular-nums">{fmtBDT(dueAmount)}</span>
+            <div className="flex justify-between text-emerald-700 dark:text-emerald-400 font-bold">
+              <span>{t('advance_payment')}</span>
+              <span className="tabular-nums">{fmtBDT(effectiveAdvance)}</span>
             </div>
           )}
+          <div className="flex justify-between text-amber-600 dark:text-amber-400 font-bold">
+            <span>
+              {t('due_amount')}
+              {effectiveAdvance === 0 ? ' (COD)' : ''}
+            </span>
+            <span className="tabular-nums">{fmtBDT(dueAmount)}</span>
+          </div>
         </div>
 
         {/* Action Buttons */}

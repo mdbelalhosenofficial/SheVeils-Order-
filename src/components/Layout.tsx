@@ -102,30 +102,15 @@ export const Layout: React.FC = () => {
             <RefreshCw className={`w-4 h-4 ${sync.syncing ? 'animate-spin' : ''}`} />
           </button>
 
-          <div className="flex glass-sub rounded-full p-0.5">
-            <button
-              type="button"
-              onClick={() => setLang('bn')}
-              className={`px-2.5 py-1 rounded-full text-[11px] font-bold cursor-pointer tactile ${
-                lang === 'bn'
-                  ? 'bg-[var(--primary)] text-white shadow-xs'
-                  : 'text-[var(--text-soft)]'
-              }`}
-            >
-              বাংলা
-            </button>
-            <button
-              type="button"
-              onClick={() => setLang('en')}
-              className={`px-2.5 py-1 rounded-full text-[11px] font-bold cursor-pointer tactile ${
-                lang === 'en'
-                  ? 'bg-[var(--primary)] text-white shadow-xs'
-                  : 'text-[var(--text-soft)]'
-              }`}
-            >
-              EN
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={() => setLang(lang === 'en' ? 'bn' : 'en')}
+            title={lang === 'en' ? 'বাংলায় পরিবর্তন করুন' : 'Switch to English'}
+            aria-label={lang === 'en' ? 'Switch language to Bangla' : 'Switch language to English'}
+            className="h-9 min-w-[46px] px-3 rounded-2xl glass-sub text-xs font-extrabold text-[var(--primary)] flex items-center justify-center cursor-pointer tactile shrink-0"
+          >
+            {lang === 'en' ? 'বাংলা' : 'EN'}
+          </button>
         </div>
       </header>
 

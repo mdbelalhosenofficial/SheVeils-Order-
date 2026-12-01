@@ -797,14 +797,14 @@ export const SettingsPage: React.FC = () => {
             onClick={async () => {
               try {
                 await exportFullBackup(isOwner, 'csv');
-                showToast(lang === 'bn' ? 'CSV ডাউনলোড হয়েছে' : 'CSV exported');
+                showToast(lang === 'bn' ? 'Excel (CSV) ডাউনলোড হয়েছে' : 'Excel (CSV) exported');
               } catch {
                 showToast(t('error_generic'), { variant: 'error' });
               }
             }}
-            className="py-2.5 rounded-2xl glass-sub text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer tactile"
+            className="py-2.5 rounded-2xl glass-sub text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer tactile text-emerald-700 dark:text-emerald-400"
           >
-            <Download className="w-4 h-4 text-[var(--primary)]" />
+            <Download className="w-4 h-4 shrink-0" />
             <span>{t('export_csv')}</span>
           </button>
           <button

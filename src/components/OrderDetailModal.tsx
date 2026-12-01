@@ -3,30 +3,31 @@ import {
   Phone,
   Copy,
   X,
-  Image as ImageIcon,
-  Printer,
   Pencil,
   Trash2,
   ExternalLink,
   History,
+  CheckCircle2,
+  Banknote,
+  Clock,
+  Truck,
 } from 'lucide-react';
-import type { CompanySettings, Order, OrderStatus, PaymentStatus } from '@/types';
+import type { Order, OrderStatus, PaymentStatus } from '@/types';
 import { useI18n, type Lang } from '@/i18n';
 import {
   buildOrderDetailsText,
-  computePaymentStatus,
+  capitalizeMethod,
   fmtBDT,
+  formatCourierCopyText,
   formatDateTime,
   generateConfirmationMessage,
-  getDueAmount,
-  getPaidAmount,
+  getPaymentBreakdown,
 } from '@/lib/format';
 import { getTelHref } from '@/lib/phone';
-import { copyTextNativeOrWeb, isNativeApp } from '@/lib/native';
-import { downloadReceiptImage, printSingleReceipt } from '@/lib/receipt';
+import { copyTextNativeOrWeb } from '@/lib/native';
 import {
   useOrderEvents,
-  useUpdateOrderPayment,
+  useSettleOrderPayment,
   useUpdateOrderStatus,
 } from '@/hooks/useAppData';
 import { useToast } from '@/hooks/useToast';
@@ -34,7 +35,6 @@ import { SourceIcon, getSourceLabel } from './SourceBadge';
 
 interface OrderDetailModalProps {
   order: Order | null;
-  company: CompanySettings;
   onClose: () => void;
   onEdit: (order: Order) => void;
   onDelete: (order: Order) => void;
@@ -49,7 +49,6 @@ const CANCEL_REASONS = [
 
 export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
   order,
-  company,
   onClose,
   onEdit,
   onDelete,
@@ -57,31 +56,39 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
   const { lang, t } = useI18n();
   const { showToast } = useToast();
   const updateStatus = useUpdateOrderStatus();
-  const updatePayment = useUpdateOrderPayment();
+  const settlePayment = useSettleOrderPayment();
   const { data: events = [] } = useOrderEvents(order?.id);
 
   const [msgLang, setMsgLang] = useState<Lang>(lang);
   const [advInput, setAdvInput] = useState<string>('0');
-  const [advMethod, setAdvMethod] = useState<string>('');
+  const [advMethod, setAdvMethod] = useState<string>('cod');
   const [showCancelPicker, setShowCancelPicker] = useState(false);
-  const [busyImg, setBusyImg] = useState(false);
+
+  // Smart Delivery / Payment Settlement Prompt state
+  const [settlementTrigger, setSettlementTrigger] = useState<'delivered' | 'paid' | null>(null);
+  const [partialModeOpen, setPartialModeOpen] = useState(false);
+  const [codInput, setCodInput] = useState<string>('');
 
   useEffect(() => {
     if (order) {
-      setAdvInput(String(getPaidAmount(order)));
-      setAdvMethod(order.advance_method || '');
+      const bd = getPaymentBreakdown(order);
+      setAdvInput(String(bd.advancePaid));
+      setAdvMethod(order.advance_method || (bd.advancePaid === 0 ? 'cod' : ''));
       setShowCancelPicker(false);
+      setSettlementTrigger(null);
+      setPartialModeOpen(false);
+      setCodInput(String(bd.codCollected > 0 ? bd.codCollected : ''));
     }
   }, [order]);
 
   if (!order) return null;
 
-  const paid = getPaidAmount(order);
-  const due = getDueAmount(order);
+  const breakdown = getPaymentBreakdown(order);
+  const { advancePaid, codCollected, dueAmount } = breakdown;
 
-  const copy = async (text: string) => {
+  const copy = async (text: string, customToast?: string) => {
     const ok = await copyTextNativeOrWeb(text);
-    if (ok) showToast(t('copied'));
+    if (ok) showToast(customToast || t('copied'));
   };
 
   // 0ms Optimistic status update
@@ -90,6 +97,13 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
       setShowCancelPicker(true);
       return;
     }
+    if (next === 'delivered' && dueAmount > 0) {
+      setPartialModeOpen(false);
+      setCodInput(codCollected > 0 ? String(codCollected) : '');
+      setSettlementTrigger('delivered');
+      return;
+    }
+
     showToast(lang === 'bn' ? 'স্ট্যাটাস আপডেট হয়েছে' : 'Status updated');
     updateStatus.mutate(
       {
@@ -119,25 +133,127 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
     );
   };
 
-  // 0ms Optimistic payment update
+  // 0ms Optimistic payment pill click — NEVER blindly copies Grand Total into Advance Paid!
   const handlePaymentStatus = (ps: PaymentStatus) => {
-    const currentPaid = getPaidAmount(order);
-    if (ps === 'partial' && (currentPaid <= 0 || currentPaid >= order.total)) {
+    if (ps === 'paid') {
+      if (dueAmount === 0 && order.payment_status === 'paid') {
+        showToast(lang === 'bn' ? 'ইতিমধ্যে সম্পূর্ণ পরিশোধিত' : 'Already fully paid');
+        return;
+      }
+      setPartialModeOpen(false);
+      setCodInput(codCollected > 0 ? String(codCollected) : '');
+      setSettlementTrigger('paid');
+      return;
+    }
+
+    if (ps === 'partial') {
+      setPartialModeOpen(true);
+      setCodInput(codCollected > 0 ? String(codCollected) : '');
+      setSettlementTrigger('paid');
+      return;
+    }
+
+    // unpaid reset
+    setAdvInput('0');
+    setAdvMethod('cod');
+    showToast(lang === 'bn' ? 'আনপেইড হিসেবে আপডেট হয়েছে' : 'Marked as Unpaid');
+    settlePayment.mutate(
+      {
+        orderId: order.id,
+        mode: 'unpaid_reset',
+        total: order.total,
+        originalAdvance: 0,
+        codCollected: 0,
+        advanceMethod: 'cod',
+      },
+      {
+        onError: (err) => showToast((err as Error).message, { variant: 'error' }),
+      },
+    );
+  };
+
+  const handleSettleFullCod = () => {
+    const markDelivered = settlementTrigger === 'delivered';
+    setSettlementTrigger(null);
+    setPartialModeOpen(false);
+    showToast(
+      markDelivered
+        ? lang === 'bn'
+          ? 'ডেলিভারড ও সম্পূর্ণ COD আদায় সেভ হয়েছে'
+          : 'Delivered & Full COD collected!'
+        : lang === 'bn'
+          ? 'সম্পূর্ণ COD আদায় সেভ হয়েছে'
+          : 'Full COD collected!',
+    );
+    settlePayment.mutate(
+      {
+        orderId: order.id,
+        mode: 'full_cod',
+        total: order.total,
+        originalAdvance: advancePaid,
+        codCollected: Math.max(0, order.total - advancePaid),
+        advanceMethod: advMethod,
+        markDelivered,
+      },
+      {
+        onError: (err) => showToast((err as Error).message, { variant: 'error' }),
+      },
+    );
+  };
+
+  const handleSettlePartialCod = () => {
+    const enteredCod = Math.max(0, Number(codInput) || 0);
+    if (enteredCod <= 0 && advancePaid <= 0) {
       showToast(
-        lang === 'bn' ? 'প্রথমে নিচে অগ্রিম টাকার পরিমাণ লিখুন' : 'Enter advance amount first',
+        lang === 'bn' ? 'আদায় হওয়া টাকার পরিমাণ লিখুন' : 'Enter the COD amount collected',
         { variant: 'error' },
       );
       return;
     }
-    const nextAdv = ps === 'unpaid' ? 0 : ps === 'paid' ? order.total : currentPaid;
-    setAdvInput(String(nextAdv));
-    showToast(lang === 'bn' ? 'পেমেন্ট আপডেট হয়েছে' : 'Payment updated');
-    updatePayment.mutate(
+    const maxCod = Math.max(0, order.total - advancePaid);
+    const clampedCod = Math.min(enteredCod, maxCod);
+    const markDelivered = settlementTrigger === 'delivered';
+    setSettlementTrigger(null);
+    setPartialModeOpen(false);
+    showToast(lang === 'bn' ? 'আংশিক পেমেন্ট সেভ হয়েছে' : 'Partial payment saved');
+    settlePayment.mutate(
       {
         orderId: order.id,
-        advanceAmount: nextAdv,
+        mode: 'partial_cod',
+        total: order.total,
+        originalAdvance: advancePaid,
+        codCollected: clampedCod,
         advanceMethod: advMethod,
-        paymentStatus: ps,
+        markDelivered,
+      },
+      {
+        onError: (err) => showToast((err as Error).message, { variant: 'error' }),
+      },
+    );
+  };
+
+  const handleSettlePendingDelivery = () => {
+    const markDelivered = settlementTrigger === 'delivered';
+    setSettlementTrigger(null);
+    setPartialModeOpen(false);
+    showToast(
+      markDelivered
+        ? lang === 'bn'
+          ? 'ডেলিভারড (সেটেলমেন্ট বাকি) সেভ হয়েছে'
+          : 'Delivered (payment pending settlement)'
+        : lang === 'bn'
+          ? 'পেমেন্ট পেন্ডিং সেভ হয়েছে'
+          : 'Marked pending settlement',
+    );
+    settlePayment.mutate(
+      {
+        orderId: order.id,
+        mode: 'pending_settlement',
+        total: order.total,
+        originalAdvance: advancePaid,
+        codCollected: 0,
+        advanceMethod: advMethod,
+        markDelivered,
       },
       {
         onError: (err) => showToast((err as Error).message, { variant: 'error' }),
@@ -146,32 +262,23 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
   };
 
   const handleAdvanceSave = (nextAdvRaw: string, nextMethod: string) => {
-    const num = Math.max(0, Number(nextAdvRaw) || 0);
-    const nextPayStatus = computePaymentStatus(order.total, num);
-    showToast(lang === 'bn' ? 'অগ্রিম আপডেট হয়েছে' : 'Advance updated');
-    updatePayment.mutate(
+    const num = Math.min(Math.max(0, Number(nextAdvRaw) || 0), order.total);
+    setAdvInput(String(num));
+    if (num === advancePaid && nextMethod === (order.advance_method || 'cod')) return;
+    showToast(lang === 'bn' ? 'অগ্রিম পেমেন্ট আপডেট হয়েছে' : 'Advance payment updated');
+    settlePayment.mutate(
       {
         orderId: order.id,
-        advanceAmount: num,
+        mode: 'advance_edit',
+        total: order.total,
+        originalAdvance: num,
+        codCollected,
         advanceMethod: nextMethod,
-        paymentStatus: nextPayStatus,
       },
       {
         onError: (err) => showToast((err as Error).message, { variant: 'error' }),
       },
     );
-  };
-
-  const handleReceiptImg = async () => {
-    setBusyImg(true);
-    try {
-      await downloadReceiptImage(order, company, lang, isNativeApp());
-      showToast(lang === 'bn' ? 'রিসিপ্ট ছবি তৈরি হয়েছে' : 'Receipt image ready');
-    } catch {
-      showToast(t('error_generic'), { variant: 'error' });
-    } finally {
-      setBusyImg(false);
-    }
   };
 
   const statusBadgeColors: Record<OrderStatus, string> = {
@@ -182,6 +289,11 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
   };
 
   const msgText = generateConfirmationMessage(order, msgLang);
+  const partialCodPreview = Math.min(
+    Math.max(0, Number(codInput) || 0),
+    Math.max(0, order.total - advancePaid),
+  );
+  const partialDuePreview = Math.max(0, order.total - (advancePaid + partialCodPreview));
 
   return (
     <div
@@ -235,21 +347,34 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
           </span>
         </div>
 
-        {/* Top Call & Copy Actions */}
-        <div className="grid grid-cols-2 gap-2 mb-3">
+        {/* Top Call & Courier Copy Actions */}
+        <div className="grid grid-cols-3 gap-2 mb-3">
           <a
             href={getTelHref(order.phone)}
-            className="py-2.5 px-3 rounded-2xl bg-emerald-600 text-white font-bold text-sm flex items-center justify-center gap-2 tactile"
+            className="py-2.5 px-2.5 rounded-2xl bg-emerald-600 text-white font-bold text-xs flex items-center justify-center gap-1.5 tactile"
           >
-            <Phone className="w-4 h-4" />
+            <Phone className="w-3.5 h-3.5" />
             <span>{t('call')}</span>
           </a>
           <button
             type="button"
-            onClick={() => copy(buildOrderDetailsText(order, lang))}
-            className="py-2.5 px-3 rounded-2xl bg-[var(--primary)]/12 text-[var(--primary)] border border-[var(--primary)]/25 font-bold text-sm flex items-center justify-center gap-2 cursor-pointer tactile"
+            onClick={() =>
+              copy(
+                formatCourierCopyText(order),
+                lang === 'bn' ? 'কুরিয়ার তথ্য কপি হয়েছে!' : 'Courier address copied!',
+              )
+            }
+            className="py-2.5 px-2.5 rounded-2xl glass-sub text-[var(--text)] font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer tactile"
           >
-            <Copy className="w-4 h-4" />
+            <Truck className="w-3.5 h-3.5 text-[var(--primary)]" />
+            <span>{lang === 'bn' ? 'কুরিয়ার কপি' : 'Courier'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => copy(buildOrderDetailsText(order, lang))}
+            className="py-2.5 px-2.5 rounded-2xl bg-[var(--primary)]/12 text-[var(--primary)] border border-[var(--primary)]/25 font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer tactile"
+          >
+            <Copy className="w-3.5 h-3.5" />
             <span>{t('copy_details')}</span>
           </button>
         </div>
@@ -347,6 +472,7 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
                     ) : null}
                   </div>
                   <div className="text-[11px] text-[var(--text-soft)] tabular-nums">
+                    {it.short ? `${it.short} · ` : ''}
                     {t('size')} {it.size} · {it.qty} × {fmtBDT(it.unit_price)}
                   </div>
                 </div>
@@ -358,7 +484,7 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
           </div>
         </div>
 
-        {/* Billing + Inline Advance Edit */}
+        {/* Complete Real-Time Payment & COD Accounting Breakdown */}
         <div className="rounded-2xl glass-card p-3.5 space-y-1.5 text-sm mb-3">
           <div className="flex justify-between text-xs text-[var(--text-soft)]">
             <span>{t('product_total')}</span>
@@ -383,53 +509,203 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
             <span className="tabular-nums">{fmtBDT(order.total)}</span>
           </div>
 
+          {/* Separated Advance Paid (editable inline) */}
           <div className="pt-2 border-t border-dashed border-[var(--border-subtle)] flex items-center justify-between gap-2 text-xs">
-            <span className="text-[var(--text-soft)] font-semibold">{t('advance_payment')}</span>
+            <span className="text-[var(--text-soft)] font-semibold">
+              {lang === 'bn' ? 'অগ্রিম পরিশোধ (Advance)' : 'Advance Paid'}
+            </span>
             <div className="flex items-center gap-1.5">
-              <span>৳</span>
+              <span className="text-[var(--text-soft)]">৳</span>
               <input
                 type="number"
                 min={0}
+                max={order.total}
                 value={advInput}
                 onChange={(e) => setAdvInput(e.target.value)}
                 onBlur={() => handleAdvanceSave(advInput, advMethod)}
                 className="w-20 px-2 py-1 rounded-xl glass-input text-right font-bold tabular-nums text-[var(--text)]"
               />
-              {Number(advInput) > 0 && (
-                <select
-                  value={advMethod}
-                  onChange={(e) => {
-                    setAdvMethod(e.target.value);
-                    handleAdvanceSave(advInput, e.target.value);
-                  }}
-                  className="px-2 py-1 rounded-xl glass-input text-xs font-semibold text-[var(--text)]"
-                >
-                  <option value="">—</option>
-                  <option value="bkash">bKash</option>
-                  <option value="nagad">Nagad</option>
-                  <option value="rocket">Rocket</option>
-                  <option value="cash">Cash</option>
-                  <option value="bank">Bank</option>
-                </select>
-              )}
+              <select
+                value={advMethod}
+                onChange={(e) => {
+                  const nextM = e.target.value;
+                  setAdvMethod(nextM);
+                  handleAdvanceSave(advInput, nextM);
+                }}
+                className="px-2 py-1 rounded-xl glass-input text-xs font-semibold text-[var(--text)]"
+              >
+                <option value="cod">COD</option>
+                <option value="bkash">bKash</option>
+                <option value="nagad">Nagad</option>
+                <option value="rocket">Rocket</option>
+                <option value="bank">Bank</option>
+                <option value="cash">Cash</option>
+              </select>
             </div>
           </div>
 
-          {paid > 0 && (
-            <div className="flex justify-between text-xs font-bold">
-              <span className="text-[var(--text-soft)]">
-                {due > 0 ? t('due_amount') : t('paid_status')}
-              </span>
-              <span
-                className={`tabular-nums ${
-                  due > 0 ? 'text-amber-600' : 'text-emerald-600'
-                }`}
-              >
-                {due > 0 ? fmtBDT(due) : t('fully_paid')}
+          {/* Separated COD Collected */}
+          <div className="flex justify-between text-xs">
+            <span className="text-[var(--text-soft)] font-semibold">
+              {lang === 'bn' ? 'COD আদায় (ডেলিভারিতে)' : 'COD Collected'}
+            </span>
+            <span className="tabular-nums font-bold text-emerald-600 dark:text-emerald-400">
+              {fmtBDT(codCollected)}
+            </span>
+          </div>
+
+          {/* Real-time Remaining Due */}
+          <div className="flex justify-between pt-1.5 border-t border-dashed border-[var(--border-subtle)] text-xs font-extrabold">
+            <span className="text-[var(--text)]">
+              {lang === 'bn' ? 'বাকি টাকা (Remaining Due)' : 'Remaining Due'}
+            </span>
+            <span
+              className={`tabular-nums ${
+                dueAmount > 0 ? 'text-amber-600 dark:text-amber-400' : 'text-emerald-600 dark:text-emerald-400'
+              }`}
+            >
+              {dueAmount > 0
+                ? fmtBDT(dueAmount)
+                : `৳0 · ${t('fully_paid')}`}
+            </span>
+          </div>
+
+          {order.advance_method && (
+            <div className="flex justify-between text-[11px] text-[var(--text-soft)]">
+              <span>{t('payment_method')}</span>
+              <span className="font-semibold text-[var(--text)]">
+                {capitalizeMethod(order.advance_method)}
               </span>
             </div>
           )}
         </div>
+
+        {/* Smart COD Settlement Confirmation Prompt (0ms interactive drawer) */}
+        {settlementTrigger && (
+          <div className="mb-3 p-3.5 rounded-2xl glass-panel border-[var(--primary)]/40 ring-1 ring-[var(--primary)]/25 space-y-2.5">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <div className="text-xs font-extrabold text-[var(--primary)]">
+                  {settlementTrigger === 'delivered'
+                    ? lang === 'bn'
+                      ? 'ডেলিভারি ও COD পেমেন্ট নিশ্চিত করুন'
+                      : 'Confirm Delivery & Payment Settlement'
+                    : lang === 'bn'
+                      ? 'পেমেন্ট সেটেলমেন্ট নিশ্চিত করুন'
+                      : 'Confirm Payment Settlement'}
+                </div>
+                <div className="text-[11px] text-[var(--text-soft)] tabular-nums mt-0.5">
+                  {lang === 'bn' ? 'সর্বমোট' : 'Total'}: {fmtBDT(order.total)} ·{' '}
+                  {lang === 'bn' ? 'অগ্রিম' : 'Advance'}: {fmtBDT(advancePaid)} ·{' '}
+                  <strong className="text-amber-600 dark:text-amber-400">
+                    {lang === 'bn' ? 'বাকি' : 'Due'}: {fmtBDT(dueAmount)}
+                  </strong>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setSettlementTrigger(null);
+                  setPartialModeOpen(false);
+                }}
+                className="w-7 h-7 rounded-full glass-sub flex items-center justify-center text-[var(--text-soft)] cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            <div className="space-y-1.5">
+              {/* 1. Full COD Collected (Default one-tap button) */}
+              <button
+                type="button"
+                onClick={handleSettleFullCod}
+                className="w-full py-2.5 px-3 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center justify-between gap-2 cursor-pointer tactile shadow-sm"
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  <span>
+                    {lang === 'bn'
+                      ? `সম্পূর্ণ COD আদায় (${fmtBDT(Math.max(0, order.total - advancePaid))})`
+                      : `Full COD Collected (${fmtBDT(Math.max(0, order.total - advancePaid))})`}
+                  </span>
+                </span>
+                <span className="text-[10.5px] opacity-90 font-semibold">
+                  {lang === 'bn' ? 'বাকি ৳0' : 'Due ৳0'}
+                </span>
+              </button>
+
+              {/* 2. Partial Payment Collected */}
+              <button
+                type="button"
+                onClick={() => setPartialModeOpen((v) => !v)}
+                className={`w-full py-2.5 px-3 rounded-2xl text-xs font-bold flex items-center justify-between gap-2 cursor-pointer tactile ${
+                  partialModeOpen
+                    ? 'bg-amber-500/20 border border-amber-500/45 text-amber-800 dark:text-amber-200'
+                    : 'glass-sub text-[var(--text)]'
+                }`}
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  <Banknote className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                  <span>
+                    {lang === 'bn' ? 'আংশিক টাকা আদায় হয়েছে' : 'Partial Payment Collected'}
+                  </span>
+                </span>
+              </button>
+
+              {partialModeOpen && (
+                <div className="p-2.5 rounded-2xl glass-sub space-y-2">
+                  <div className="flex items-center gap-2">
+                    <label className="text-[11px] font-semibold text-[var(--text-soft)] shrink-0">
+                      {lang === 'bn' ? 'COD আদায় (৳):' : 'COD Collected (৳):'}
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={Math.max(0, order.total - advancePaid)}
+                      value={codInput}
+                      onChange={(e) => setCodInput(e.target.value)}
+                      placeholder="0"
+                      className="flex-1 px-3 py-1.5 rounded-xl glass-input text-sm font-bold tabular-nums text-[var(--text)]"
+                    />
+                  </div>
+                  <div className="text-[11px] text-[var(--text-soft)] tabular-nums flex justify-between">
+                    <span>
+                      {lang === 'bn' ? 'অগ্রিম + COD:' : 'Advance + COD:'}{' '}
+                      <strong>{fmtBDT(advancePaid + partialCodPreview)}</strong>
+                    </span>
+                    <span>
+                      {lang === 'bn' ? 'নতুন বাকি:' : 'New Due:'}{' '}
+                      <strong className="text-amber-600 dark:text-amber-400">
+                        {fmtBDT(partialDuePreview)}
+                      </strong>
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleSettlePartialCod}
+                    className="w-full py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold cursor-pointer tactile"
+                  >
+                    {lang === 'bn' ? 'আংশিক পেমেন্ট সেভ করুন' : 'Save Partial Collection'}
+                  </button>
+                </div>
+              )}
+
+              {/* 3. Unpaid / Pending Settlement */}
+              <button
+                type="button"
+                onClick={handleSettlePendingDelivery}
+                className="w-full py-2.5 px-3 rounded-2xl glass-sub text-[var(--text-soft)] hover:text-[var(--text)] text-xs font-bold flex items-center gap-1.5 cursor-pointer tactile"
+              >
+                <Clock className="w-4 h-4 text-[var(--text-soft)] shrink-0" />
+                <span>
+                  {lang === 'bn'
+                    ? 'বাকি / কুরিয়ার সেটেলমেন্ট পেন্ডিং'
+                    : 'Unpaid / Pending Settlement'}
+                </span>
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Order Status Pills (0ms optimistic) */}
         <div className="grid grid-cols-4 gap-1.5 mb-2">
@@ -589,27 +865,7 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
           </div>
         </details>
 
-        {/* Receipt Image + A4 Portrait Print + Edit/Delete (Zero PDF buttons) */}
-        <div className="grid grid-cols-2 gap-2 mb-2">
-          <button
-            type="button"
-            disabled={busyImg}
-            onClick={handleReceiptImg}
-            className="py-2.5 rounded-2xl bg-[var(--primary)] text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer tactile disabled:opacity-60"
-          >
-            <ImageIcon className="w-3.5 h-3.5" />
-            <span>{busyImg ? '...' : t('receipt_img')}</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => printSingleReceipt(order, company, lang)}
-            className="py-2.5 rounded-2xl glass-sub text-[var(--text)] text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer tactile"
-          >
-            <Printer className="w-3.5 h-3.5" />
-            <span>{t('print_list')}</span>
-          </button>
-        </div>
-
+        {/* Clean Bottom Footer — Edit & Delete Only */}
         <div className="grid grid-cols-2 gap-2">
           <button
             type="button"

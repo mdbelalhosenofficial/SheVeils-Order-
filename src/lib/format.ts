@@ -42,33 +42,122 @@ export function formatDateTime(iso: string, lang: Lang = 'bn'): string {
   return `${formatDateShort(iso, lang)} · ${formatTimeShort(iso)}`;
 }
 
-export function getPaidAmount(o: Pick<Order, 'total' | 'advance_amount' | 'payment_status'>): number {
-  const total = Number(o.total) || 0;
-  if (o.payment_status === 'paid') return total;
-  return Math.min(Math.max(0, Number(o.advance_amount) || 0), total);
+export interface PaymentBreakdown {
+  grandTotal: number;
+  advancePaid: number;
+  codCollected: number;
+  totalPaid: number;
+  dueAmount: number;
 }
 
-export function getDueAmount(o: Pick<Order, 'total' | 'advance_amount' | 'payment_status'>): number {
-  return Math.max(0, (Number(o.total) || 0) - getPaidAmount(o));
+export function getPaymentBreakdown(
+  o: Pick<Order, 'total' | 'advance_amount' | 'payment_status' | 'cod_collected' | 'original_advance'>,
+): PaymentBreakdown {
+  const grandTotal = Math.max(0, Number(o.total) || 0);
+
+  if (o.payment_status === 'paid') {
+    const rawAdv =
+      o.original_advance !== undefined ? Number(o.original_advance) || 0 : Number(o.advance_amount) || 0;
+    const advancePaid = Math.min(Math.max(0, rawAdv), grandTotal);
+    const codCollected = Math.max(0, grandTotal - advancePaid);
+    return {
+      grandTotal,
+      advancePaid,
+      codCollected,
+      totalPaid: grandTotal,
+      dueAmount: 0,
+    };
+  }
+
+  if (o.payment_status === 'partial') {
+    const rawCod = Math.max(0, Number(o.cod_collected) || 0);
+    const codCollected = Math.min(rawCod, grandTotal);
+    const rawAdv =
+      o.original_advance !== undefined
+        ? Number(o.original_advance) || 0
+        : Number(o.advance_amount) || 0;
+    const advancePaid = Math.min(Math.max(0, rawAdv), Math.max(0, grandTotal - codCollected));
+    const totalPaid = Math.min(grandTotal, advancePaid + codCollected);
+    const dueAmount = Math.max(0, grandTotal - totalPaid);
+    return {
+      grandTotal,
+      advancePaid,
+      codCollected,
+      totalPaid,
+      dueAmount,
+    };
+  }
+
+  // unpaid
+  return {
+    grandTotal,
+    advancePaid: 0,
+    codCollected: 0,
+    totalPaid: 0,
+    dueAmount: grandTotal,
+  };
 }
 
-export function computePaymentStatus(total: number, advance: number): PaymentStatus {
+export function getPaidAmount(
+  o: Pick<Order, 'total' | 'advance_amount' | 'payment_status' | 'cod_collected' | 'original_advance'>,
+): number {
+  return getPaymentBreakdown(o).totalPaid;
+}
+
+export function getDueAmount(
+  o: Pick<Order, 'total' | 'advance_amount' | 'payment_status' | 'cod_collected' | 'original_advance'>,
+): number {
+  return getPaymentBreakdown(o).dueAmount;
+}
+
+export function computePaymentStatus(total: number, collected: number): PaymentStatus {
   const t = Number(total) || 0;
-  const a = Math.max(0, Number(advance) || 0);
-  const eff = Math.min(a, t);
+  const c = Math.max(0, Number(collected) || 0);
+  const eff = Math.min(c, t);
   if (t === 0 || (t > 0 && eff >= t)) return 'paid';
   if (eff > 0) return 'partial';
   return 'unpaid';
 }
 
+export function deriveProductShortCode(item: Pick<OrderItem, 'short' | 'name'>): string {
+  const explicit = (item.short || '').trim();
+  if (explicit) return explicit.toUpperCase();
+  const name = (item.name || '').trim();
+  if (!name) return 'ITEM';
+  const words = name.split(/\s+/).filter(Boolean);
+  if (words.length >= 2) {
+    return words
+      .map((w) => w.charAt(0))
+      .join('')
+      .toUpperCase()
+      .slice(0, 6);
+  }
+  return name.slice(0, 4).toUpperCase();
+}
+
+export function formatCompactItemCode(it: Pick<OrderItem, 'short' | 'name' | 'variant' | 'size' | 'qty' | 'kind'>): string {
+  const code = deriveProductShortCode(it);
+  const vr = it.variant ? `(${it.variant})` : '';
+  const rawSz = (it.size || '').trim();
+  const sz = rawSz ? (/^\d+(\.\d+)?$/.test(rawSz) ? `-${rawSz}"` : `-${rawSz}`) : '';
+  const ret = it.kind === 'return' ? '↩' : '';
+  return `${code}${vr}${sz}×${it.qty}${ret}`;
+}
+
+export function formatCourierCopyText(o: Pick<Order, 'name' | 'phone' | 'address' | 'total' | 'advance_amount' | 'payment_status' | 'cod_collected' | 'original_advance'>): string {
+  const { dueAmount } = getPaymentBreakdown(o);
+  return `${o.name}\n${o.phone}\n${o.address}${dueAmount > 0 ? `\nCOD: ৳${dueAmount}` : '\nPaid'}`;
+}
+
 export function capitalizeMethod(m?: string | null): string {
-  if (!m) return '';
+  if (!m) return 'COD';
   const map: Record<string, string> = {
+    cod: 'Cash on Delivery (COD)',
     bkash: 'bKash',
     nagad: 'Nagad',
     rocket: 'Rocket',
     cash: 'Cash',
-    bank: 'Bank',
+    bank: 'Bank Transfer',
   };
   return map[m.toLowerCase()] || m.charAt(0).toUpperCase() + m.slice(1);
 }
@@ -137,18 +226,24 @@ export function generateConfirmationMessage(order: Order, lang: Lang): string {
       : `\n\n📝 Notes: ${order.notes}`
     : '';
 
-  const paidAdvance = getPaidAmount(order);
-  const dueAmt = getDueAmount(order);
-  const advMethod = order.advance_method ? ` (${capitalizeMethod(order.advance_method)})` : '';
+  const { advancePaid, codCollected, dueAmount: dueAmt } = getPaymentBreakdown(order);
+  const advMethod =
+    order.advance_method && order.advance_method !== 'cod'
+      ? ` (${capitalizeMethod(order.advance_method)})`
+      : '';
   let paymentInfo = '';
-  if (paidAdvance > 0 && dueAmt > 0) {
+  if (advancePaid > 0 && dueAmt > 0) {
     paymentInfo = isBn
-      ? `\n\n💵 অগ্রিম পরিশোধ: ৳${paidAdvance}${advMethod}\n🔴 ডেলিভারির সময় দিতে হবে: ৳${dueAmt}`
-      : `\n\n💵 Advance Paid: ৳${paidAdvance}${advMethod}\n🔴 Pay at delivery: ৳${dueAmt}`;
-  } else if (paidAdvance > 0 && dueAmt === 0) {
+      ? `\n\n💵 অগ্রিম পরিশোধ: ৳${advancePaid}${advMethod}${codCollected > 0 ? `\n📦 ডেলিভারিতে আদায়: ৳${codCollected}` : ''}\n🔴 ডেলিভারির সময় দিতে হবে: ৳${dueAmt}`
+      : `\n\n💵 Advance Paid: ৳${advancePaid}${advMethod}${codCollected > 0 ? `\n📦 COD Collected: ৳${codCollected}` : ''}\n🔴 Pay at delivery: ৳${dueAmt}`;
+  } else if (dueAmt === 0 && (advancePaid > 0 || codCollected > 0)) {
     paymentInfo = isBn
       ? `\n\n✅ সম্পূর্ণ পেমেন্ট সম্পন্ন — আর কোনো টাকা দিতে হবে না`
       : `\n\n✅ Payment complete — nothing to pay at delivery`;
+  } else if (codCollected > 0 && dueAmt > 0) {
+    paymentInfo = isBn
+      ? `\n\n📦 ডেলিভারিতে আদায়: ৳${codCollected}\n🔴 বাকি: ৳${dueAmt}`
+      : `\n\n📦 COD Collected: ৳${codCollected}\n🔴 Remaining Due: ৳${dueAmt}`;
   } else {
     paymentInfo = isBn ? `\n\n📌 পেমেন্ট: Cash on Delivery` : `\n\n📌 Payment: Cash on Delivery`;
   }
@@ -197,16 +292,23 @@ export function buildOrderDetailsText(o: Order, lang: Lang): string {
   }
   lines.push((isBn ? '💰 সর্বমোট: ' : '💰 Total: ') + fmtBDT(o.total));
 
-  const paid = getPaidAmount(o);
-  const due = getDueAmount(o);
-  const advMethod = o.advance_method ? ` (${capitalizeMethod(o.advance_method)})` : '';
-  if (paid > 0 && due > 0) {
-    lines.push((isBn ? '💵 অগ্রিম পরিশোধ: ' : '💵 Advance Paid: ') + fmtBDT(paid) + advMethod);
-    lines.push((isBn ? '🔴 বাকি (ডেলিভারিতে): ' : '🔴 Due at delivery: ') + fmtBDT(due));
-  } else if (paid > 0 && due === 0) {
-    lines.push(isBn ? '✅ সম্পূর্ণ পরিশোধিত' : '✅ Fully Paid');
+  const { advancePaid, codCollected, dueAmount: due } = getPaymentBreakdown(o);
+  const advMethod =
+    o.advance_method && o.advance_method !== 'cod' ? ` (${capitalizeMethod(o.advance_method)})` : '';
+  if (advancePaid > 0) {
+    lines.push((isBn ? '💵 অগ্রিম পরিশোধ: ' : '💵 Advance Paid: ') + fmtBDT(advancePaid) + advMethod);
+  }
+  if (codCollected > 0) {
+    lines.push((isBn ? '📦 COD আদায়: ' : '📦 COD Collected: ') + fmtBDT(codCollected));
+  }
+  if (due > 0) {
+    lines.push(
+      (isBn ? '🔴 বাকি (ডেলিভারিতে): ' : '🔴 Due at delivery: ') +
+        fmtBDT(due) +
+        (advancePaid === 0 && codCollected === 0 ? ' (Cash on Delivery)' : ''),
+    );
   } else {
-    lines.push((isBn ? '💳 পেমেন্ট: ' : '💳 Payment: ') + 'Cash on Delivery');
+    lines.push(isBn ? '✅ সম্পূর্ণ পরিশোধিত' : '✅ Fully Paid');
   }
 
   if (o.receipt_link) {

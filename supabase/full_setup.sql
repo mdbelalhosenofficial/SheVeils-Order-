@@ -857,7 +857,10 @@ begin
     end;
     v_discount := greatest(0, coalesce((payload->>'discount')::numeric, 0));
     v_advance_amount := greatest(0, coalesce((payload->>'advance_amount')::numeric, 0));
-    v_advance_method := case when v_advance_amount > 0 then coalesce(btrim(payload->>'advance_method'), '') else '' end;
+    v_advance_method := case
+      when v_advance_amount > 0 then coalesce(nullif(btrim(payload->>'advance_method'), ''), '')
+      else coalesce(nullif(btrim(payload->>'advance_method'), ''), 'cod')
+    end;
   end if;
 
   -- Validate items and calculate product_total + server-side COGS
@@ -1120,7 +1123,10 @@ begin
     end;
     v_discount := greatest(0, coalesce((payload->>'discount')::numeric, 0));
     v_advance_amount := greatest(0, coalesce((payload->>'advance_amount')::numeric, 0));
-    v_advance_method := case when v_advance_amount > 0 then coalesce(btrim(payload->>'advance_method'), '') else '' end;
+    v_advance_method := case
+      when v_advance_amount > 0 then coalesce(nullif(btrim(payload->>'advance_method'), ''), '')
+      else coalesce(nullif(btrim(payload->>'advance_method'), ''), 'cod')
+    end;
   end if;
 
   for v_item in select * from jsonb_array_elements(v_items) loop
@@ -1338,8 +1344,8 @@ begin
 
   if p_payment_status in ('unpaid', 'partial', 'paid') then
     v_pay_status := p_payment_status;
-    if v_pay_status = 'unpaid' then v_adv := 0;
-    elsif v_pay_status = 'paid' then v_adv := v_cur.total;
+    if v_pay_status = 'unpaid' then
+      v_adv := 0;
     end if;
   else
     if v_cur.total = 0 or (v_cur.total > 0 and v_adv >= v_cur.total) then
@@ -1351,8 +1357,7 @@ begin
     end if;
   end if;
 
-  v_method := coalesce(btrim(p_advance_method), v_cur.advance_method, '');
-  if v_adv = 0 then v_method := ''; end if;
+  v_method := coalesce(nullif(btrim(p_advance_method), ''), nullif(v_cur.advance_method, ''), case when v_adv = 0 then 'cod' else '' end);
 
   update public.orders
   set advance_amount = v_adv,

@@ -14,10 +14,10 @@ import { useI18n } from '@/i18n';
 import { useToast } from '@/hooks/useToast';
 import {
   fmtBDT,
+  formatCourierCopyText,
   formatDateShort,
   formatTimeShort,
-  getDueAmount,
-  getPaidAmount,
+  getPaymentBreakdown,
 } from '@/lib/format';
 import { copyTextNativeOrWeb } from '@/lib/native';
 import { getTelHref } from '@/lib/phone';
@@ -54,8 +54,8 @@ export const OrderCard: React.FC<OrderCardProps> = ({
   const sendItems = (order.items || []).filter((i) => i.kind !== 'return');
   const displayItems = sendItems.length > 0 ? sendItems : order.items || [];
 
-  const paid = getPaidAmount(order);
-  const due = getDueAmount(order);
+  const { advancePaid, codCollected, dueAmount: due } = getPaymentBreakdown(order);
+  const totalCollected = advancePaid + codCollected;
 
   const statusPill = {
     pending: {
@@ -107,6 +107,14 @@ export const OrderCard: React.FC<OrderCardProps> = ({
     e.stopPropagation();
     const ok = await copyTextNativeOrWeb(order.phone);
     if (ok) showToast(t('copied'));
+  };
+
+  const handleCopyCourier = async (e: React.MouseEvent) => {
+    e.stopPropagation();
+    const ok = await copyTextNativeOrWeb(formatCourierCopyText(order));
+    if (ok) {
+      showToast(lang === 'bn' ? 'কুরিয়ার ঠিকানা কপি হয়েছে!' : 'Courier info copied!');
+    }
   };
 
   const orderNoLabel =
@@ -177,11 +185,15 @@ export const OrderCard: React.FC<OrderCardProps> = ({
           <div className="text-[15px] font-extrabold text-[var(--card-navy)] tabular-nums leading-none">
             {Number(order.total || 0).toLocaleString('en-IN')} ৳
           </div>
-          {due > 0 && paid > 0 && (
+          {due > 0 && totalCollected > 0 ? (
             <div className="text-[10px] font-bold text-amber-600 dark:text-amber-400 tabular-nums mt-0.5 leading-none">
               {t('due_short')} {fmtBDT(due)}
             </div>
-          )}
+          ) : order.payment_status === 'paid' ? (
+            <div className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 leading-none mt-0.5">
+              {t('pay_paid')}
+            </div>
+          ) : null}
         </div>
       </div>
 
@@ -213,7 +225,7 @@ export const OrderCard: React.FC<OrderCardProps> = ({
         </div>
       )}
 
-      {/* Row 2 (Customer): Compact Name, Phone (+ quick Copy & Call), Location */}
+      {/* Row 2 (Customer): Compact Name, Location (+ quick Copy Courier), Phone (+ quick Copy & Call) */}
       <div className="flex items-center justify-between gap-2 text-xs min-w-0">
         <div className="min-w-0 flex-1 space-y-0.5">
           <div className="flex items-center gap-1.5 min-w-0">
@@ -257,6 +269,17 @@ export const OrderCard: React.FC<OrderCardProps> = ({
             </a>
           </div>
         </div>
+
+        <button
+          type="button"
+          onClick={handleCopyCourier}
+          title={lang === 'bn' ? 'কুরিয়ার ঠিকানা কপি করুন' : 'Copy formatted courier address'}
+          aria-label={lang === 'bn' ? 'কুরিয়ার ঠিকানা কপি করুন' : 'Copy formatted courier address'}
+          className="h-7 px-2 rounded-xl glass-sub text-[10.5px] font-bold text-[var(--text-soft)] hover:text-[var(--primary)] inline-flex items-center gap-1 cursor-pointer tactile shrink-0"
+        >
+          <Copy className="w-3 h-3 text-[var(--primary)]" />
+          <span>{lang === 'bn' ? 'ঠিকানা' : 'Addr'}</span>
+        </button>
       </div>
 
       {/* Row 3 (Product Tag): Slim frosted glass pill bar */}

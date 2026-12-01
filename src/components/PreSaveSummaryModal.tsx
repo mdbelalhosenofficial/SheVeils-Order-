@@ -171,13 +171,20 @@ export const PreSaveSummaryModal: React.FC<PreSaveSummaryModalProps> = ({
             <span>{t('grand_total')}</span>
             <span className="tabular-nums">{fmtBDT(total)}</span>
           </div>
-          {effectiveAdv > 0 && (
+          {effectiveAdv > 0 ? (
             <div className="flex justify-between text-xs text-emerald-700 dark:text-emerald-400">
               <span>
                 {t('advance_payment')}
                 {advanceMethod ? ` (${capitalizeMethod(advanceMethod)})` : ''}
               </span>
               <span className="tabular-nums font-semibold">{fmtBDT(effectiveAdv)}</span>
+            </div>
+          ) : (
+            <div className="flex justify-between text-xs text-[var(--text-soft)]">
+              <span>{t('payment_method')}</span>
+              <span className="font-semibold text-[var(--text)]">
+                {capitalizeMethod(advanceMethod || 'cod')}
+              </span>
             </div>
           )}
           <div className="flex justify-between text-xs font-bold text-amber-700 dark:text-amber-400">
