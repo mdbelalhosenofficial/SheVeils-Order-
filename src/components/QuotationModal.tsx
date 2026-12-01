@@ -56,11 +56,11 @@ export const QuotationModal: React.FC<QuotationModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/50 flex items-end sm:items-center justify-center"
+      className="fixed inset-0 z-50 bg-black/45 backdrop-blur-sm flex items-end sm:items-center justify-center"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-lg bg-[var(--surface)] rounded-t-2xl sm:rounded-2xl border border-[var(--border)] p-5 max-h-[90vh] overflow-y-auto shadow-2xl"
+        className="w-full max-w-lg glass-modal rounded-t-3xl sm:rounded-3xl p-5 max-h-[90vh] overflow-y-auto"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="w-10 h-1 bg-[var(--border-strong)] rounded-full mx-auto mb-3 sm:hidden" />
@@ -68,12 +68,12 @@ export const QuotationModal: React.FC<QuotationModalProps> = ({
           {t('quick_quote')}
         </h3>
 
-        <div className="flex gap-1.5 p-1 bg-[var(--surface-2)] border border-[var(--border)] rounded-xl mb-3">
+        <div className="flex gap-1.5 p-1 glass-sub rounded-full mb-3">
           <button
             type="button"
             onClick={() => setQuoteLang('bn')}
-            className={`flex-1 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
-              quoteLang === 'bn' ? 'bg-[#0866FF] text-white' : 'text-[var(--text-soft)]'
+            className={`flex-1 py-1.5 rounded-full text-xs font-semibold cursor-pointer tactile ${
+              quoteLang === 'bn' ? 'bg-[var(--primary)] text-white' : 'text-[var(--text-soft)]'
             }`}
           >
             বাংলা
@@ -81,15 +81,15 @@ export const QuotationModal: React.FC<QuotationModalProps> = ({
           <button
             type="button"
             onClick={() => setQuoteLang('en')}
-            className={`flex-1 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
-              quoteLang === 'en' ? 'bg-[#0866FF] text-white' : 'text-[var(--text-soft)]'
+            className={`flex-1 py-1.5 rounded-full text-xs font-semibold cursor-pointer tactile ${
+              quoteLang === 'en' ? 'bg-[var(--primary)] text-white' : 'text-[var(--text-soft)]'
             }`}
           >
             English
           </button>
         </div>
 
-        <pre className="bg-[var(--surface-2)] border border-[var(--border)] rounded-xl p-3.5 text-sm leading-relaxed whitespace-pre-wrap font-sans max-h-[40vh] overflow-y-auto text-[var(--text)] select-all mb-4">
+        <pre className="glass-sub rounded-2xl p-3.5 text-sm leading-relaxed whitespace-pre-wrap font-sans max-h-[40vh] overflow-y-auto text-[var(--text)] select-all mb-4">
           {text}
         </pre>
 
@@ -97,14 +97,14 @@ export const QuotationModal: React.FC<QuotationModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="flex-1 py-3 rounded-xl bg-[var(--surface-2)] text-[var(--text)] font-semibold text-sm cursor-pointer"
+            className="flex-1 py-3 rounded-2xl glass-sub text-[var(--text)] font-semibold text-sm cursor-pointer tactile"
           >
             {t('close')}
           </button>
           <button
             type="button"
             onClick={handleCopy}
-            className="flex-1 py-3 rounded-xl bg-[#0866FF] text-white font-semibold text-sm flex items-center justify-center gap-2 cursor-pointer"
+            className="flex-1 py-3 rounded-2xl bg-[var(--primary)] text-white font-semibold text-sm flex items-center justify-center gap-2 cursor-pointer tactile shadow-md"
           >
             <Copy className="w-4 h-4" />
             <span>{t('copy')}</span>

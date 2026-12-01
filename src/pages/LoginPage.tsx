@@ -5,7 +5,6 @@ import { useAuth } from '@/hooks/useAuth';
 import { useI18n } from '@/i18n';
 import { useTheme } from '@/hooks/useTheme';
 import { isSupabaseConfigured } from '@/lib/supabase';
-import { PWAInstallButton } from '@/components/PWAInstallButton';
 
 export const LoginPage: React.FC = () => {
   const { user, staff, loading, authError, signIn } = useAuth();
@@ -43,15 +42,15 @@ export const LoginPage: React.FC = () => {
   const displayError = errorMsg || authError;
 
   return (
-    <div className="min-h-full flex flex-col items-center justify-center p-4 bg-[var(--bg-color)] text-[var(--text)]">
-      <div className="w-full max-w-sm bg-[var(--surface)] border border-[var(--border)] rounded-2xl p-6 shadow-sm">
+    <div className="min-h-full flex flex-col items-center justify-center p-4 text-[var(--text)]">
+      <div className="w-full max-w-sm glass-panel rounded-3xl p-6">
         <div className="flex items-center justify-between mb-6">
-          <div className="flex bg-[var(--surface-2)] border border-[var(--border)] rounded-full p-0.5">
+          <div className="flex glass-sub rounded-full p-0.5">
             <button
               type="button"
               onClick={() => setLang('bn')}
-              className={`px-2.5 py-1 rounded-full text-xs font-semibold cursor-pointer ${
-                lang === 'bn' ? 'bg-[var(--surface)] text-[var(--primary)] shadow-xs' : 'text-[var(--text-soft)]'
+              className={`px-3 py-1 rounded-full text-xs font-bold cursor-pointer tactile ${
+                lang === 'bn' ? 'bg-[var(--primary)] text-white shadow-xs' : 'text-[var(--text-soft)]'
               }`}
             >
               বাংলা
@@ -59,25 +58,22 @@ export const LoginPage: React.FC = () => {
             <button
               type="button"
               onClick={() => setLang('en')}
-              className={`px-2.5 py-1 rounded-full text-xs font-semibold cursor-pointer ${
-                lang === 'en' ? 'bg-[var(--surface)] text-[var(--primary)] shadow-xs' : 'text-[var(--text-soft)]'
+              className={`px-3 py-1 rounded-full text-xs font-bold cursor-pointer tactile ${
+                lang === 'en' ? 'bg-[var(--primary)] text-white shadow-xs' : 'text-[var(--text-soft)]'
               }`}
             >
               EN
             </button>
           </div>
 
-          <div className="flex items-center gap-1.5">
-            <PWAInstallButton compact />
-            <button
-              type="button"
-              onClick={toggleTheme}
-              aria-label="Toggle Theme"
-              className="w-8 h-8 rounded-lg bg-[var(--surface-2)] border border-[var(--border)] flex items-center justify-center text-[var(--text-soft)] cursor-pointer"
-            >
-              {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={toggleTheme}
+            aria-label="Toggle Theme"
+            className="w-9 h-9 rounded-2xl glass-sub flex items-center justify-center text-[var(--text-soft)] cursor-pointer tactile"
+          >
+            {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+          </button>
         </div>
 
         <div className="text-center mb-6">
@@ -90,7 +86,7 @@ export const LoginPage: React.FC = () => {
         </div>
 
         {!isSupabaseConfigured && (
-          <div className="mb-4 p-3 rounded-xl bg-amber-500/15 border border-amber-500/40 text-amber-900 dark:text-amber-200 text-xs leading-relaxed">
+          <div className="mb-4 p-3 rounded-2xl bg-amber-500/15 border border-amber-500/40 text-amber-900 dark:text-amber-200 text-xs leading-relaxed">
             <div className="font-bold mb-1">
               {lang === 'bn' ? 'Supabase কনফিগারেশন বাকি' : 'Supabase Setup Required'}
             </div>
@@ -103,7 +99,7 @@ export const LoginPage: React.FC = () => {
         )}
 
         {displayError && (
-          <div className="mb-4 p-3 rounded-xl bg-red-500/10 border border-red-500/30 text-[var(--danger)] text-xs font-medium flex items-start gap-2">
+          <div className="mb-4 p-3 rounded-2xl bg-red-500/10 border border-red-500/30 text-[var(--danger)] text-xs font-medium flex items-start gap-2">
             <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
             <span>{displayError}</span>
           </div>
@@ -121,7 +117,7 @@ export const LoginPage: React.FC = () => {
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               placeholder="name@sheveils.com"
-              className="w-full px-3.5 py-2.5 rounded-xl border border-[var(--border)] bg-[var(--input-bg)] text-sm text-[var(--text)] focus:outline-none focus:border-[var(--primary)]"
+              className="w-full px-3.5 py-2.5 rounded-2xl glass-input text-sm text-[var(--text)]"
             />
           </div>
 
@@ -136,14 +132,14 @@ export const LoginPage: React.FC = () => {
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               placeholder="••••••••"
-              className="w-full px-3.5 py-2.5 rounded-xl border border-[var(--border)] bg-[var(--input-bg)] text-sm text-[var(--text)] focus:outline-none focus:border-[var(--primary)]"
+              className="w-full px-3.5 py-2.5 rounded-2xl glass-input text-sm text-[var(--text)]"
             />
           </div>
 
           <button
             type="submit"
             disabled={submitting}
-            className="w-full py-3 rounded-xl bg-[#0866FF] hover:bg-[#0052CC] text-white font-bold text-sm flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 mt-2"
+            className="w-full py-3 rounded-2xl bg-[var(--primary)] hover:bg-[var(--primary-dark)] text-white font-bold text-sm flex items-center justify-center gap-2 cursor-pointer tactile disabled:opacity-60 mt-2 shadow-md"
           >
             <LogIn className="w-4 h-4" />
             <span>{submitting ? t('logging_in') : t('login')}</span>

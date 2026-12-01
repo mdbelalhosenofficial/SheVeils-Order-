@@ -60,12 +60,12 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         <div
           role="status"
           aria-live="polite"
-          className={`fixed bottom-[calc(76px+env(safe-area-inset-bottom))] left-1/2 -translate-x-1/2 z-[400] max-w-[92vw] flex items-center gap-3 px-4 py-2.5 rounded-full text-[13px] font-semibold text-white shadow-lg transition-transform ${
+          className={`fixed bottom-[calc(86px+env(safe-area-inset-bottom))] left-1/2 -translate-x-1/2 z-[400] max-w-[92vw] flex items-center gap-3 px-4 py-2.5 rounded-full text-[13px] font-semibold text-white shadow-xl backdrop-blur-md border border-white/20 transition-transform ${
             toast.variant === 'error'
-              ? 'bg-[#D32F2F]'
+              ? 'bg-red-600/92'
               : toast.variant === 'info'
-                ? 'bg-[#1C1E21] dark:bg-[#3A3B3C]'
-                : 'bg-[#2E7D32]'
+                ? 'bg-slate-900/90 dark:bg-slate-800/92'
+                : 'bg-emerald-600/92'
           }`}
         >
           <span className="truncate max-w-[68vw]">{toast.message}</span>

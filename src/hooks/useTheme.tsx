@@ -27,7 +27,7 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     document.documentElement.classList.toggle('dark', isDark);
     const meta = document.querySelector('meta[name="theme-color"]');
     if (meta) {
-      meta.setAttribute('content', isDark ? '#18191A' : '#F0F2F5');
+      meta.setAttribute('content', isDark ? '#090d1a' : '#eef3ff');
     }
     syncNativeStatusBar(isDark);
     try {

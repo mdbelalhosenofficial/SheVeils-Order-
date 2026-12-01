@@ -4,7 +4,6 @@ import {
   Copy,
   X,
   Image as ImageIcon,
-  FileText,
   Printer,
   Pencil,
   Trash2,
@@ -24,18 +23,14 @@ import {
 } from '@/lib/format';
 import { getTelHref } from '@/lib/phone';
 import { copyTextNativeOrWeb, isNativeApp } from '@/lib/native';
-import {
-  downloadReceiptImage,
-  downloadReceiptPdf,
-  printSingleReceipt,
-} from '@/lib/receipt';
+import { downloadReceiptImage, printSingleReceipt } from '@/lib/receipt';
 import {
   useOrderEvents,
   useUpdateOrderPayment,
   useUpdateOrderStatus,
 } from '@/hooks/useAppData';
 import { useToast } from '@/hooks/useToast';
-import { SourceLabelInline } from './SourceBadge';
+import { SourceIcon, getSourceLabel } from './SourceBadge';
 
 interface OrderDetailModalProps {
   order: Order | null;
@@ -69,7 +64,7 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
   const [advInput, setAdvInput] = useState<string>('0');
   const [advMethod, setAdvMethod] = useState<string>('');
   const [showCancelPicker, setShowCancelPicker] = useState(false);
-  const [busyReceipt, setBusyReceipt] = useState<'img' | 'pdf' | null>(null);
+  const [busyImg, setBusyImg] = useState(false);
 
   useEffect(() => {
     if (order) {
@@ -89,39 +84,43 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
     if (ok) showToast(t('copied'));
   };
 
-  const handleStatusClick = async (next: OrderStatus) => {
+  // 0ms Optimistic status update
+  const handleStatusClick = (next: OrderStatus) => {
     if (next === 'cancelled') {
       setShowCancelPicker(true);
       return;
     }
-    try {
-      await updateStatus.mutateAsync({
+    showToast(lang === 'bn' ? 'স্ট্যাটাস আপডেট হয়েছে' : 'Status updated');
+    updateStatus.mutate(
+      {
         orderId: order.id,
         status: next,
         expectedUpdatedAt: order.updated_at,
-      });
-      showToast(lang === 'bn' ? 'স্ট্যাটাস আপডেট হয়েছে' : 'Status updated');
-    } catch (err) {
-      showToast((err as Error).message, { variant: 'error' });
-    }
+      },
+      {
+        onError: (err) => showToast((err as Error).message, { variant: 'error' }),
+      },
+    );
   };
 
-  const handleConfirmCancel = async (reasonLabel: string) => {
-    try {
-      await updateStatus.mutateAsync({
+  const handleConfirmCancel = (reasonLabel: string) => {
+    setShowCancelPicker(false);
+    showToast(lang === 'bn' ? 'অর্ডার ক্যানসেল হয়েছে' : 'Order cancelled');
+    updateStatus.mutate(
+      {
         orderId: order.id,
         status: 'cancelled',
         cancelReason: reasonLabel,
         expectedUpdatedAt: order.updated_at,
-      });
-      setShowCancelPicker(false);
-      showToast(lang === 'bn' ? 'অর্ডার ক্যানসেল হয়েছে' : 'Order cancelled');
-    } catch (err) {
-      showToast((err as Error).message, { variant: 'error' });
-    }
+      },
+      {
+        onError: (err) => showToast((err as Error).message, { variant: 'error' }),
+      },
+    );
   };
 
-  const handlePaymentStatus = async (ps: PaymentStatus) => {
+  // 0ms Optimistic payment update
+  const handlePaymentStatus = (ps: PaymentStatus) => {
     const currentPaid = getPaidAmount(order);
     if (ps === 'partial' && (currentPaid <= 0 || currentPaid >= order.total)) {
       showToast(
@@ -130,57 +129,48 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
       );
       return;
     }
-    try {
-      await updatePayment.mutateAsync({
+    const nextAdv = ps === 'unpaid' ? 0 : ps === 'paid' ? order.total : currentPaid;
+    setAdvInput(String(nextAdv));
+    showToast(lang === 'bn' ? 'পেমেন্ট আপডেট হয়েছে' : 'Payment updated');
+    updatePayment.mutate(
+      {
         orderId: order.id,
-        advanceAmount:
-          ps === 'unpaid' ? 0 : ps === 'paid' ? order.total : currentPaid,
+        advanceAmount: nextAdv,
         advanceMethod: advMethod,
         paymentStatus: ps,
-      });
-      showToast(lang === 'bn' ? 'পেমেন্ট আপডেট হয়েছে' : 'Payment updated');
-    } catch (err) {
-      showToast((err as Error).message, { variant: 'error' });
-    }
+      },
+      {
+        onError: (err) => showToast((err as Error).message, { variant: 'error' }),
+      },
+    );
   };
 
-  const handleAdvanceSave = async (nextAdvRaw: string, nextMethod: string) => {
+  const handleAdvanceSave = (nextAdvRaw: string, nextMethod: string) => {
     const num = Math.max(0, Number(nextAdvRaw) || 0);
     const nextPayStatus = computePaymentStatus(order.total, num);
-    try {
-      await updatePayment.mutateAsync({
+    showToast(lang === 'bn' ? 'অগ্রিম আপডেট হয়েছে' : 'Advance updated');
+    updatePayment.mutate(
+      {
         orderId: order.id,
         advanceAmount: num,
         advanceMethod: nextMethod,
         paymentStatus: nextPayStatus,
-      });
-      showToast(lang === 'bn' ? 'অগ্রিম আপডেট হয়েছে' : 'Advance updated');
-    } catch (err) {
-      showToast((err as Error).message, { variant: 'error' });
-    }
+      },
+      {
+        onError: (err) => showToast((err as Error).message, { variant: 'error' }),
+      },
+    );
   };
 
   const handleReceiptImg = async () => {
-    setBusyReceipt('img');
+    setBusyImg(true);
     try {
       await downloadReceiptImage(order, company, lang, isNativeApp());
       showToast(lang === 'bn' ? 'রিসিপ্ট ছবি তৈরি হয়েছে' : 'Receipt image ready');
     } catch {
       showToast(t('error_generic'), { variant: 'error' });
     } finally {
-      setBusyReceipt(null);
-    }
-  };
-
-  const handleReceiptPdf = async () => {
-    setBusyReceipt('pdf');
-    try {
-      await downloadReceiptPdf(order, company, lang, isNativeApp());
-      showToast(lang === 'bn' ? 'রিসিপ্ট PDF তৈরি হয়েছে' : 'Receipt PDF ready');
-    } catch {
-      showToast(t('error_generic'), { variant: 'error' });
-    } finally {
-      setBusyReceipt(null);
+      setBusyImg(false);
     }
   };
 
@@ -195,17 +185,17 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/55 flex items-end sm:items-center justify-center"
+      className="fixed inset-0 z-50 bg-black/45 backdrop-blur-sm flex items-end sm:items-center justify-center"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-xl bg-[var(--surface)] rounded-t-2xl sm:rounded-2xl border border-[var(--border)] p-4 sm:p-5 max-h-[92vh] overflow-y-auto shadow-2xl relative"
+        className="w-full max-w-xl glass-modal rounded-t-3xl sm:rounded-3xl p-4 sm:p-5 max-h-[92vh] overflow-y-auto relative"
         onClick={(e) => e.stopPropagation()}
       >
         <button
           type="button"
           onClick={onClose}
-          className="absolute top-3.5 right-3.5 w-8 h-8 rounded-full bg-[var(--surface-2)] border border-[var(--border)] flex items-center justify-center text-[var(--text-soft)] cursor-pointer"
+          className="absolute top-3.5 right-3.5 w-8 h-8 rounded-full glass-sub flex items-center justify-center text-[var(--text-soft)] cursor-pointer tactile"
         >
           <X className="w-4 h-4" />
         </button>
@@ -214,7 +204,7 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
 
         {/* Header */}
         <div className="flex items-center gap-3 pr-10 mb-3.5">
-          <div className="w-11 h-11 rounded-full bg-[#0866FF]/12 text-[var(--primary)] font-extrabold text-lg flex items-center justify-center shrink-0">
+          <div className="w-11 h-11 rounded-2xl bg-[var(--primary)]/14 text-[var(--primary)] font-extrabold text-lg flex items-center justify-center shrink-0">
             {(order.name || '?').trim().charAt(0).toUpperCase()}
           </div>
           <div className="flex-1 min-w-0">
@@ -229,13 +219,13 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
             <div className="text-[11.5px] text-[var(--text-soft)] flex flex-wrap items-center gap-x-2 gap-y-0.5 mt-0.5">
               <span>{formatDateTime(order.created_at, lang)}</span>
               <span>·</span>
-              <SourceLabelInline source={order.source} lang={lang} />
-              {order.created_by_name && (
-                <>
-                  <span>·</span>
-                  <span>{order.created_by_name}</span>
-                </>
-              )}
+              <span
+                className="inline-flex items-center gap-1"
+                title={getSourceLabel(order.source, lang)}
+              >
+                <SourceIcon source={order.source} className="w-3.5 h-3.5" />
+                {order.created_by_name && <span>· {order.created_by_name}</span>}
+              </span>
             </div>
           </div>
           <span
@@ -249,7 +239,7 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
         <div className="grid grid-cols-2 gap-2 mb-3">
           <a
             href={getTelHref(order.phone)}
-            className="py-2.5 px-3 rounded-xl bg-[#2E7D32] text-white font-bold text-sm flex items-center justify-center gap-2"
+            className="py-2.5 px-3 rounded-2xl bg-emerald-600 text-white font-bold text-sm flex items-center justify-center gap-2 tactile"
           >
             <Phone className="w-4 h-4" />
             <span>{t('call')}</span>
@@ -257,7 +247,7 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
           <button
             type="button"
             onClick={() => copy(buildOrderDetailsText(order, lang))}
-            className="py-2.5 px-3 rounded-xl bg-[#0866FF]/10 text-[var(--primary)] border border-[#0866FF]/25 font-bold text-sm flex items-center justify-center gap-2 cursor-pointer"
+            className="py-2.5 px-3 rounded-2xl bg-[var(--primary)]/12 text-[var(--primary)] border border-[var(--primary)]/25 font-bold text-sm flex items-center justify-center gap-2 cursor-pointer tactile"
           >
             <Copy className="w-4 h-4" />
             <span>{t('copy_details')}</span>
@@ -265,7 +255,7 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
         </div>
 
         {/* Customer Info Section */}
-        <div className="rounded-xl bg-[var(--surface-2)] border border-[var(--border)] px-3.5 divide-y divide-dashed divide-[var(--border)] text-sm mb-3">
+        <div className="rounded-2xl glass-sub px-3.5 divide-y divide-dashed divide-[var(--border-subtle)] text-sm mb-3">
           <div className="py-2.5 flex items-center gap-2">
             <span className="w-20 text-xs font-semibold text-[var(--text-soft)] shrink-0">
               {t('m_phone')}
@@ -276,7 +266,7 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
             <button
               type="button"
               onClick={() => copy(order.phone)}
-              className="w-7 h-7 rounded-lg bg-[#0866FF]/10 text-[var(--primary)] flex items-center justify-center cursor-pointer"
+              className="w-7 h-7 rounded-xl bg-[var(--primary)]/12 text-[var(--primary)] flex items-center justify-center cursor-pointer tactile"
             >
               <Copy className="w-3.5 h-3.5" />
             </button>
@@ -291,7 +281,7 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
             <button
               type="button"
               onClick={() => copy(order.address)}
-              className="w-7 h-7 rounded-lg bg-[#0866FF]/10 text-[var(--primary)] flex items-center justify-center cursor-pointer shrink-0"
+              className="w-7 h-7 rounded-xl bg-[var(--primary)]/12 text-[var(--primary)] flex items-center justify-center cursor-pointer tactile shrink-0"
             >
               <Copy className="w-3.5 h-3.5" />
             </button>
@@ -341,9 +331,9 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
         </div>
 
         {/* Items */}
-        <div className="rounded-xl bg-[var(--surface-2)] border border-[var(--border)] px-3.5 py-2 mb-3">
+        <div className="rounded-2xl glass-sub px-3.5 py-2 mb-3">
           <div className="text-xs font-bold text-[var(--text-soft)] mb-1">{t('order_items')}</div>
-          <div className="divide-y divide-dashed divide-[var(--border)]">
+          <div className="divide-y divide-dashed divide-[var(--border-subtle)]">
             {(order.items || []).map((it, idx) => (
               <div key={idx} className="py-2 flex items-center justify-between gap-2">
                 <div>
@@ -369,7 +359,7 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
         </div>
 
         {/* Billing + Inline Advance Edit */}
-        <div className="rounded-xl border border-[var(--border)] p-3.5 space-y-1.5 text-sm mb-3">
+        <div className="rounded-2xl glass-card p-3.5 space-y-1.5 text-sm mb-3">
           <div className="flex justify-between text-xs text-[var(--text-soft)]">
             <span>{t('product_total')}</span>
             <span className="tabular-nums font-semibold text-[var(--text)]">
@@ -393,7 +383,7 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
             <span className="tabular-nums">{fmtBDT(order.total)}</span>
           </div>
 
-          <div className="pt-2 border-t border-dashed border-[var(--border)] flex items-center justify-between gap-2 text-xs">
+          <div className="pt-2 border-t border-dashed border-[var(--border-subtle)] flex items-center justify-between gap-2 text-xs">
             <span className="text-[var(--text-soft)] font-semibold">{t('advance_payment')}</span>
             <div className="flex items-center gap-1.5">
               <span>৳</span>
@@ -403,7 +393,7 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
                 value={advInput}
                 onChange={(e) => setAdvInput(e.target.value)}
                 onBlur={() => handleAdvanceSave(advInput, advMethod)}
-                className="w-20 px-2 py-1 rounded-lg border border-[var(--border)] bg-[var(--input-bg)] text-right font-bold tabular-nums text-[var(--text)]"
+                className="w-20 px-2 py-1 rounded-xl glass-input text-right font-bold tabular-nums text-[var(--text)]"
               />
               {Number(advInput) > 0 && (
                 <select
@@ -412,7 +402,7 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
                     setAdvMethod(e.target.value);
                     handleAdvanceSave(advInput, e.target.value);
                   }}
-                  className="px-2 py-1 rounded-lg border border-[var(--border)] bg-[var(--input-bg)] text-xs font-semibold text-[var(--text)]"
+                  className="px-2 py-1 rounded-xl glass-input text-xs font-semibold text-[var(--text)]"
                 >
                   <option value="">—</option>
                   <option value="bkash">bKash</option>
@@ -441,23 +431,23 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
           )}
         </div>
 
-        {/* Order Status Buttons (4 states including delivered!) */}
+        {/* Order Status Pills (0ms optimistic) */}
         <div className="grid grid-cols-4 gap-1.5 mb-2">
           {(['pending', 'confirmed', 'delivered', 'cancelled'] as OrderStatus[]).map((st) => (
             <button
               key={st}
               type="button"
               onClick={() => handleStatusClick(st)}
-              className={`py-2 px-1 rounded-lg border text-[11.5px] font-bold cursor-pointer transition-colors ${
+              className={`py-2 px-1 rounded-full border text-[11px] font-bold cursor-pointer tactile ${
                 order.status === st
                   ? st === 'pending'
-                    ? 'bg-amber-500/15 border-amber-500/50 text-amber-700 dark:text-amber-300'
+                    ? 'bg-amber-500/20 border-amber-500/50 text-amber-700 dark:text-amber-300'
                     : st === 'confirmed'
-                      ? 'bg-blue-500/15 border-blue-500/50 text-blue-700 dark:text-blue-300'
+                      ? 'bg-blue-500/20 border-blue-500/50 text-blue-700 dark:text-blue-300'
                       : st === 'delivered'
-                        ? 'bg-emerald-500/15 border-emerald-500/50 text-emerald-700 dark:text-emerald-300'
-                        : 'bg-red-500/15 border-red-500/50 text-red-700 dark:text-red-300'
-                  : 'bg-[var(--surface-2)] border-[var(--border)] text-[var(--text-soft)]'
+                        ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-700 dark:text-emerald-300'
+                        : 'bg-red-500/20 border-red-500/50 text-red-700 dark:text-red-300'
+                  : 'glass-sub text-[var(--text-soft)]'
               }`}
             >
               {t(`st_${st}`)}
@@ -467,7 +457,7 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
 
         {/* Mandatory Cancel Reason Picker */}
         {showCancelPicker && (
-          <div className="p-3 rounded-xl bg-red-500/10 border border-red-500/30 mb-3">
+          <div className="p-3 rounded-2xl bg-red-500/10 border border-red-500/30 mb-3">
             <div className="text-xs font-bold text-[var(--danger)] mb-2">
               {t('cancel_reason_title')}
             </div>
@@ -477,7 +467,7 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
                   key={r.id}
                   type="button"
                   onClick={() => handleConfirmCancel(t(r.key))}
-                  className="py-2 px-2.5 rounded-lg bg-[var(--surface)] border border-red-500/30 text-xs font-semibold text-[var(--text)] hover:bg-red-500/10 cursor-pointer"
+                  className="py-2 px-2.5 rounded-xl glass-card text-xs font-semibold text-[var(--text)] hover:bg-red-500/10 cursor-pointer tactile"
                 >
                   {t(r.key)}
                 </button>
@@ -486,21 +476,21 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
           </div>
         )}
 
-        {/* Payment Status Buttons */}
+        {/* Payment Status Pills */}
         <div className="grid grid-cols-3 gap-1.5 mb-3">
           {(['unpaid', 'partial', 'paid'] as PaymentStatus[]).map((ps) => (
             <button
               key={ps}
               type="button"
               onClick={() => handlePaymentStatus(ps)}
-              className={`py-2 rounded-lg border text-xs font-bold cursor-pointer ${
+              className={`py-2 rounded-full border text-xs font-bold cursor-pointer tactile ${
                 order.payment_status === ps
                   ? ps === 'paid'
-                    ? 'bg-emerald-500/15 border-emerald-500/50 text-emerald-700 dark:text-emerald-300'
+                    ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-700 dark:text-emerald-300'
                     : ps === 'partial'
-                      ? 'bg-amber-500/15 border-amber-500/50 text-amber-700 dark:text-amber-300'
-                      : 'bg-red-500/15 border-red-500/50 text-red-700 dark:text-red-300'
-                  : 'bg-[var(--surface-2)] border-[var(--border)] text-[var(--text-soft)]'
+                      ? 'bg-amber-500/20 border-amber-500/50 text-amber-700 dark:text-amber-300'
+                      : 'bg-red-500/20 border-red-500/50 text-red-700 dark:text-red-300'
+                  : 'glass-sub text-[var(--text-soft)]'
               }`}
             >
               {t(`pay_${ps}`)}
@@ -509,7 +499,7 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
         </div>
 
         {/* Order Audit History */}
-        <details className="rounded-xl bg-[var(--surface-2)] border border-[var(--border)] px-3.5 py-2 mb-2.5">
+        <details className="rounded-2xl glass-sub px-3.5 py-2 mb-2.5">
           <summary className="text-xs font-bold text-[var(--primary)] cursor-pointer flex items-center gap-1.5 py-1">
             <History className="w-3.5 h-3.5" />
             <span>{t('order_history')}</span>
@@ -523,7 +513,7 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
               events.map((ev) => (
                 <div
                   key={ev.id}
-                  className="flex items-start justify-between gap-2 py-1 border-t border-dashed border-[var(--border)]"
+                  className="flex items-start justify-between gap-2 py-1 border-t border-dashed border-[var(--border-subtle)]"
                 >
                   <div>
                     <span className="font-bold text-[var(--text)]">
@@ -546,7 +536,7 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
         </details>
 
         {/* Call Guide */}
-        <details className="rounded-xl bg-[var(--surface-2)] border border-[var(--border)] px-3.5 py-2 mb-2.5">
+        <details className="rounded-2xl glass-sub px-3.5 py-2 mb-2.5">
           <summary className="text-xs font-bold text-[var(--primary)] cursor-pointer py-1">
             {t('call_guide')}
           </summary>
@@ -560,17 +550,17 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
         </details>
 
         {/* Customer Message */}
-        <details className="rounded-xl bg-[var(--surface-2)] border border-[var(--border)] px-3.5 py-2 mb-3">
+        <details className="rounded-2xl glass-sub px-3.5 py-2 mb-3">
           <summary className="text-xs font-bold text-[var(--primary)] cursor-pointer py-1">
             {t('call_msg_section')}
           </summary>
           <div className="mt-2">
-            <div className="flex gap-1.5 p-1 bg-[var(--surface)] border border-[var(--border)] rounded-lg mb-2">
+            <div className="flex gap-1.5 p-1 glass-card rounded-full mb-2">
               <button
                 type="button"
                 onClick={() => setMsgLang('bn')}
-                className={`flex-1 py-1 rounded text-xs font-semibold cursor-pointer ${
-                  msgLang === 'bn' ? 'bg-[#0866FF] text-white' : 'text-[var(--text-soft)]'
+                className={`flex-1 py-1 rounded-full text-xs font-semibold cursor-pointer ${
+                  msgLang === 'bn' ? 'bg-[var(--primary)] text-white' : 'text-[var(--text-soft)]'
                 }`}
               >
                 বাংলা
@@ -578,20 +568,20 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
               <button
                 type="button"
                 onClick={() => setMsgLang('en')}
-                className={`flex-1 py-1 rounded text-xs font-semibold cursor-pointer ${
-                  msgLang === 'en' ? 'bg-[#0866FF] text-white' : 'text-[var(--text-soft)]'
+                className={`flex-1 py-1 rounded-full text-xs font-semibold cursor-pointer ${
+                  msgLang === 'en' ? 'bg-[var(--primary)] text-white' : 'text-[var(--text-soft)]'
                 }`}
               >
                 English
               </button>
             </div>
-            <pre className="bg-[var(--surface)] border border-[var(--border)] rounded-lg p-2.5 text-xs whitespace-pre-wrap font-sans max-h-40 overflow-y-auto text-[var(--text)] mb-2">
+            <pre className="glass-card rounded-2xl p-2.5 text-xs whitespace-pre-wrap font-sans max-h-40 overflow-y-auto text-[var(--text)] mb-2">
               {msgText}
             </pre>
             <button
               type="button"
               onClick={() => copy(msgText)}
-              className="w-full py-2 rounded-lg bg-[#0866FF] text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+              className="w-full py-2.5 rounded-full bg-[var(--primary)] text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer tactile"
             >
               <Copy className="w-3.5 h-3.5" />
               <span>{t('copy_message')}</span>
@@ -599,30 +589,21 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
           </div>
         </details>
 
-        {/* Receipt & Edit/Delete Footer */}
-        <div className="grid grid-cols-3 gap-2 mb-2">
+        {/* Receipt Image + A4 Portrait Print + Edit/Delete (Zero PDF buttons) */}
+        <div className="grid grid-cols-2 gap-2 mb-2">
           <button
             type="button"
-            disabled={busyReceipt !== null}
+            disabled={busyImg}
             onClick={handleReceiptImg}
-            className="py-2.5 rounded-xl bg-[#0866FF] text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
+            className="py-2.5 rounded-2xl bg-[var(--primary)] text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer tactile disabled:opacity-60"
           >
             <ImageIcon className="w-3.5 h-3.5" />
-            <span>{busyReceipt === 'img' ? '...' : t('receipt_img')}</span>
-          </button>
-          <button
-            type="button"
-            disabled={busyReceipt !== null}
-            onClick={handleReceiptPdf}
-            className="py-2.5 rounded-xl bg-slate-800 dark:bg-slate-700 text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
-          >
-            <FileText className="w-3.5 h-3.5" />
-            <span>{busyReceipt === 'pdf' ? '...' : 'PDF'}</span>
+            <span>{busyImg ? '...' : t('receipt_img')}</span>
           </button>
           <button
             type="button"
             onClick={() => printSingleReceipt(order, company, lang)}
-            className="py-2.5 rounded-xl bg-[var(--surface-2)] border border-[var(--border)] text-[var(--text)] text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+            className="py-2.5 rounded-2xl glass-sub text-[var(--text)] text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer tactile"
           >
             <Printer className="w-3.5 h-3.5" />
             <span>{t('print_list')}</span>
@@ -636,7 +617,7 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
               onClose();
               onEdit(order);
             }}
-            className="py-2.5 rounded-xl bg-blue-500/10 text-[var(--primary)] text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+            className="py-2.5 rounded-2xl bg-[var(--primary)]/12 text-[var(--primary)] text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer tactile"
           >
             <Pencil className="w-3.5 h-3.5" />
             <span>{t('edit')}</span>
@@ -647,7 +628,7 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
               onClose();
               onDelete(order);
             }}
-            className="py-2.5 rounded-xl bg-red-500/10 text-[var(--danger)] text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+            className="py-2.5 rounded-2xl bg-red-500/12 text-[var(--danger)] text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer tactile"
           >
             <Trash2 className="w-3.5 h-3.5" />
             <span>{t('delete')}</span>

@@ -35,11 +35,11 @@ export const SyncStatusModal: React.FC<SyncStatusModalProps> = ({ open, onClose,
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/50 flex items-end sm:items-center justify-center p-0 sm:p-4"
+      className="fixed inset-0 z-50 bg-black/45 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-md bg-[var(--surface)] rounded-t-2xl sm:rounded-2xl border border-[var(--border)] p-5 shadow-2xl"
+        className="w-full max-w-md glass-modal rounded-t-3xl sm:rounded-3xl p-5"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between mb-4">
@@ -47,13 +47,13 @@ export const SyncStatusModal: React.FC<SyncStatusModalProps> = ({ open, onClose,
           <button
             type="button"
             onClick={onClose}
-            className="w-8 h-8 rounded-full bg-[var(--surface-2)] flex items-center justify-center text-[var(--text-soft)] cursor-pointer"
+            className="w-8 h-8 rounded-full glass-sub flex items-center justify-center text-[var(--text-soft)] cursor-pointer tactile"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        <div className="divide-y divide-[var(--border)] text-sm">
+        <div className="divide-y divide-[var(--border-subtle)] text-sm">
           <div className="flex items-center justify-between py-2.5">
             <span className="text-[var(--text-soft)]">{lang === 'bn' ? 'অবস্থা' : 'Status'}</span>
             <span className={`px-2.5 py-0.5 rounded-full text-xs font-bold ${pillClass}`}>
@@ -99,7 +99,7 @@ export const SyncStatusModal: React.FC<SyncStatusModalProps> = ({ open, onClose,
         </div>
 
         {sync.lastError && (
-          <div className="mt-3 p-2.5 rounded-lg bg-red-500/10 border border-red-500/25 text-xs text-[var(--danger)] break-words">
+          <div className="mt-3 p-2.5 rounded-2xl bg-red-500/10 border border-red-500/25 text-xs text-[var(--danger)] break-words">
             {sync.lastError}
           </div>
         )}
@@ -108,7 +108,7 @@ export const SyncStatusModal: React.FC<SyncStatusModalProps> = ({ open, onClose,
           <button
             type="button"
             onClick={onClose}
-            className="flex-1 py-2.5 rounded-xl bg-[var(--surface-2)] text-[var(--text)] font-semibold text-sm cursor-pointer"
+            className="flex-1 py-2.5 rounded-2xl glass-sub text-[var(--text)] font-semibold text-sm cursor-pointer tactile"
           >
             {t('close')}
           </button>
@@ -118,7 +118,7 @@ export const SyncStatusModal: React.FC<SyncStatusModalProps> = ({ open, onClose,
               onSyncNow();
               onClose();
             }}
-            className="flex-1 py-2.5 rounded-xl bg-[#0866FF] text-white font-semibold text-sm inline-flex items-center justify-center gap-2 cursor-pointer"
+            className="flex-1 py-2.5 rounded-2xl bg-[var(--primary)] text-white font-semibold text-sm inline-flex items-center justify-center gap-2 cursor-pointer tactile shadow-md"
           >
             <RefreshCw className="w-4 h-4" />
             <span>{lang === 'bn' ? 'এখনই সিঙ্ক করুন' : 'Sync Now'}</span>

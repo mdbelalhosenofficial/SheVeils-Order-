@@ -221,44 +221,6 @@ export async function downloadReceiptImage(
   });
 }
 
-export async function downloadReceiptPdf(
-  order: Order,
-  company: CompanySettings,
-  lang: Lang,
-  preferShare = false,
-): Promise<'shared' | 'downloaded'> {
-  const [{ jsPDF }, canvas] = await Promise.all([
-    import('jspdf'),
-    renderReceiptCanvas(order, company, lang, 2.5),
-  ]);
-  const imgData = canvas.toDataURL('image/jpeg', 0.95);
-  const pdf = new jsPDF({ orientation: 'p', unit: 'mm', format: 'a4' });
-  const pageW = pdf.internal.pageSize.getWidth();
-  const pageH = pdf.internal.pageSize.getHeight();
-  const margin = 8;
-  const maxW = pageW - margin * 2;
-  const maxH = pageH - margin * 2;
-  const ratio = canvas.width / canvas.height;
-  let imgW = maxW;
-  let imgH = imgW / ratio;
-  if (imgH > maxH) {
-    imgH = maxH;
-    imgW = imgH * ratio;
-  }
-  const x = (pageW - imgW) / 2;
-  pdf.addImage(imgData, 'JPEG', x, margin, imgW, imgH);
-  const pdfDataUrl = pdf.output('datauristring');
-  const safeName = (order.name || 'customer').replace(/\s+/g, '_');
-  const fileName = `SheVeils_Invoice_${order.order_no || order.id}_${safeName}.pdf`;
-  return saveOrShareDataUrl({
-    dataUrl: pdfDataUrl,
-    fileName,
-    mimeType: 'application/pdf',
-    shareTitle: `SheVeils Invoice #${order.order_no}`,
-    preferShare,
-  });
-}
-
 export function printSingleReceipt(order: Order, company: CompanySettings, lang: Lang): void {
   const receiptMarkup = buildReceiptHtml(order, company, lang);
   const html = `<!doctype html>

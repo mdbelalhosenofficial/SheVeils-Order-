@@ -12,6 +12,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useI18n } from '@/i18n';
 import { useToast } from '@/hooks/useToast';
 import { useSavedMessages } from '@/hooks/useAppData';
+import { writeLocalJson } from '@/lib/localCache';
 import { supabase } from '@/lib/supabase';
 import { copyTextNativeOrWeb } from '@/lib/native';
 import type { SavedMessage } from '@/types';
@@ -24,7 +25,6 @@ export const MessagesPage: React.FC = () => {
 
   const [title, setTitle] = useState('');
   const [body, setBody] = useState('');
-  const [saving, setSaving] = useState(false);
 
   const [editing, setEditing] = useState<SavedMessage | null>(null);
   const [editTitle, setEditTitle] = useState('');
@@ -35,52 +35,77 @@ export const MessagesPage: React.FC = () => {
   const handleAdd = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!title.trim() || !body.trim()) return;
-    setSaving(true);
+    const cleanTitle = title.trim();
+    const cleanBody = body.trim();
+    const nextSort = messages.length > 0 ? Math.max(...messages.map((m) => m.sort)) + 1 : 0;
+
+    // 0ms optimistic update
+    const tempId = `temp-${Date.now()}`;
+    const prevList = messages;
+    const optimisticList = [...messages, { id: tempId, title: cleanTitle, body: cleanBody, sort: nextSort }];
+    qc.setQueryData<SavedMessage[]>(['saved_messages'], optimisticList);
+    writeLocalJson('messages', optimisticList);
+    setTitle('');
+    setBody('');
+    showToast(t('added'));
+
     try {
-      const nextSort = messages.length > 0 ? Math.max(...messages.map((m) => m.sort)) + 1 : 0;
       const { error } = await supabase.from('saved_messages').insert({
-        title: title.trim(),
-        body: body.trim(),
+        title: cleanTitle,
+        body: cleanBody,
         sort: nextSort,
       });
       if (error) throw error;
-      setTitle('');
-      setBody('');
       await invalidate();
-      showToast(t('added'));
     } catch (err) {
+      qc.setQueryData<SavedMessage[]>(['saved_messages'], prevList);
+      writeLocalJson('messages', prevList);
       showToast((err as Error).message, { variant: 'error' });
-    } finally {
-      setSaving(false);
     }
   };
 
   const handleSaveEdit = async () => {
     if (!editing || !editTitle.trim() || !editBody.trim()) return;
-    setSaving(true);
+    const cleanTitle = editTitle.trim();
+    const cleanBody = editBody.trim();
+    const targetId = editing.id;
+    const prevList = messages;
+    const nextList = messages.map((m) =>
+      m.id === targetId ? { ...m, title: cleanTitle, body: cleanBody } : m,
+    );
+    qc.setQueryData<SavedMessage[]>(['saved_messages'], nextList);
+    writeLocalJson('messages', nextList);
+    setEditing(null);
+    showToast(lang === 'bn' ? 'মেসেজ আপডেট হয়েছে' : 'Message updated');
+
     try {
       const { error } = await supabase
         .from('saved_messages')
-        .update({ title: editTitle.trim(), body: editBody.trim() })
-        .eq('id', editing.id);
+        .update({ title: cleanTitle, body: cleanBody })
+        .eq('id', targetId);
       if (error) throw error;
-      setEditing(null);
       await invalidate();
-      showToast(lang === 'bn' ? 'মেসেজ আপডেট হয়েছে' : 'Message updated');
     } catch (err) {
+      qc.setQueryData<SavedMessage[]>(['saved_messages'], prevList);
+      writeLocalJson('messages', prevList);
       showToast((err as Error).message, { variant: 'error' });
-    } finally {
-      setSaving(false);
     }
   };
 
   const handleDelete = async (id: string) => {
+    const prevList = messages;
+    const nextList = messages.filter((m) => m.id !== id);
+    qc.setQueryData<SavedMessage[]>(['saved_messages'], nextList);
+    writeLocalJson('messages', nextList);
+    showToast(lang === 'bn' ? 'ডিলিট হয়েছে' : 'Deleted', { variant: 'info' });
+
     try {
       const { error } = await supabase.from('saved_messages').delete().eq('id', id);
       if (error) throw error;
       await invalidate();
-      showToast(lang === 'bn' ? 'ডিলিট হয়েছে' : 'Deleted', { variant: 'info' });
     } catch (err) {
+      qc.setQueryData<SavedMessage[]>(['saved_messages'], prevList);
+      writeLocalJson('messages', prevList);
       showToast((err as Error).message, { variant: 'error' });
     }
   };
@@ -90,6 +115,13 @@ export const MessagesPage: React.FC = () => {
     if (targetIdx < 0 || targetIdx >= messages.length) return;
     const a = messages[idx];
     const b = messages[targetIdx];
+    const prevList = messages;
+    const swapped = [...messages];
+    swapped[idx] = { ...b, sort: a.sort };
+    swapped[targetIdx] = { ...a, sort: b.sort };
+    qc.setQueryData<SavedMessage[]>(['saved_messages'], swapped);
+    writeLocalJson('messages', swapped);
+
     try {
       await Promise.all([
         supabase.from('saved_messages').update({ sort: b.sort }).eq('id', a.id),
@@ -97,6 +129,8 @@ export const MessagesPage: React.FC = () => {
       ]);
       await invalidate();
     } catch (err) {
+      qc.setQueryData<SavedMessage[]>(['saved_messages'], prevList);
+      writeLocalJson('messages', prevList);
       showToast((err as Error).message, { variant: 'error' });
     }
   };
@@ -109,11 +143,8 @@ export const MessagesPage: React.FC = () => {
   return (
     <div className="space-y-3 pb-4">
       {/* Add New Saved Message */}
-      <form
-        onSubmit={handleAdd}
-        className="bg-[var(--surface)] border border-[var(--border)] rounded-2xl p-3.5 space-y-2.5"
-      >
-        <h2 className="text-xs font-bold text-[var(--text-soft)] uppercase tracking-wide">
+      <form onSubmit={handleAdd} className="glass-panel rounded-3xl p-3.5 space-y-2.5">
+        <h2 className="text-[11px] font-bold text-[var(--text-soft)] uppercase tracking-wider">
           {t('saved_messages')}
         </h2>
         <input
@@ -122,7 +153,7 @@ export const MessagesPage: React.FC = () => {
           value={title}
           onChange={(e) => setTitle(e.target.value)}
           placeholder={t('msg_title')}
-          className="w-full px-3.5 py-2.5 rounded-xl border border-[var(--border)] bg-[var(--input-bg)] text-sm font-semibold text-[var(--text)] focus:outline-none focus:border-[var(--primary)]"
+          className="w-full px-3.5 py-2.5 rounded-2xl glass-input text-sm font-semibold text-[var(--text)]"
         />
         <textarea
           rows={3}
@@ -130,12 +161,11 @@ export const MessagesPage: React.FC = () => {
           value={body}
           onChange={(e) => setBody(e.target.value)}
           placeholder={t('msg_text')}
-          className="w-full px-3.5 py-2 rounded-xl border border-[var(--border)] bg-[var(--input-bg)] text-xs leading-relaxed text-[var(--text)] focus:outline-none focus:border-[var(--primary)] resize-none"
+          className="w-full px-3.5 py-2 rounded-2xl glass-input text-xs leading-relaxed text-[var(--text)] resize-none"
         />
         <button
           type="submit"
-          disabled={saving}
-          className="w-full py-2.5 rounded-xl bg-[#0866FF] hover:bg-[#0052CC] text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
+          className="w-full py-2.5 rounded-2xl bg-[var(--primary)] hover:bg-[var(--primary-dark)] text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer tactile shadow-sm"
         >
           <Plus className="w-4 h-4" />
           <span>{t('add_message')}</span>
@@ -143,15 +173,15 @@ export const MessagesPage: React.FC = () => {
       </form>
 
       {/* Saved Messages List */}
-      {isLoading ? (
-        <div className="h-32 rounded-2xl bg-[var(--surface)] border border-[var(--border)] animate-pulse" />
-      ) : isError ? (
-        <div className="bg-[var(--surface)] border border-red-500/30 rounded-2xl p-5 text-center space-y-2">
+      {isLoading && messages.length === 0 ? (
+        <div className="h-32 rounded-3xl glass-card animate-pulse" />
+      ) : isError && messages.length === 0 ? (
+        <div className="glass-panel border-red-500/30 rounded-3xl p-5 text-center space-y-2">
           <div className="text-xs font-bold text-[var(--danger)]">{t('error_generic')}</div>
           <button
             type="button"
             onClick={() => refetch()}
-            className="px-4 py-1.5 rounded-xl bg-[#0866FF] text-white text-xs font-bold cursor-pointer"
+            className="px-4 py-1.5 rounded-full bg-[var(--primary)] text-white text-xs font-bold cursor-pointer tactile"
           >
             {t('retry')}
           </button>
@@ -159,10 +189,7 @@ export const MessagesPage: React.FC = () => {
       ) : (
         <div className="space-y-2.5">
           {messages.map((m, idx) => (
-            <div
-              key={m.id}
-              className="bg-[var(--surface)] border border-[var(--border)] rounded-2xl p-3.5 space-y-2"
-            >
+            <div key={m.id} className="glass-card rounded-3xl p-3.5 space-y-2">
               <div className="flex items-center justify-between gap-2">
                 <h3 className="text-sm font-bold text-[var(--text)] truncate">{m.title}</h3>
                 <div className="flex items-center gap-1 shrink-0">
@@ -170,7 +197,7 @@ export const MessagesPage: React.FC = () => {
                     type="button"
                     disabled={idx === 0}
                     onClick={() => handleSwap(idx, -1)}
-                    className="w-7 h-7 rounded-lg bg-[var(--surface-2)] border border-[var(--border)] flex items-center justify-center text-[var(--text-soft)] disabled:opacity-35 cursor-pointer"
+                    className="w-7 h-7 rounded-xl glass-sub flex items-center justify-center text-[var(--text-soft)] disabled:opacity-35 cursor-pointer tactile"
                   >
                     <ArrowUp className="w-3.5 h-3.5" />
                   </button>
@@ -178,7 +205,7 @@ export const MessagesPage: React.FC = () => {
                     type="button"
                     disabled={idx === messages.length - 1}
                     onClick={() => handleSwap(idx, 1)}
-                    className="w-7 h-7 rounded-lg bg-[var(--surface-2)] border border-[var(--border)] flex items-center justify-center text-[var(--text-soft)] disabled:opacity-35 cursor-pointer"
+                    className="w-7 h-7 rounded-xl glass-sub flex items-center justify-center text-[var(--text-soft)] disabled:opacity-35 cursor-pointer tactile"
                   >
                     <ArrowDown className="w-3.5 h-3.5" />
                   </button>
@@ -189,28 +216,28 @@ export const MessagesPage: React.FC = () => {
                       setEditTitle(m.title);
                       setEditBody(m.body);
                     }}
-                    className="w-7 h-7 rounded-lg bg-blue-500/10 text-[var(--primary)] flex items-center justify-center cursor-pointer"
+                    className="w-7 h-7 rounded-xl bg-[var(--primary)]/12 text-[var(--primary)] flex items-center justify-center cursor-pointer tactile"
                   >
                     <Pencil className="w-3.5 h-3.5" />
                   </button>
                   <button
                     type="button"
                     onClick={() => handleDelete(m.id)}
-                    className="w-7 h-7 rounded-lg bg-red-500/10 text-[var(--danger)] flex items-center justify-center cursor-pointer"
+                    className="w-7 h-7 rounded-xl bg-red-500/12 text-[var(--danger)] flex items-center justify-center cursor-pointer tactile"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>
                 </div>
               </div>
 
-              <pre className="bg-[var(--surface-2)] border border-[var(--border)] rounded-xl p-2.5 text-xs whitespace-pre-wrap font-sans text-[var(--text)]">
+              <pre className="glass-sub rounded-2xl p-2.5 text-xs whitespace-pre-wrap font-sans text-[var(--text)]">
                 {m.body}
               </pre>
 
               <button
                 type="button"
                 onClick={() => handleCopy(m.body)}
-                className="w-full py-2 rounded-xl bg-[#0866FF]/10 text-[var(--primary)] text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                className="w-full py-2 rounded-full bg-[var(--primary)]/12 text-[var(--primary)] text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer tactile"
               >
                 <Copy className="w-3.5 h-3.5" />
                 <span>{t('copy_message')}</span>
@@ -223,11 +250,11 @@ export const MessagesPage: React.FC = () => {
       {/* Edit Modal */}
       {editing && (
         <div
-          className="fixed inset-0 z-50 bg-black/50 flex items-end sm:items-center justify-center"
+          className="fixed inset-0 z-50 bg-black/45 backdrop-blur-sm flex items-end sm:items-center justify-center"
           onClick={() => setEditing(null)}
         >
           <div
-            className="w-full max-w-md bg-[var(--surface)] rounded-t-2xl sm:rounded-2xl border border-[var(--border)] p-5 space-y-3 shadow-2xl"
+            className="w-full max-w-md glass-modal rounded-t-3xl sm:rounded-3xl p-5 space-y-3"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between">
@@ -235,7 +262,7 @@ export const MessagesPage: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setEditing(null)}
-                className="w-8 h-8 rounded-full bg-[var(--surface-2)] flex items-center justify-center cursor-pointer"
+                className="w-8 h-8 rounded-full glass-sub flex items-center justify-center cursor-pointer tactile"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -245,19 +272,18 @@ export const MessagesPage: React.FC = () => {
               type="text"
               value={editTitle}
               onChange={(e) => setEditTitle(e.target.value)}
-              className="w-full px-3.5 py-2.5 rounded-xl border border-[var(--border)] bg-[var(--input-bg)] text-sm font-semibold text-[var(--text)]"
+              className="w-full px-3.5 py-2.5 rounded-2xl glass-input text-sm font-semibold text-[var(--text)]"
             />
             <textarea
               rows={5}
               value={editBody}
               onChange={(e) => setEditBody(e.target.value)}
-              className="w-full px-3.5 py-2 rounded-xl border border-[var(--border)] bg-[var(--input-bg)] text-xs text-[var(--text)] resize-none"
+              className="w-full px-3.5 py-2 rounded-2xl glass-input text-xs text-[var(--text)] resize-none"
             />
             <button
               type="button"
-              disabled={saving}
               onClick={handleSaveEdit}
-              className="w-full py-3 rounded-xl bg-[#0866FF] text-white text-sm font-bold cursor-pointer"
+              className="w-full py-3 rounded-2xl bg-[var(--primary)] text-white text-sm font-bold cursor-pointer tactile"
             >
               {t('save')}
             </button>

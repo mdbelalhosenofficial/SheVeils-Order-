@@ -1,8 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { useQueryClient, type InfiniteData } from '@tanstack/react-query';
 import {
-  FileText,
-  Image as ImageIcon,
   Printer,
   RotateCcw,
   Search,
@@ -13,6 +12,7 @@ import { useI18n } from '@/i18n';
 import { useToast } from '@/hooks/useToast';
 import {
   type DateFilterKind,
+  filterOrdersLocally,
   triggerSyncNow,
   useDeletedOrders,
   useOrdersInfinite,
@@ -21,16 +21,11 @@ import {
   useSettings,
   useSoftDeleteOrder,
 } from '@/hooks/useAppData';
-import { ORDER_SOURCES } from '@/components/SourceBadge';
+import { readCachedOrdersSnapshot } from '@/lib/localCache';
+import { ORDER_SOURCES, SourceIcon, getSourceLabel } from '@/components/SourceBadge';
 import { OrderCard } from '@/components/OrderCard';
 import { OrderDetailModal } from '@/components/OrderDetailModal';
-import {
-  downloadReceiptImage,
-  downloadReceiptPdf,
-  printSingleReceipt,
-} from '@/lib/receipt';
-import { downloadOrdersTablePdf, printOrdersTable } from '@/lib/printOrders';
-import { isNativeApp } from '@/lib/native';
+import { printOrdersTable } from '@/lib/printOrders';
 import { fmtBDT, formatDateShort } from '@/lib/format';
 import type { Order, OrderSource, OrderStatus } from '@/types';
 
@@ -45,6 +40,7 @@ export const OrdersPage: React.FC = () => {
   const { lang, t } = useI18n();
   const { showToast } = useToast();
   const navigate = useNavigate();
+  const qc = useQueryClient();
 
   const [searchInput, setSearchInput] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
@@ -56,13 +52,10 @@ export const OrdersPage: React.FC = () => {
   const selectionMode = selectedIds.size > 0;
 
   const [detailOrder, setDetailOrder] = useState<Order | null>(null);
-  const [receiptOrder, setReceiptOrder] = useState<Order | null>(null);
-  const [printModalOpen, setPrintModalOpen] = useState(false);
   const [trashModalOpen, setTrashModalOpen] = useState(false);
-  const [busyReceipt, setBusyReceipt] = useState<'img' | 'pdf' | 'tablePdf' | null>(null);
 
   useEffect(() => {
-    const id = window.setTimeout(() => setDebouncedSearch(searchInput), 300);
+    const id = window.setTimeout(() => setDebouncedSearch(searchInput), 220);
     return () => window.clearTimeout(id);
   }, [searchInput]);
 
@@ -91,18 +84,40 @@ export const OrdersPage: React.FC = () => {
   const softDeleteOrder = useSoftDeleteOrder();
   const restoreOrder = useRestoreOrder();
 
-  const orders = useMemo(
-    () => (data?.pages || []).flatMap((p) => p.items),
-    [data],
-  );
+  // Instant 0ms client-side filtered fallback from cached orders while server query updates
+  const orders = useMemo(() => {
+    const serverItems = (data?.pages || []).flatMap((p) => p.items);
+    if (data && searchInput === debouncedSearch) {
+      return serverItems;
+    }
 
-  // Keep detail modal synchronized when an order updates
+    const defaultCached = qc.getQueryData<InfiniteData<{ items: Order[] }>>([
+      'orders',
+      '',
+      'all',
+      'all',
+      'all',
+    ]);
+    const pool =
+      serverItems.length > 0
+        ? serverItems
+        : defaultCached?.pages.flatMap((p) => p.items) || readCachedOrdersSnapshot() || [];
+
+    return filterOrdersLocally(pool, {
+      search: searchInput,
+      dateFilter,
+      statusFilter,
+      sourceFilter,
+    });
+  }, [data, dateFilter, debouncedSearch, qc, searchInput, sourceFilter, statusFilter]);
+
+  // Keep detail modal synchronized immediately on 0ms optimistic updates
   const activeDetailOrder = useMemo(() => {
     if (!detailOrder) return null;
     return orders.find((o) => o.id === detailOrder.id) || detailOrder;
   }, [detailOrder, orders]);
 
-  // IntersectionObserver for smooth infinite scroll
+  // IntersectionObserver for infinite scroll
   const loadMoreRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     const el = loadMoreRef.current;
@@ -113,7 +128,7 @@ export const OrdersPage: React.FC = () => {
           fetchNextPage();
         }
       },
-      { rootMargin: '220px' },
+      { rootMargin: '240px' },
     );
     obs.observe(el);
     return () => obs.disconnect();
@@ -132,30 +147,32 @@ export const OrdersPage: React.FC = () => {
     setSelectedIds((prev) => new Set(prev).add(id));
   };
 
-  const handleDeleteOrder = async (order: Order) => {
-    try {
-      await softDeleteOrder.mutateAsync(order.id);
-      showToast(
-        lang === 'bn'
-          ? `অর্ডার #${order.order_no} মুছে ফেলা হয়েছে`
-          : `Order #${order.order_no} deleted`,
-        {
-          variant: 'info',
-          durationMs: 6000,
-          actionLabel: t('undo'),
-          onAction: async () => {
-            try {
-              await restoreOrder.mutateAsync(order.id);
+  const handleDeleteOrder = (order: Order) => {
+    softDeleteOrder.mutate(order.id, {
+      onError: (err) => {
+        showToast((err as Error).message, { variant: 'error' });
+      },
+    });
+    showToast(
+      lang === 'bn'
+        ? `অর্ডার #${order.order_no} মুছে ফেলা হয়েছে`
+        : `Order #${order.order_no} deleted`,
+      {
+        variant: 'info',
+        durationMs: 6000,
+        actionLabel: t('undo'),
+        onAction: () => {
+          restoreOrder.mutate(order.id, {
+            onSuccess: () => {
               showToast(lang === 'bn' ? 'অর্ডার ফিরিয়ে আনা হয়েছে' : 'Order restored');
-            } catch {
+            },
+            onError: () => {
               showToast(t('error_generic'), { variant: 'error' });
-            }
-          },
+            },
+          });
         },
-      );
-    } catch (err) {
-      showToast((err as Error).message, { variant: 'error' });
-    }
+      },
+    );
   };
 
   const handleEditOrder = (order: Order) => {
@@ -176,53 +193,34 @@ export const OrdersPage: React.FC = () => {
     return t('all_orders');
   }, [dateFilter, t]);
 
-  const handleDownloadTablePdf = async (orientation: 'landscape' | 'portrait') => {
-    if (ordersToPrint.length === 0) return;
-    setBusyReceipt('tablePdf');
-    try {
-      await downloadOrdersTablePdf({
-        orders: ordersToPrint,
-        orientation,
-        company,
-        dateFilterLabel,
-        searchQuery: debouncedSearch,
-        lang,
-      });
-      setPrintModalOpen(false);
-      showToast(lang === 'bn' ? 'টেবিল PDF তৈরি হয়েছে' : 'Table PDF ready');
-    } catch {
-      showToast(t('error_generic'), { variant: 'error' });
-    } finally {
-      setBusyReceipt(null);
+  // Direct A4 Portrait Print — No modal, no orientation picker, no PDF button
+  const handleDirectPrint = () => {
+    if (ordersToPrint.length === 0) {
+      showToast(t('no_orders'), { variant: 'info' });
+      return;
     }
-  };
-
-  const handlePrintTable = (orientation: 'landscape' | 'portrait') => {
-    if (ordersToPrint.length === 0) return;
-    setPrintModalOpen(false);
     printOrdersTable({
       orders: ordersToPrint,
-      orientation,
       company,
       dateFilterLabel,
-      searchQuery: debouncedSearch,
+      searchQuery: searchInput,
       lang,
     });
   };
 
   return (
-    <div className="space-y-3 pb-4">
+    <div className="space-y-2.5 pb-4">
       {/* Multi-Select Toolbar */}
       {selectionMode && (
-        <div className="sticky top-[56px] z-20 p-2.5 rounded-xl bg-gradient-to-r from-[#5B2EFF] to-[#7B3FE4] text-white flex items-center justify-between gap-2 shadow-md">
+        <div className="sticky top-[56px] z-20 p-2.5 rounded-2xl bg-[var(--primary)] text-white flex items-center justify-between gap-2 shadow-lg">
           <span className="text-xs font-extrabold px-1">
             {t('selected_count', { n: selectedIds.size })}
           </span>
           <div className="flex items-center gap-1.5">
             <button
               type="button"
-              onClick={() => setPrintModalOpen(true)}
-              className="px-2.5 py-1.5 rounded-lg bg-white text-[#1A1A4E] text-xs font-bold flex items-center gap-1 cursor-pointer"
+              onClick={handleDirectPrint}
+              className="px-3 py-1.5 rounded-full bg-white text-slate-900 text-xs font-bold flex items-center gap-1 cursor-pointer tactile"
             >
               <Printer className="w-3.5 h-3.5" />
               <span>{t('print_selected')}</span>
@@ -230,7 +228,7 @@ export const OrdersPage: React.FC = () => {
             <button
               type="button"
               onClick={() => setSelectedIds(new Set())}
-              className="px-2.5 py-1.5 rounded-lg bg-white/20 text-white text-xs font-bold flex items-center gap-1 cursor-pointer"
+              className="px-3 py-1.5 rounded-full bg-white/20 text-white text-xs font-bold flex items-center gap-1 cursor-pointer tactile"
             >
               <X className="w-3.5 h-3.5" />
               <span>{t('cancel')}</span>
@@ -239,8 +237,8 @@ export const OrdersPage: React.FC = () => {
         </div>
       )}
 
-      {/* Search + Print + Trash Header */}
-      <div className="flex items-center gap-2">
+      {/* Glass Search + Direct Print + Trash Header */}
+      <div className="flex items-center gap-1.5">
         <div className="relative flex-1">
           <Search className="w-4 h-4 text-[var(--text-soft)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
           <input
@@ -248,7 +246,7 @@ export const OrdersPage: React.FC = () => {
             value={searchInput}
             onChange={(e) => setSearchInput(e.target.value)}
             placeholder={t('search_placeholder')}
-            className="w-full pl-9 pr-8 py-2.5 rounded-xl border border-[var(--border)] bg-[var(--surface)] text-xs sm:text-sm text-[var(--text)] focus:outline-none focus:border-[var(--primary)]"
+            className="w-full pl-9 pr-8 py-2.5 rounded-2xl glass-input text-xs sm:text-sm text-[var(--text)]"
           />
           {searchInput && (
             <button
@@ -263,9 +261,10 @@ export const OrdersPage: React.FC = () => {
 
         <button
           type="button"
-          onClick={() => setPrintModalOpen(true)}
+          onClick={handleDirectPrint}
           title={t('print_list')}
-          className="h-10 px-3 rounded-xl bg-[var(--surface)] border border-[var(--border)] text-[var(--text)] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+          aria-label={t('print_list')}
+          className="h-10 px-3 rounded-2xl glass-card text-[var(--text)] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer tactile shrink-0"
         >
           <Printer className="w-4 h-4 text-[var(--primary)]" />
           <span className="hidden sm:inline">{t('print_list')}</span>
@@ -275,80 +274,99 @@ export const OrdersPage: React.FC = () => {
           type="button"
           onClick={() => setTrashModalOpen(true)}
           title={t('trash_orders')}
-          className="h-10 w-10 rounded-xl bg-[var(--surface)] border border-[var(--border)] text-[var(--text-soft)] flex items-center justify-center cursor-pointer shrink-0"
+          aria-label={t('trash_orders')}
+          className="h-10 w-10 rounded-2xl glass-card text-[var(--text-soft)] flex items-center justify-center cursor-pointer tactile shrink-0"
         >
           <Trash2 className="w-4 h-4" />
         </button>
       </div>
 
-      {/* Filter Bar */}
-      <div className="space-y-2">
-        {/* Date Pills + Source Dropdown */}
-        <div className="flex items-center justify-between gap-2 overflow-x-auto no-scrollbar">
-          <div className="flex items-center gap-1.5 shrink-0">
-            {(['all', 'today', 'week', 'month'] as DateFilterKind[]).map((df) => {
-              const label =
-                df === 'all'
-                  ? t('all_orders')
-                  : df === 'today'
-                    ? t('today')
-                    : df === 'week'
-                      ? t('last_7_days')
-                      : t('this_month');
-              return (
-                <button
-                  key={df}
-                  type="button"
-                  onClick={() => setDateFilter(df)}
-                  className={`px-3 py-1.5 rounded-full text-xs font-bold cursor-pointer whitespace-nowrap border ${
-                    dateFilter === df
-                      ? 'bg-[#0866FF] border-[#0866FF] text-white'
-                      : 'bg-[var(--surface)] border-[var(--border)] text-[var(--text-soft)]'
-                  }`}
-                >
-                  {label}
-                </button>
-              );
-            })}
-          </div>
+      {/* Material Glass Filter Bar */}
+      <div className="space-y-1.5">
+        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+          {(['all', 'today', 'week', 'month'] as DateFilterKind[]).map((df) => {
+            const label =
+              df === 'all'
+                ? t('all_orders')
+                : df === 'today'
+                  ? t('today')
+                  : df === 'week'
+                    ? t('last_7_days')
+                    : t('this_month');
+            return (
+              <button
+                key={df}
+                type="button"
+                onClick={() => setDateFilter(df)}
+                className={`px-3 py-1.5 rounded-full text-xs font-bold cursor-pointer whitespace-nowrap tactile ${
+                  dateFilter === df
+                    ? 'bg-[var(--primary)] text-white shadow-sm'
+                    : 'glass-card text-[var(--text-soft)]'
+                }`}
+              >
+                {label}
+              </button>
+            );
+          })}
 
-          <select
-            value={sourceFilter}
-            onChange={(e) => setSourceFilter(e.target.value as OrderSource | 'all')}
-            aria-label={t('order_source')}
-            className="px-2.5 py-1.5 rounded-full border border-[var(--border)] bg-[var(--surface)] text-xs font-semibold text-[var(--text)] shrink-0"
-          >
-            <option value="all">{lang === 'bn' ? 'সব উৎস' : 'All Sources'}</option>
-            {ORDER_SOURCES.map((s) => (
-              <option key={s.id} value={s.id}>
-                {lang === 'bn' ? s.labelBn : s.labelEn}
-              </option>
-            ))}
-          </select>
-        </div>
+          <span className="h-4 w-px bg-[var(--border-strong)] mx-0.5 shrink-0" aria-hidden="true" />
 
-        {/* Status Pills */}
-        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+          {/* Status Pills */}
           {(['all', 'pending', 'confirmed', 'delivered', 'cancelled'] as const).map((st) => (
             <button
               key={st}
               type="button"
               onClick={() => setStatusFilter(st)}
-              className={`px-3 py-1 rounded-full text-[11.5px] font-bold cursor-pointer whitespace-nowrap border ${
+              className={`px-3 py-1.5 rounded-full text-xs font-bold cursor-pointer whitespace-nowrap tactile ${
                 statusFilter === st
-                  ? 'bg-[#1A1A4E] dark:bg-[#0866FF] border-transparent text-white'
-                  : 'bg-[var(--surface)] border-[var(--border)] text-[var(--text-soft)]'
+                  ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900 shadow-sm'
+                  : 'glass-card text-[var(--text-soft)]'
               }`}
             >
-              {st === 'all' ? t('all_orders') : t(`st_${st}`)}
+              {st === 'all' ? (lang === 'bn' ? 'সব স্ট্যাটাস' : 'All Status') : t(`st_${st}`)}
             </button>
           ))}
+        </div>
+
+        {/* Visual Icon-Only Brand Source Filter Pills */}
+        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+          <button
+            type="button"
+            onClick={() => setSourceFilter('all')}
+            className={`h-8 px-3 rounded-full text-[11.5px] font-bold cursor-pointer whitespace-nowrap tactile ${
+              sourceFilter === 'all'
+                ? 'bg-[var(--primary)] text-white shadow-sm'
+                : 'glass-card text-[var(--text-soft)]'
+            }`}
+          >
+            {lang === 'bn' ? 'সব উৎস' : 'All'}
+          </button>
+          {ORDER_SOURCES.map((src) => {
+            const active = sourceFilter === src.id;
+            const label = getSourceLabel(src.id, lang);
+            return (
+              <button
+                key={src.id}
+                type="button"
+                onClick={() => setSourceFilter(active ? 'all' : src.id)}
+                title={label}
+                aria-label={label}
+                className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 cursor-pointer tactile ${
+                  active
+                    ? 'glass-panel ring-2 ring-[var(--primary)] scale-105'
+                    : 'glass-card opacity-80 hover:opacity-100'
+                }`}
+              >
+                <SourceIcon source={src.id} className="w-4 h-4" />
+              </button>
+            );
+          })}
         </div>
       </div>
 
       {/* Offline Queue Items */}
       {queueOrders.length > 0 && (
-        <div className="space-y-2.5">
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-2">
           {queueOrders.map((qo) => (
             <OrderCard
               key={qo.id}
@@ -358,7 +376,6 @@ export const OrdersPage: React.FC = () => {
               onToggleSelect={() => {}}
               onLongPressSelect={() => {}}
               onOpenDetail={() => {}}
-              onOpenReceipt={() => {}}
               onEdit={() => {}}
               onDelete={() => {}}
               onRetryOffline={() => triggerSyncNow()}
@@ -367,18 +384,15 @@ export const OrdersPage: React.FC = () => {
         </div>
       )}
 
-      {/* Orders List */}
-      {isLoading ? (
-        <div className="space-y-3">
-          {[1, 2, 3].map((k) => (
-            <div
-              key={k}
-              className="h-44 rounded-2xl bg-[var(--surface)] border border-[var(--border)] animate-pulse"
-            />
+      {/* Orders List — Compact Grid (3-4 cards per mobile viewport, 2 cols on desktop) */}
+      {isLoading && orders.length === 0 ? (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-2">
+          {[1, 2, 3, 4].map((k) => (
+            <div key={k} className="h-32 rounded-2xl glass-card animate-pulse" />
           ))}
         </div>
-      ) : isError ? (
-        <div className="bg-[var(--surface)] border border-red-500/30 rounded-2xl p-6 text-center space-y-2.5">
+      ) : isError && orders.length === 0 ? (
+        <div className="glass-panel rounded-2xl p-6 text-center space-y-2.5 border-red-500/30">
           <div className="text-sm font-bold text-[var(--danger)]">
             {lang === 'bn' ? 'অর্ডার লোড করতে সমস্যা হয়েছে' : 'Failed to load orders'}
           </div>
@@ -388,32 +402,33 @@ export const OrdersPage: React.FC = () => {
           <button
             type="button"
             onClick={() => refetch()}
-            className="px-4 py-2 rounded-xl bg-[#0866FF] text-white text-xs font-bold cursor-pointer"
+            className="px-4 py-2 rounded-full bg-[var(--primary)] text-white text-xs font-bold cursor-pointer tactile"
           >
             {t('retry')}
           </button>
         </div>
       ) : orders.length === 0 ? (
-        <div className="bg-[var(--surface)] border border-[var(--border)] rounded-2xl p-8 text-center">
+        <div className="glass-panel rounded-2xl p-8 text-center">
           <div className="text-sm font-bold text-[var(--text)]">{t('no_orders')}</div>
           <div className="text-xs text-[var(--text-soft)] mt-1">{t('no_orders_helper')}</div>
         </div>
       ) : (
-        <div className="space-y-3">
-          {orders.map((order) => (
-            <OrderCard
-              key={order.id}
-              order={order}
-              selectionMode={selectionMode}
-              selected={selectedIds.has(order.id)}
-              onToggleSelect={toggleSelect}
-              onLongPressSelect={handleLongPressSelect}
-              onOpenDetail={setDetailOrder}
-              onOpenReceipt={setReceiptOrder}
-              onEdit={handleEditOrder}
-              onDelete={handleDeleteOrder}
-            />
-          ))}
+        <>
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-2">
+            {orders.map((order) => (
+              <OrderCard
+                key={order.id}
+                order={order}
+                selectionMode={selectionMode}
+                selected={selectedIds.has(order.id)}
+                onToggleSelect={toggleSelect}
+                onLongPressSelect={handleLongPressSelect}
+                onOpenDetail={setDetailOrder}
+                onEdit={handleEditOrder}
+                onDelete={handleDeleteOrder}
+              />
+            ))}
+          </div>
 
           {hasNextPage && (
             <div ref={loadMoreRef} className="pt-1 flex justify-center">
@@ -421,13 +436,13 @@ export const OrdersPage: React.FC = () => {
                 type="button"
                 disabled={isFetchingNextPage}
                 onClick={() => fetchNextPage()}
-                className="px-5 py-2.5 rounded-xl bg-[var(--surface)] border border-[var(--border)] text-xs font-bold text-[var(--primary)] cursor-pointer disabled:opacity-60"
+                className="px-5 py-2 rounded-full glass-card text-xs font-bold text-[var(--primary)] cursor-pointer tactile disabled:opacity-60"
               >
                 {isFetchingNextPage ? '...' : t('load_more')}
               </button>
             </div>
           )}
-        </div>
+        </>
       )}
 
       {/* Order Detail Modal */}
@@ -439,160 +454,23 @@ export const OrdersPage: React.FC = () => {
         onDelete={handleDeleteOrder}
       />
 
-      {/* Quick Receipt Modal (from OrderCard Receipt button) */}
-      {receiptOrder && (
-        <div
-          className="fixed inset-0 z-50 bg-black/50 flex items-end sm:items-center justify-center"
-          onClick={() => setReceiptOrder(null)}
-        >
-          <div
-            className="w-full max-w-sm bg-[var(--surface)] rounded-t-2xl sm:rounded-2xl border border-[var(--border)] p-5 shadow-2xl space-y-3"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="w-10 h-1 bg-[var(--border-strong)] rounded-full mx-auto sm:hidden" />
-            <div className="text-center">
-              <h3 className="text-base font-bold text-[var(--text)]">
-                #{receiptOrder.order_no} — {t('receipt_btn')}
-              </h3>
-              <p className="text-xs text-[var(--text-soft)] mt-0.5">
-                {receiptOrder.name} · {fmtBDT(receiptOrder.total)}
-              </p>
-            </div>
-            <div className="space-y-2">
-              <button
-                type="button"
-                disabled={busyReceipt !== null}
-                onClick={async () => {
-                  setBusyReceipt('img');
-                  try {
-                    await downloadReceiptImage(receiptOrder, company, lang, isNativeApp());
-                    setReceiptOrder(null);
-                    showToast(lang === 'bn' ? 'রিসিপ্ট ছবি তৈরি হয়েছে' : 'Receipt image ready');
-                  } catch {
-                    showToast(t('error_generic'), { variant: 'error' });
-                  } finally {
-                    setBusyReceipt(null);
-                  }
-                }}
-                className="w-full py-3 rounded-xl bg-[#0866FF] text-white text-sm font-bold flex items-center justify-center gap-2 cursor-pointer"
-              >
-                <ImageIcon className="w-4 h-4" />
-                <span>{busyReceipt === 'img' ? '...' : t('receipt_img')}</span>
-              </button>
-              <button
-                type="button"
-                disabled={busyReceipt !== null}
-                onClick={async () => {
-                  setBusyReceipt('pdf');
-                  try {
-                    await downloadReceiptPdf(receiptOrder, company, lang, isNativeApp());
-                    setReceiptOrder(null);
-                    showToast(lang === 'bn' ? 'রিসিপ্ট PDF তৈরি হয়েছে' : 'Receipt PDF ready');
-                  } catch {
-                    showToast(t('error_generic'), { variant: 'error' });
-                  } finally {
-                    setBusyReceipt(null);
-                  }
-                }}
-                className="w-full py-3 rounded-xl bg-slate-800 dark:bg-slate-700 text-white text-sm font-bold flex items-center justify-center gap-2 cursor-pointer"
-              >
-                <FileText className="w-4 h-4" />
-                <span>{busyReceipt === 'pdf' ? '...' : t('receipt_pdf')}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  printSingleReceipt(receiptOrder, company, lang);
-                  setReceiptOrder(null);
-                }}
-                className="w-full py-3 rounded-xl bg-[var(--surface-2)] border border-[var(--border)] text-[var(--text)] text-sm font-bold flex items-center justify-center gap-2 cursor-pointer"
-              >
-                <Printer className="w-4 h-4" />
-                <span>{t('receipt_print')}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setReceiptOrder(null)}
-                className="w-full py-2 text-xs font-semibold text-[var(--text-soft)] cursor-pointer"
-              >
-                {t('close')}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Print Options Modal */}
-      {printModalOpen && (
-        <div
-          className="fixed inset-0 z-50 bg-black/50 flex items-end sm:items-center justify-center"
-          onClick={() => setPrintModalOpen(false)}
-        >
-          <div
-            className="w-full max-w-sm bg-[var(--surface)] rounded-t-2xl sm:rounded-2xl border border-[var(--border)] p-5 shadow-2xl space-y-3"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="w-10 h-1 bg-[var(--border-strong)] rounded-full mx-auto sm:hidden" />
-            <div className="text-center">
-              <h3 className="text-base font-bold text-[var(--text)]">{t('print_options')}</h3>
-              <p className="text-xs text-[var(--text-soft)] mt-1">
-                {t('print_choose')} ({ordersToPrint.length})
-              </p>
-            </div>
-            <div className="space-y-2">
-              <button
-                type="button"
-                onClick={() => handlePrintTable('landscape')}
-                className="w-full py-3 rounded-xl bg-[#0866FF] text-white text-sm font-bold flex items-center justify-center gap-2 cursor-pointer"
-              >
-                <Printer className="w-4 h-4" />
-                <span>{t('landscape')}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => handlePrintTable('portrait')}
-                className="w-full py-3 rounded-xl bg-[var(--surface-2)] border border-[var(--border)] text-[var(--text)] text-sm font-bold flex items-center justify-center gap-2 cursor-pointer"
-              >
-                <Printer className="w-4 h-4" />
-                <span>{t('portrait')}</span>
-              </button>
-              <button
-                type="button"
-                disabled={busyReceipt === 'tablePdf'}
-                onClick={() => handleDownloadTablePdf('landscape')}
-                className="w-full py-3 rounded-xl bg-slate-800 dark:bg-slate-700 text-white text-sm font-bold flex items-center justify-center gap-2 cursor-pointer"
-              >
-                <FileText className="w-4 h-4" />
-                <span>{busyReceipt === 'tablePdf' ? '...' : t('download_table_pdf')}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setPrintModalOpen(false)}
-                className="w-full py-2 text-xs font-semibold text-[var(--text-soft)] cursor-pointer"
-              >
-                {t('close')}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
       {/* Trash / 30-Day Restore Modal */}
       {trashModalOpen && (
         <div
-          className="fixed inset-0 z-50 bg-black/50 flex items-end sm:items-center justify-center"
+          className="fixed inset-0 z-50 bg-black/45 backdrop-blur-sm flex items-end sm:items-center justify-center"
           onClick={() => setTrashModalOpen(false)}
         >
           <div
-            className="w-full max-w-lg bg-[var(--surface)] rounded-t-2xl sm:rounded-2xl border border-[var(--border)] p-5 max-h-[85vh] overflow-y-auto shadow-2xl"
+            className="w-full max-w-lg glass-modal rounded-t-3xl sm:rounded-3xl p-5 max-h-[85vh] overflow-y-auto"
             onClick={(e) => e.stopPropagation()}
           >
+            <div className="w-10 h-1 bg-[var(--border-strong)] rounded-full mx-auto mb-3 sm:hidden" />
             <div className="flex items-center justify-between mb-3">
               <h3 className="text-base font-bold text-[var(--text)]">{t('trash_orders')}</h3>
               <button
                 type="button"
                 onClick={() => setTrashModalOpen(false)}
-                className="w-8 h-8 rounded-full bg-[var(--surface-2)] flex items-center justify-center text-[var(--text-soft)] cursor-pointer"
+                className="w-8 h-8 rounded-full glass-sub flex items-center justify-center text-[var(--text-soft)] cursor-pointer tactile"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -609,7 +487,7 @@ export const OrdersPage: React.FC = () => {
                 {deletedOrders.map((doOrder) => (
                   <div
                     key={doOrder.id}
-                    className="p-3 rounded-xl bg-[var(--surface-2)] border border-[var(--border)] flex items-center justify-between gap-2"
+                    className="p-3 rounded-2xl glass-sub flex items-center justify-between gap-2"
                   >
                     <div className="min-w-0">
                       <div className="text-xs font-bold text-[var(--text)] truncate">
@@ -623,15 +501,13 @@ export const OrdersPage: React.FC = () => {
                     <button
                       type="button"
                       disabled={restoreOrder.isPending}
-                      onClick={async () => {
-                        try {
-                          await restoreOrder.mutateAsync(doOrder.id);
-                          showToast(lang === 'bn' ? 'রিস্টোর হয়েছে' : 'Restored');
-                        } catch (err) {
-                          showToast((err as Error).message, { variant: 'error' });
-                        }
+                      onClick={() => {
+                        restoreOrder.mutate(doOrder.id, {
+                          onSuccess: () => showToast(lang === 'bn' ? 'রিস্টোর হয়েছে' : 'Restored'),
+                          onError: (err) => showToast((err as Error).message, { variant: 'error' }),
+                        });
                       }}
-                      className="px-3 py-1.5 rounded-lg bg-[#0866FF] text-white text-xs font-bold inline-flex items-center gap-1 cursor-pointer shrink-0"
+                      className="px-3 py-1.5 rounded-full bg-[var(--primary)] text-white text-xs font-bold inline-flex items-center gap-1 cursor-pointer tactile shrink-0"
                     >
                       <RotateCcw className="w-3.5 h-3.5" />
                       <span>{t('restore')}</span>

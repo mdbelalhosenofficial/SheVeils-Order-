@@ -140,6 +140,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setSession(null);
     try {
       localStorage.removeItem(STAFF_CACHE_KEY);
+      const { clearAllLocalCaches } = await import('@/lib/localCache');
+      const { resetPrefetchMarker } = await import('./useAppData');
+      clearAllLocalCaches();
+      resetPrefetchMarker();
     } catch {
       // ignore
     }

@@ -32,11 +32,11 @@ export const SuccessModal: React.FC<SuccessModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/50 flex items-end sm:items-center justify-center"
+      className="fixed inset-0 z-50 bg-black/45 backdrop-blur-sm flex items-end sm:items-center justify-center"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-lg bg-[var(--surface)] rounded-t-2xl sm:rounded-2xl border border-[var(--border)] p-5 max-h-[90vh] overflow-y-auto shadow-2xl"
+        className="w-full max-w-lg glass-modal rounded-t-3xl sm:rounded-3xl p-5 max-h-[90vh] overflow-y-auto"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="w-10 h-1 bg-[var(--border-strong)] rounded-full mx-auto mb-3 sm:hidden" />
@@ -45,7 +45,7 @@ export const SuccessModal: React.FC<SuccessModalProps> = ({
           {offlineQueued ? (
             <WifiOff className="w-5 h-5 text-amber-500 shrink-0" />
           ) : (
-            <CheckCircle2 className="w-5 h-5 text-[#2E7D32] dark:text-[#4ADE80] shrink-0" />
+            <CheckCircle2 className="w-5 h-5 text-emerald-600 dark:text-emerald-400 shrink-0" />
           )}
           <h3 className="text-base font-bold text-[var(--text)]">
             {offlineQueued ? t('order_saved_offline') : t('order_saved')}
@@ -53,16 +53,16 @@ export const SuccessModal: React.FC<SuccessModalProps> = ({
         </div>
 
         <div className="text-center text-sm font-bold text-[var(--primary)] tabular-nums mb-3">
-          {order.order_no > 0 ? `#${order.order_no}` : lang === 'bn' ? 'অফলাইন কিউ' : 'Queued'}
+          {order.order_no > 0 ? `#${order.order_no}` : lang === 'bn' ? 'সিঙ্ক হচ্ছে...' : 'Syncing...'}
         </div>
 
-        <div className="flex gap-1.5 p-1 bg-[var(--surface-2)] border border-[var(--border)] rounded-xl mb-3">
+        <div className="flex gap-1.5 p-1 glass-sub rounded-full mb-3">
           <button
             type="button"
             onClick={() => setMsgLang('bn')}
-            className={`flex-1 py-1.5 rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
+            className={`flex-1 py-1.5 rounded-full text-xs font-semibold cursor-pointer tactile ${
               msgLang === 'bn'
-                ? 'bg-[#0866FF] text-white'
+                ? 'bg-[var(--primary)] text-white'
                 : 'text-[var(--text-soft)] hover:text-[var(--text)]'
             }`}
           >
@@ -71,9 +71,9 @@ export const SuccessModal: React.FC<SuccessModalProps> = ({
           <button
             type="button"
             onClick={() => setMsgLang('en')}
-            className={`flex-1 py-1.5 rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
+            className={`flex-1 py-1.5 rounded-full text-xs font-semibold cursor-pointer tactile ${
               msgLang === 'en'
-                ? 'bg-[#0866FF] text-white'
+                ? 'bg-[var(--primary)] text-white'
                 : 'text-[var(--text-soft)] hover:text-[var(--text)]'
             }`}
           >
@@ -81,14 +81,14 @@ export const SuccessModal: React.FC<SuccessModalProps> = ({
           </button>
         </div>
 
-        <pre className="bg-[var(--surface-2)] border border-[var(--border)] rounded-xl p-3.5 text-[13px] leading-relaxed whitespace-pre-wrap font-sans max-h-[38vh] overflow-y-auto text-[var(--text)] mb-4">
+        <pre className="glass-sub rounded-2xl p-3.5 text-[13px] leading-relaxed whitespace-pre-wrap font-sans max-h-[38vh] overflow-y-auto text-[var(--text)] mb-4">
           {message}
         </pre>
 
         <button
           type="button"
           onClick={handleCopy}
-          className="w-full py-3.5 rounded-xl bg-[#0866FF] hover:bg-[#0052CC] text-white font-semibold text-sm flex items-center justify-center gap-2 cursor-pointer"
+          className="w-full py-3.5 rounded-2xl bg-[var(--primary)] hover:bg-[var(--primary-dark)] text-white font-semibold text-sm flex items-center justify-center gap-2 cursor-pointer tactile shadow-md"
         >
           <Copy className="w-4 h-4" />
           <span>{t('copy_message')}</span>
@@ -97,7 +97,7 @@ export const SuccessModal: React.FC<SuccessModalProps> = ({
         <button
           type="button"
           onClick={onClose}
-          className="w-full py-3 mt-1 text-sm font-semibold text-[var(--text-soft)] cursor-pointer"
+          className="w-full py-3 mt-1 text-sm font-semibold text-[var(--text-soft)] cursor-pointer tactile"
         >
           {t('close')}
         </button>

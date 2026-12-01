@@ -28,9 +28,10 @@ import {
   formatBdPhoneInput,
   isValidBdPhone,
 } from '@/lib/phone';
-import { fmtBDT, formatDateShort } from '@/lib/format';
+import { computePaymentStatus, fmtBDT, formatDateShort } from '@/lib/format';
 import { getMediaUrl } from '@/lib/supabase';
-import { ORDER_SOURCES, SourceIcon } from '@/components/SourceBadge';
+import { pendingPayloadToOptimisticOrder } from '@/lib/offlineQueue';
+import { ORDER_SOURCES, SourceIcon, getSourceLabel } from '@/components/SourceBadge';
 import { PreSaveSummaryModal } from '@/components/PreSaveSummaryModal';
 import { SuccessModal } from '@/components/SuccessModal';
 import { QuotationModal } from '@/components/QuotationModal';
@@ -65,7 +66,6 @@ export const NewOrderPage: React.FC = () => {
   const deliveryCfg = settings?.delivery || DEFAULT_DELIVERY;
   const activeProducts = useMemo(() => products.filter((p) => p.active !== false), [products]);
 
-  // Edit mode state
   const editOrder = (location.state as { editOrder?: Order } | null)?.editOrder ?? null;
   const isEditMode = Boolean(editOrder);
 
@@ -100,7 +100,6 @@ export const NewOrderPage: React.FC = () => {
 
   const [autoFilledPhone, setAutoFilledPhone] = useState<string>('');
 
-  // Select default product & size when catalog loads
   useEffect(() => {
     if (!selectedProductId && activeProducts.length > 0) {
       setSelectedProductId(activeProducts[0].id);
@@ -114,14 +113,12 @@ export const NewOrderPage: React.FC = () => {
     }
   }, [sizes, selectedSize]);
 
-  // Sync delivery charge when settings load (if untouched in new mode)
   useEffect(() => {
     if (!isEditMode) {
       setDeliveryCharge(deliveryLoc === 'inside' ? deliveryCfg.inside : deliveryCfg.outside);
     }
   }, [deliveryCfg.inside, deliveryCfg.outside, deliveryLoc, isEditMode]);
 
-  // Populate form when entering Edit Mode
   useEffect(() => {
     if (!editOrder) return;
     setSource(editOrder.source || 'other');
@@ -152,7 +149,6 @@ export const NewOrderPage: React.FC = () => {
     setAutoFilledPhone(editOrder.phone || '');
   }, [editOrder]);
 
-  // Customer lookup & 7-day duplicate check
   const { data: lookup } = useCustomerLookup(phone);
   useEffect(() => {
     if (isEditMode || !lookup?.found) return;
@@ -233,7 +229,6 @@ export const NewOrderPage: React.FC = () => {
     setCart((prev) => prev.filter((_, i) => i !== idx));
   };
 
-  // Calculations
   const productTotal = useMemo(() => {
     if (isExchange) return 0;
     return cart
@@ -311,7 +306,7 @@ export const NewOrderPage: React.FC = () => {
     setShowReview(true);
   };
 
-  const handleFinalConfirm = async () => {
+  const handleFinalConfirm = () => {
     const itemsPayload = cart.map((it) => ({
       kind: it.kind,
       product_id: it.product_id,
@@ -323,11 +318,40 @@ export const NewOrderPage: React.FC = () => {
       unit_price: isExchange ? 0 : it.unit_price,
     }));
 
+    // 0ms Optimistic Update Mode
     if (isEditMode && editOrder) {
-      try {
-        await updateOrder.mutateAsync({
+      const optimisticOrder: Partial<Order> = {
+        source,
+        name: name.trim(),
+        phone: phone.trim(),
+        address: address.trim(),
+        notes: notes.trim(),
+        receipt_link: receiptLink.trim(),
+        location: deliveryLoc,
+        is_exchange: isExchange,
+        product_total: productTotal,
+        delivery_charge: Math.max(0, Number(deliveryCharge) || 0),
+        is_free_delivery: isFreeDelivery,
+        discount: effectiveDiscount,
+        total: grandTotal,
+        advance_amount: effectiveAdvance,
+        advance_method: effectiveAdvance > 0 ? advanceMethod : '',
+        payment_status: computePaymentStatus(grandTotal, effectiveAdvance),
+        items: itemsPayload.map((it) => ({
+          ...it,
+          subtotal: it.kind === 'return' ? 0 : it.unit_price * it.qty,
+        })),
+      };
+
+      setShowReview(false);
+      showToast(t('order_updated'));
+      navigate('/orders', { replace: true });
+
+      updateOrder.mutate(
+        {
           orderId: editOrder.id,
           expectedUpdatedAt: editOrder.updated_at,
+          optimisticOrder,
           payload: {
             source,
             name: name.trim(),
@@ -344,26 +368,27 @@ export const NewOrderPage: React.FC = () => {
             advance_method: effectiveAdvance > 0 ? advanceMethod : '',
             items: itemsPayload,
           },
-        });
-        setShowReview(false);
-        showToast(t('order_updated'));
-        navigate('/orders', { replace: true });
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : t('error_generic');
-        if (msg.includes('CONFLICT')) {
-          showToast(
-            lang === 'bn'
-              ? 'অন্য কেউ এই অর্ডার ইতিমধ্যে আপডেট করেছেন। অর্ডার লিস্ট রিফ্রেশ করে আবার চেষ্টা করুন।'
-              : 'Another teammate modified this order. Refresh and try again.',
-            { variant: 'error', durationMs: 5000 },
-          );
-        } else {
-          showToast(msg, { variant: 'error' });
-        }
-      }
+        },
+        {
+          onError: (err) => {
+            const msg = err instanceof Error ? err.message : t('error_generic');
+            if (msg.includes('CONFLICT')) {
+              showToast(
+                lang === 'bn'
+                  ? 'অন্য কেউ এই অর্ডার আপডেট করেছেন। রিফ্রেশ করে আবার চেষ্টা করুন।'
+                  : 'Teammate modified this order. Refresh and retry.',
+                { variant: 'error', durationMs: 5000 },
+              );
+            } else {
+              showToast(msg, { variant: 'error' });
+            }
+          },
+        },
+      );
       return;
     }
 
+    // 0ms Optimistic Create Mode
     const clientId =
       typeof crypto !== 'undefined' && crypto.randomUUID
         ? crypto.randomUUID()
@@ -391,22 +416,28 @@ export const NewOrderPage: React.FC = () => {
       _created_by_name: staff?.name || '',
     };
 
-    try {
-      const res = await createOrder.mutateAsync(payload);
-      setShowReview(false);
-      setSavedModal(res);
-      resetForm();
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : t('error_generic');
-      showToast(msg, { variant: 'error' });
-    }
+    const instantOrder = pendingPayloadToOptimisticOrder(payload);
+    setShowReview(false);
+    setSavedModal({ order: instantOrder, offlineQueued: !navigator.onLine });
+    resetForm();
+
+    createOrder.mutate(payload, {
+      onSuccess: (res) => {
+        setSavedModal((cur) => (cur ? res : cur));
+      },
+      onError: (err) => {
+        setSavedModal(null);
+        const msg = err instanceof Error ? err.message : t('error_generic');
+        showToast(msg, { variant: 'error' });
+      },
+    });
   };
 
   return (
     <form onSubmit={handleOpenReview} className="space-y-3 pb-4">
       {/* Edit Mode Banner */}
       {isEditMode && editOrder && (
-        <div className="p-3 rounded-xl bg-blue-500/10 border border-blue-500/30 flex items-center justify-between gap-2">
+        <div className="p-3 rounded-2xl glass-panel border-blue-500/35 bg-blue-500/12 flex items-center justify-between gap-2">
           <div className="text-xs font-bold text-[var(--primary)]">
             {lang === 'bn'
               ? `অর্ডার #${editOrder.order_no} এডিট মোড`
@@ -418,7 +449,7 @@ export const NewOrderPage: React.FC = () => {
               resetForm();
               navigate('/', { replace: true, state: null });
             }}
-            className="px-2.5 py-1 rounded-lg bg-[var(--surface)] border border-[var(--border)] text-xs font-semibold text-[var(--text)] flex items-center gap-1 cursor-pointer"
+            className="px-3 py-1.5 rounded-full glass-card text-xs font-semibold text-[var(--text)] flex items-center gap-1 cursor-pointer tactile"
           >
             <X className="w-3.5 h-3.5" />
             <span>{t('cancel_edit')}</span>
@@ -426,29 +457,35 @@ export const NewOrderPage: React.FC = () => {
         </div>
       )}
 
-      {/* Order Source Chips */}
-      <section className="bg-[var(--surface)] border border-[var(--border)] rounded-2xl p-3.5">
-        <div className="text-xs font-bold text-[var(--text-soft)] uppercase tracking-wide mb-2">
-          {t('order_source')}
+      {/* Order Source — Compact Icon-Only Glass Pills with Accessible Tooltips */}
+      <section className="glass-panel rounded-3xl p-3.5">
+        <div className="flex items-center justify-between mb-2">
+          <span className="text-[11px] font-bold text-[var(--text-soft)] uppercase tracking-wider">
+            {t('order_source')}
+          </span>
+          <span className="text-[11px] font-bold text-[var(--primary)]">
+            {getSourceLabel(source, lang)}
+          </span>
         </div>
-        <div className="flex flex-wrap gap-1.5">
+        <div className="flex flex-wrap items-center gap-2">
           {ORDER_SOURCES.map((src) => {
             const active = source === src.id;
+            const label = getSourceLabel(src.id, lang);
             return (
               <button
                 key={src.id}
                 type="button"
                 onClick={() => setSource(src.id)}
-                className={`min-h-[36px] px-3 py-1.5 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                title={label}
+                aria-label={label}
+                aria-pressed={active}
+                className={`w-11 h-11 rounded-2xl flex items-center justify-center cursor-pointer tactile ${
                   active
-                    ? 'bg-[#0866FF] border-[#0866FF] text-white shadow-xs'
-                    : 'bg-[var(--surface-2)] border-[var(--border)] text-[var(--text)]'
+                    ? 'glass-panel ring-2 ring-[var(--primary)] shadow-md scale-[1.06]'
+                    : 'glass-sub opacity-75 hover:opacity-100'
                 }`}
               >
-                <span className={active ? 'text-white' : src.colorClass}>
-                  <SourceIcon source={src.id} className="w-3.5 h-3.5" />
-                </span>
-                <span>{lang === 'bn' ? src.labelBn : src.labelEn}</span>
+                <SourceIcon source={src.id} className="w-6 h-6" />
               </button>
             );
           })}
@@ -456,13 +493,13 @@ export const NewOrderPage: React.FC = () => {
       </section>
 
       {/* Customer Info */}
-      <section className="bg-[var(--surface)] border border-[var(--border)] rounded-2xl p-3.5 space-y-3">
+      <section className="glass-panel rounded-3xl p-3.5 space-y-2.5">
         <div className="flex items-center justify-between gap-2">
-          <h2 className="text-xs font-bold text-[var(--text-soft)] uppercase tracking-wide">
+          <h2 className="text-[11px] font-bold text-[var(--text-soft)] uppercase tracking-wider">
             {t('customer_info')}
           </h2>
           {lookup?.found && (
-            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-blue-500/10 text-[var(--primary)] text-[11px] font-bold">
+            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[var(--primary)]/12 text-[var(--primary)] text-[11px] font-bold">
               <History className="w-3 h-3" />
               {t('customer_history_badge', {
                 total: lookup.total_orders,
@@ -474,7 +511,7 @@ export const NewOrderPage: React.FC = () => {
 
         {/* 7-Day Duplicate Order Warning */}
         {!isEditMode && lookup && lookup.recent_7d_orders?.length > 0 && (
-          <div className="p-3 rounded-xl bg-amber-500/15 border border-amber-500/40 text-amber-900 dark:text-amber-200 text-xs flex items-start gap-2">
+          <div className="p-3 rounded-2xl bg-amber-500/15 border border-amber-500/40 text-amber-900 dark:text-amber-200 text-xs flex items-start gap-2">
             <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
             <div className="space-y-0.5">
               <div className="font-bold">{t('duplicate_warning_title')}</div>
@@ -488,40 +525,40 @@ export const NewOrderPage: React.FC = () => {
           </div>
         )}
 
-        <div>
-          <label className="block text-xs font-semibold text-[var(--text-soft)] mb-1">
-            {t('mobile_label')} *
-          </label>
-          <input
-            type="tel"
-            inputMode="tel"
-            value={phone}
-            onChange={(e) => setPhone(formatBdPhoneInput(e.target.value))}
-            placeholder={t('mobile_placeholder')}
-            className={`w-full px-3.5 py-2.5 rounded-xl border bg-[var(--input-bg)] text-sm font-semibold tabular-nums text-[var(--text)] focus:outline-none ${
-              phoneInvalid
-                ? 'border-[var(--danger)]'
-                : 'border-[var(--border)] focus:border-[var(--primary)]'
-            }`}
-          />
-          {phoneInvalid && (
-            <p className="text-[11px] font-semibold text-[var(--danger)] mt-1">
-              {t('phone_invalid')}
-            </p>
-          )}
-        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <div>
+            <label className="block text-xs font-semibold text-[var(--text-soft)] mb-1">
+              {t('mobile_label')} *
+            </label>
+            <input
+              type="tel"
+              inputMode="tel"
+              value={phone}
+              onChange={(e) => setPhone(formatBdPhoneInput(e.target.value))}
+              placeholder={t('mobile_placeholder')}
+              className={`w-full px-3.5 py-2.5 rounded-2xl glass-input text-sm font-semibold tabular-nums text-[var(--text)] ${
+                phoneInvalid ? '!border-[var(--danger)]' : ''
+              }`}
+            />
+            {phoneInvalid && (
+              <p className="text-[11px] font-semibold text-[var(--danger)] mt-1">
+                {t('phone_invalid')}
+              </p>
+            )}
+          </div>
 
-        <div>
-          <label className="block text-xs font-semibold text-[var(--text-soft)] mb-1">
-            {t('name_label')} *
-          </label>
-          <input
-            type="text"
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            placeholder={t('name_placeholder')}
-            className="w-full px-3.5 py-2.5 rounded-xl border border-[var(--border)] bg-[var(--input-bg)] text-sm text-[var(--text)] focus:outline-none focus:border-[var(--primary)]"
-          />
+          <div>
+            <label className="block text-xs font-semibold text-[var(--text-soft)] mb-1">
+              {t('name_label')} *
+            </label>
+            <input
+              type="text"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder={t('name_placeholder')}
+              className="w-full px-3.5 py-2.5 rounded-2xl glass-input text-sm text-[var(--text)]"
+            />
+          </div>
         </div>
 
         <div>
@@ -533,7 +570,7 @@ export const NewOrderPage: React.FC = () => {
             value={address}
             onChange={(e) => setAddress(e.target.value)}
             placeholder={t('address_placeholder')}
-            className="w-full px-3.5 py-2 rounded-xl border border-[var(--border)] bg-[var(--input-bg)] text-sm text-[var(--text)] focus:outline-none focus:border-[var(--primary)] resize-none"
+            className="w-full px-3.5 py-2 rounded-2xl glass-input text-sm text-[var(--text)] resize-none"
           />
           {address.trim().length > 0 && addrQuality.warning && (
             <p className="text-[11px] font-medium text-amber-600 dark:text-amber-400 mt-1">
@@ -552,7 +589,7 @@ export const NewOrderPage: React.FC = () => {
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
               placeholder={t('notes_placeholder')}
-              className="w-full px-3.5 py-2 rounded-xl border border-[var(--border)] bg-[var(--input-bg)] text-xs text-[var(--text)] focus:outline-none focus:border-[var(--primary)]"
+              className="w-full px-3.5 py-2 rounded-2xl glass-input text-xs text-[var(--text)]"
             />
           </div>
           <div>
@@ -564,26 +601,26 @@ export const NewOrderPage: React.FC = () => {
               value={receiptLink}
               onChange={(e) => setReceiptLink(e.target.value)}
               placeholder={t('receipt_placeholder')}
-              className="w-full px-3.5 py-2 rounded-xl border border-[var(--border)] bg-[var(--input-bg)] text-xs text-[var(--text)] focus:outline-none focus:border-[var(--primary)]"
+              className="w-full px-3.5 py-2 rounded-2xl glass-input text-xs text-[var(--text)]"
             />
           </div>
         </div>
       </section>
 
       {/* Product Selector & Exchange Mode */}
-      <section className="bg-[var(--surface)] border border-[var(--border)] rounded-2xl p-3.5 space-y-3">
+      <section className="glass-panel rounded-3xl p-3.5 space-y-3">
         <div className="flex items-center justify-between gap-2">
-          <h2 className="text-xs font-bold text-[var(--text-soft)] uppercase tracking-wide flex items-center gap-1.5">
-            <ShoppingBag className="w-3.5 h-3.5" />
+          <h2 className="text-[11px] font-bold text-[var(--text-soft)] uppercase tracking-wider flex items-center gap-1.5">
+            <ShoppingBag className="w-3.5 h-3.5 text-[var(--primary)]" />
             <span>{t('product')}</span>
           </h2>
 
-          <label className="inline-flex items-center gap-2 cursor-pointer select-none">
+          <label className="inline-flex items-center gap-2 cursor-pointer select-none px-2.5 py-1 rounded-full glass-sub">
             <input
               type="checkbox"
               checked={isExchange}
               onChange={(e) => setIsExchange(e.target.checked)}
-              className="w-4 h-4 accent-[#0866FF] rounded"
+              className="w-4 h-4 accent-[var(--primary)] rounded"
             />
             <span className="text-xs font-bold text-[var(--text)] inline-flex items-center gap-1">
               <ArrowLeftRight className="w-3.5 h-3.5 text-[var(--primary)]" />
@@ -593,15 +630,15 @@ export const NewOrderPage: React.FC = () => {
         </div>
 
         {isExchange && (
-          <div className="p-2.5 rounded-xl bg-indigo-500/10 border border-indigo-500/25 space-y-2">
+          <div className="p-2.5 rounded-2xl bg-indigo-500/10 border border-indigo-500/25 space-y-2">
             <div className="grid grid-cols-2 gap-1.5">
               <button
                 type="button"
                 onClick={() => setExchangeKind('new')}
-                className={`py-2 rounded-lg text-xs font-bold cursor-pointer transition-colors ${
+                className={`py-2 rounded-full text-xs font-bold cursor-pointer tactile ${
                   exchangeKind === 'new'
-                    ? 'bg-[#0866FF] text-white'
-                    : 'bg-[var(--surface)] text-[var(--text-soft)] border border-[var(--border)]'
+                    ? 'bg-[var(--primary)] text-white'
+                    : 'glass-card text-[var(--text-soft)]'
                 }`}
               >
                 {t('exchange_send_new')}
@@ -609,10 +646,10 @@ export const NewOrderPage: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setExchangeKind('return')}
-                className={`py-2 rounded-lg text-xs font-bold cursor-pointer transition-colors ${
+                className={`py-2 rounded-full text-xs font-bold cursor-pointer tactile ${
                   exchangeKind === 'return'
                     ? 'bg-amber-600 text-white'
-                    : 'bg-[var(--surface)] text-[var(--text-soft)] border border-[var(--border)]'
+                    : 'glass-card text-[var(--text-soft)]'
                 }`}
               >
                 {t('exchange_receive_old')}
@@ -634,13 +671,13 @@ export const NewOrderPage: React.FC = () => {
                 key={p.id}
                 type="button"
                 onClick={() => handleSelectProduct(p.id)}
-                className={`p-2.5 rounded-xl border text-left flex items-center gap-3 cursor-pointer transition-colors ${
+                className={`p-2.5 rounded-2xl text-left flex items-center gap-3 cursor-pointer tactile ${
                   active
-                    ? 'bg-[#0866FF]/10 border-[#0866FF] ring-1 ring-[#0866FF]'
-                    : 'bg-[var(--surface-2)] border-[var(--border)]'
+                    ? 'glass-panel bg-[var(--primary)]/10 ring-2 ring-[var(--primary)]'
+                    : 'glass-sub'
                 }`}
               >
-                <div className="w-11 h-11 rounded-lg bg-[var(--surface)] border border-[var(--border)] overflow-hidden flex items-center justify-center shrink-0">
+                <div className="w-11 h-11 rounded-xl glass-card overflow-hidden flex items-center justify-center shrink-0">
                   {imgUrl ? (
                     <img
                       src={imgUrl}
@@ -670,7 +707,7 @@ export const NewOrderPage: React.FC = () => {
           })}
         </div>
 
-        {/* Mandatory Variant Chips */}
+        {/* Mandatory Variant Pills */}
         {selectedProduct && selectedProduct.variants?.length > 0 && (
           <div>
             <div className="flex items-center justify-between text-xs font-semibold text-[var(--text-soft)] mb-1.5">
@@ -687,10 +724,10 @@ export const NewOrderPage: React.FC = () => {
                   key={vr}
                   type="button"
                   onClick={() => setSelectedVariant(vr)}
-                  className={`min-h-[36px] px-3 py-1.5 rounded-xl border text-xs font-bold cursor-pointer ${
+                  className={`min-h-[36px] px-3.5 py-1.5 rounded-full text-xs font-bold cursor-pointer tactile ${
                     selectedVariant === vr
-                      ? 'bg-[#0866FF] border-[#0866FF] text-white'
-                      : 'bg-[var(--surface-2)] border-[var(--border)] text-[var(--text)]'
+                      ? 'bg-[var(--primary)] text-white shadow-sm'
+                      : 'glass-sub text-[var(--text)]'
                   }`}
                 >
                   {vr}
@@ -700,7 +737,7 @@ export const NewOrderPage: React.FC = () => {
           </div>
         )}
 
-        {/* Size Chips & Qty */}
+        {/* Size Pills & Qty */}
         <div>
           <div className="text-xs font-semibold text-[var(--text-soft)] mb-1.5">{t('size')}</div>
           <div className="flex flex-wrap gap-1.5">
@@ -709,10 +746,10 @@ export const NewOrderPage: React.FC = () => {
                 key={sz.name}
                 type="button"
                 onClick={() => setSelectedSize(sz.name)}
-                className={`min-w-[44px] min-h-[38px] px-3 rounded-xl border text-xs font-bold tabular-nums cursor-pointer ${
+                className={`min-w-[44px] min-h-[38px] px-3.5 rounded-full text-xs font-bold tabular-nums cursor-pointer tactile ${
                   selectedSize === sz.name
-                    ? 'bg-[#0866FF] border-[#0866FF] text-white'
-                    : 'bg-[var(--surface-2)] border-[var(--border)] text-[var(--text)]'
+                    ? 'bg-[var(--primary)] text-white shadow-sm'
+                    : 'glass-sub text-[var(--text)]'
                 }`}
               >
                 {sz.name}
@@ -722,11 +759,11 @@ export const NewOrderPage: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-2.5 pt-1">
-          <div className="inline-flex items-center rounded-xl border border-[var(--border)] bg-[var(--surface-2)]">
+          <div className="inline-flex items-center rounded-full glass-sub p-0.5">
             <button
               type="button"
               onClick={() => setItemQty((q) => Math.max(1, q - 1))}
-              className="w-10 h-10 flex items-center justify-center text-[var(--text)] cursor-pointer"
+              className="w-9 h-9 rounded-full flex items-center justify-center text-[var(--text)] cursor-pointer tactile"
             >
               <Minus className="w-4 h-4" />
             </button>
@@ -734,7 +771,7 @@ export const NewOrderPage: React.FC = () => {
             <button
               type="button"
               onClick={() => setItemQty((q) => q + 1)}
-              className="w-10 h-10 flex items-center justify-center text-[var(--text)] cursor-pointer"
+              className="w-9 h-9 rounded-full flex items-center justify-center text-[var(--text)] cursor-pointer tactile"
             >
               <Plus className="w-4 h-4" />
             </button>
@@ -743,10 +780,10 @@ export const NewOrderPage: React.FC = () => {
           <button
             type="button"
             onClick={handleAddToCart}
-            className={`flex-1 h-10 rounded-xl text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer ${
+            className={`flex-1 h-10 rounded-full text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer tactile shadow-sm ${
               isExchange && exchangeKind === 'return'
                 ? 'bg-amber-600 hover:bg-amber-700'
-                : 'bg-[#0866FF] hover:bg-[#0052CC]'
+                : 'bg-[var(--primary)] hover:bg-[var(--primary-dark)]'
             }`}
           >
             <Plus className="w-4 h-4" />
@@ -758,14 +795,14 @@ export const NewOrderPage: React.FC = () => {
 
         {/* Cart List */}
         {cart.length > 0 && (
-          <div className="pt-2 border-t border-dashed border-[var(--border)] space-y-1.5">
+          <div className="pt-2 border-t border-dashed border-[var(--border-subtle)] space-y-1.5">
             <div className="text-xs font-bold text-[var(--text-soft)]">
               {t('order_items')} ({cart.length})
             </div>
             {cart.map((it, idx) => (
               <div
                 key={`${it.kind}-${it.name}-${it.variant}-${it.size}-${idx}`}
-                className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-[var(--surface-2)] border border-[var(--border)]"
+                className="flex items-center justify-between gap-2 p-2.5 rounded-2xl glass-sub"
               >
                 <div className="min-w-0 flex-1">
                   <div className="text-xs font-bold text-[var(--text)] truncate">
@@ -789,7 +826,7 @@ export const NewOrderPage: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => updateCartQty(idx, -1)}
-                    className="w-7 h-7 rounded-lg bg-[var(--surface)] border border-[var(--border)] flex items-center justify-center cursor-pointer"
+                    className="w-7 h-7 rounded-xl glass-card flex items-center justify-center cursor-pointer tactile"
                   >
                     <Minus className="w-3 h-3" />
                   </button>
@@ -797,14 +834,14 @@ export const NewOrderPage: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => updateCartQty(idx, 1)}
-                    className="w-7 h-7 rounded-lg bg-[var(--surface)] border border-[var(--border)] flex items-center justify-center cursor-pointer"
+                    className="w-7 h-7 rounded-xl glass-card flex items-center justify-center cursor-pointer tactile"
                   >
                     <Plus className="w-3 h-3" />
                   </button>
                   <button
                     type="button"
                     onClick={() => removeCartItem(idx)}
-                    className="w-7 h-7 rounded-lg bg-red-500/10 text-[var(--danger)] flex items-center justify-center cursor-pointer ml-0.5"
+                    className="w-7 h-7 rounded-xl bg-red-500/12 text-[var(--danger)] flex items-center justify-center cursor-pointer tactile ml-0.5"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>
@@ -816,8 +853,8 @@ export const NewOrderPage: React.FC = () => {
       </section>
 
       {/* Delivery & Billing */}
-      <section className="bg-[var(--surface)] border border-[var(--border)] rounded-2xl p-3.5 space-y-3">
-        <div className="text-xs font-bold text-[var(--text-soft)] uppercase tracking-wide">
+      <section className="glass-panel rounded-3xl p-3.5 space-y-3">
+        <div className="text-[11px] font-bold text-[var(--text-soft)] uppercase tracking-wider">
           {t('delivery_bill')}
         </div>
 
@@ -828,10 +865,10 @@ export const NewOrderPage: React.FC = () => {
               setDeliveryLoc('inside');
               setDeliveryCharge(deliveryCfg.inside);
             }}
-            className={`py-2.5 px-3 rounded-xl border text-xs font-bold cursor-pointer ${
+            className={`py-2.5 px-3 rounded-2xl text-xs font-bold cursor-pointer tactile ${
               deliveryLoc === 'inside'
-                ? 'bg-[#0866FF] border-[#0866FF] text-white'
-                : 'bg-[var(--surface-2)] border-[var(--border)] text-[var(--text)]'
+                ? 'bg-[var(--primary)] text-white shadow-sm'
+                : 'glass-sub text-[var(--text)]'
             }`}
           >
             {t('inside_dhaka')} ({fmtBDT(deliveryCfg.inside)})
@@ -842,10 +879,10 @@ export const NewOrderPage: React.FC = () => {
               setDeliveryLoc('outside');
               setDeliveryCharge(deliveryCfg.outside);
             }}
-            className={`py-2.5 px-3 rounded-xl border text-xs font-bold cursor-pointer ${
+            className={`py-2.5 px-3 rounded-2xl text-xs font-bold cursor-pointer tactile ${
               deliveryLoc === 'outside'
-                ? 'bg-[#0866FF] border-[#0866FF] text-white'
-                : 'bg-[var(--surface-2)] border-[var(--border)] text-[var(--text)]'
+                ? 'bg-[var(--primary)] text-white shadow-sm'
+                : 'glass-sub text-[var(--text)]'
             }`}
           >
             {t('outside_dhaka')} ({fmtBDT(deliveryCfg.outside)})
@@ -863,16 +900,16 @@ export const NewOrderPage: React.FC = () => {
               disabled={isFreeDelivery}
               value={isFreeDelivery ? 0 : deliveryCharge}
               onChange={(e) => setDeliveryCharge(Math.max(0, Number(e.target.value) || 0))}
-              className="w-full px-3 py-2 rounded-xl border border-[var(--border)] bg-[var(--input-bg)] text-sm font-bold tabular-nums text-[var(--text)] disabled:opacity-50"
+              className="w-full px-3.5 py-2 rounded-2xl glass-input text-sm font-bold tabular-nums text-[var(--text)] disabled:opacity-50"
             />
           </div>
 
-          <label className="h-[38px] px-3 rounded-xl border border-[var(--border)] bg-[var(--surface-2)] flex items-center gap-2 cursor-pointer select-none">
+          <label className="h-[38px] px-3 rounded-2xl glass-sub flex items-center gap-2 cursor-pointer select-none">
             <input
               type="checkbox"
               checked={isFreeDelivery}
               onChange={(e) => setIsFreeDelivery(e.target.checked)}
-              className="w-4 h-4 accent-[#0866FF]"
+              className="w-4 h-4 accent-[var(--primary)]"
             />
             <span className="text-xs font-bold text-[var(--text)]">{t('free_delivery')}</span>
           </label>
@@ -890,7 +927,7 @@ export const NewOrderPage: React.FC = () => {
                 value={discount || ''}
                 placeholder="0"
                 onChange={(e) => setDiscount(Math.max(0, Number(e.target.value) || 0))}
-                className="w-full px-3 py-2 rounded-xl border border-[var(--border)] bg-[var(--input-bg)] text-sm font-bold tabular-nums text-[var(--text)]"
+                className="w-full px-3.5 py-2 rounded-2xl glass-input text-sm font-bold tabular-nums text-[var(--text)]"
               />
             </div>
 
@@ -904,7 +941,7 @@ export const NewOrderPage: React.FC = () => {
                 value={advanceAmount || ''}
                 placeholder="0"
                 onChange={(e) => setAdvanceAmount(Math.max(0, Number(e.target.value) || 0))}
-                className="w-full px-3 py-2 rounded-xl border border-[var(--border)] bg-[var(--input-bg)] text-sm font-bold tabular-nums text-[var(--text)]"
+                className="w-full px-3.5 py-2 rounded-2xl glass-input text-sm font-bold tabular-nums text-[var(--text)]"
               />
             </div>
 
@@ -916,7 +953,7 @@ export const NewOrderPage: React.FC = () => {
                 value={advanceMethod}
                 disabled={effectiveAdvance <= 0}
                 onChange={(e) => setAdvanceMethod(e.target.value)}
-                className="w-full px-3 py-2 rounded-xl border border-[var(--border)] bg-[var(--input-bg)] text-xs font-semibold text-[var(--text)] disabled:opacity-50"
+                className="w-full px-3.5 py-2 rounded-2xl glass-input text-xs font-semibold text-[var(--text)] disabled:opacity-50"
               >
                 <option value="">—</option>
                 <option value="bkash">bKash</option>
@@ -930,7 +967,7 @@ export const NewOrderPage: React.FC = () => {
         )}
 
         {/* Total Box */}
-        <div className="rounded-xl bg-[var(--surface-2)] border border-[var(--border)] p-3 space-y-1 text-xs">
+        <div className="rounded-2xl glass-sub p-3 space-y-1 text-xs">
           <div className="flex justify-between text-[var(--text-soft)]">
             <span>{t('product_total')}</span>
             <span className="font-bold tabular-nums text-[var(--text)]">{fmtBDT(productTotal)}</span>
@@ -965,7 +1002,7 @@ export const NewOrderPage: React.FC = () => {
             <button
               type="button"
               onClick={() => setShowQuote(true)}
-              className="px-3.5 py-3 rounded-xl bg-[var(--surface-2)] border border-[var(--border)] text-[var(--text)] text-xs font-bold flex items-center gap-1.5 cursor-pointer shrink-0"
+              className="px-4 py-3 rounded-2xl glass-sub text-[var(--text)] text-xs font-bold flex items-center gap-1.5 cursor-pointer tactile shrink-0"
             >
               <FileText className="w-4 h-4 text-[var(--primary)]" />
               <span>{t('quick_quote')}</span>
@@ -973,7 +1010,7 @@ export const NewOrderPage: React.FC = () => {
           )}
           <button
             type="submit"
-            className="flex-1 py-3 rounded-xl bg-[#0866FF] hover:bg-[#0052CC] text-white font-bold text-sm flex items-center justify-center gap-2 cursor-pointer shadow-xs"
+            className="flex-1 py-3 rounded-2xl bg-[var(--primary)] hover:bg-[var(--primary-dark)] text-white font-bold text-sm flex items-center justify-center gap-2 cursor-pointer tactile shadow-md"
           >
             <CheckCircle2 className="w-4 h-4" />
             <span>
@@ -991,7 +1028,7 @@ export const NewOrderPage: React.FC = () => {
         open={showReview}
         onClose={() => setShowReview(false)}
         onConfirm={handleFinalConfirm}
-        submitting={createOrder.isPending || updateOrder.isPending}
+        submitting={false}
         source={source}
         name={name.trim()}
         phone={phone.trim()}

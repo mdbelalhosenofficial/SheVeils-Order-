@@ -10,7 +10,7 @@ import { useI18n } from '@/i18n';
 import { useAuth } from '@/hooks/useAuth';
 import { useProfitSummary, useSalesSummary } from '@/hooks/useAppData';
 import { fmtBDT, formatDateShort } from '@/lib/format';
-import { SourceLabelInline } from '@/components/SourceBadge';
+import { SourceIcon, getSourceLabel } from '@/components/SourceBadge';
 
 type PeriodKind = 'today' | 'week' | 'month' | 'year' | 'all' | 'custom';
 
@@ -61,7 +61,6 @@ export const AnalyticsPage: React.FC = () => {
     error: salesErrObj,
     refetch: refetchSales,
   } = useSalesSummary(pFrom, pTo);
-  // Owner-only hook (never runs for staff accounts)
   const { data: profit, isLoading: profitLoading } = useProfitSummary(pFrom, pTo);
 
   const maxDailyRev = useMemo(() => {
@@ -72,7 +71,7 @@ export const AnalyticsPage: React.FC = () => {
   return (
     <div className="space-y-3 pb-4">
       {/* Period Selector */}
-      <div className="bg-[var(--surface)] border border-[var(--border)] rounded-2xl p-3 space-y-2.5">
+      <div className="glass-panel rounded-3xl p-3 space-y-2.5">
         <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
           {(
             [
@@ -88,10 +87,10 @@ export const AnalyticsPage: React.FC = () => {
               key={k}
               type="button"
               onClick={() => setPeriod(k)}
-              className={`px-3 py-1.5 rounded-full text-xs font-bold whitespace-nowrap border cursor-pointer ${
+              className={`px-3 py-1.5 rounded-full text-xs font-bold whitespace-nowrap cursor-pointer tactile ${
                 period === k
-                  ? 'bg-[#0866FF] border-[#0866FF] text-white'
-                  : 'bg-[var(--surface-2)] border-[var(--border)] text-[var(--text-soft)]'
+                  ? 'bg-[var(--primary)] text-white shadow-sm'
+                  : 'glass-sub text-[var(--text-soft)]'
               }`}
             >
               {label}
@@ -105,13 +104,13 @@ export const AnalyticsPage: React.FC = () => {
               type="date"
               value={customFrom}
               onChange={(e) => setCustomFrom(e.target.value)}
-              className="px-3 py-2 rounded-xl border border-[var(--border)] bg-[var(--input-bg)] text-xs font-semibold text-[var(--text)]"
+              className="px-3 py-2 rounded-2xl glass-input text-xs font-semibold text-[var(--text)]"
             />
             <input
               type="date"
               value={customTo}
               onChange={(e) => setCustomTo(e.target.value)}
-              className="px-3 py-2 rounded-xl border border-[var(--border)] bg-[var(--input-bg)] text-xs font-semibold text-[var(--text)]"
+              className="px-3 py-2 rounded-2xl glass-input text-xs font-semibold text-[var(--text)]"
             />
           </div>
         )}
@@ -119,9 +118,9 @@ export const AnalyticsPage: React.FC = () => {
 
       {/* Staff & Owner Sales Analytics */}
       {salesLoading ? (
-        <div className="h-44 rounded-2xl bg-[var(--surface)] border border-[var(--border)] animate-pulse" />
+        <div className="h-44 rounded-3xl glass-card animate-pulse" />
       ) : salesError || !sales ? (
-        <div className="bg-[var(--surface)] border border-red-500/30 rounded-2xl p-6 text-center space-y-2.5">
+        <div className="glass-panel border-red-500/30 rounded-3xl p-6 text-center space-y-2.5">
           <div className="text-sm font-bold text-[var(--danger)]">
             {lang === 'bn' ? 'অ্যানালিটিক্স লোড করতে সমস্যা হয়েছে' : 'Failed to load analytics'}
           </div>
@@ -131,7 +130,7 @@ export const AnalyticsPage: React.FC = () => {
           <button
             type="button"
             onClick={() => refetchSales()}
-            className="px-4 py-2 rounded-xl bg-[#0866FF] text-white text-xs font-bold cursor-pointer"
+            className="px-4 py-2 rounded-full bg-[var(--primary)] text-white text-xs font-bold cursor-pointer tactile"
           >
             {t('retry')}
           </button>
@@ -139,13 +138,13 @@ export const AnalyticsPage: React.FC = () => {
       ) : (
         <>
           {/* KPI Grid */}
-          <section className="bg-[var(--surface)] border border-[var(--border)] rounded-2xl p-3.5 space-y-3">
-            <h2 className="text-xs font-bold text-[var(--text-soft)] uppercase tracking-wide">
+          <section className="glass-panel rounded-3xl p-3.5 space-y-3">
+            <h2 className="text-[11px] font-bold text-[var(--text-soft)] uppercase tracking-wider">
               {t('sales_analytics')}
             </h2>
 
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-              <div className="p-3 rounded-xl bg-[var(--surface-2)] border border-[var(--border)]">
+              <div className="p-3 rounded-2xl glass-sub">
                 <div className="text-[11px] font-semibold text-[var(--text-soft)]">
                   {t('total_revenue')}
                 </div>
@@ -154,7 +153,7 @@ export const AnalyticsPage: React.FC = () => {
                 </div>
               </div>
 
-              <div className="p-3 rounded-xl bg-[var(--surface-2)] border border-[var(--border)]">
+              <div className="p-3 rounded-2xl glass-sub">
                 <div className="text-[11px] font-semibold text-[var(--text-soft)]">
                   {t('total_orders')}
                 </div>
@@ -166,7 +165,7 @@ export const AnalyticsPage: React.FC = () => {
                 </div>
               </div>
 
-              <div className="p-3 rounded-xl bg-[var(--surface-2)] border border-[var(--border)]">
+              <div className="p-3 rounded-2xl glass-sub">
                 <div className="text-[11px] font-semibold text-[var(--text-soft)]">
                   {t('advance_collected')}
                 </div>
@@ -175,7 +174,7 @@ export const AnalyticsPage: React.FC = () => {
                 </div>
               </div>
 
-              <div className="p-3 rounded-xl bg-[var(--surface-2)] border border-[var(--border)]">
+              <div className="p-3 rounded-2xl glass-sub">
                 <div className="text-[11px] font-semibold text-[var(--text-soft)]">
                   {t('outstanding_due')}
                 </div>
@@ -187,16 +186,16 @@ export const AnalyticsPage: React.FC = () => {
 
             {/* Status & Dhaka Split Chips */}
             <div className="flex flex-wrap gap-1.5 text-[11px] font-bold tabular-nums">
-              <span className="px-2.5 py-1 rounded-lg bg-amber-500/10 text-amber-700 dark:text-amber-300">
+              <span className="px-2.5 py-1 rounded-full bg-amber-500/12 text-amber-700 dark:text-amber-300">
                 {t('st_pending')}: {sales.totals.pending_orders}
               </span>
-              <span className="px-2.5 py-1 rounded-lg bg-blue-500/10 text-blue-700 dark:text-blue-300">
+              <span className="px-2.5 py-1 rounded-full bg-blue-500/12 text-blue-700 dark:text-blue-300">
                 {t('st_confirmed')}: {sales.totals.confirmed_orders}
               </span>
-              <span className="px-2.5 py-1 rounded-lg bg-emerald-500/10 text-emerald-700 dark:text-emerald-300">
+              <span className="px-2.5 py-1 rounded-full bg-emerald-500/12 text-emerald-700 dark:text-emerald-300">
                 {t('st_delivered')}: {sales.totals.delivered_orders}
               </span>
-              <span className="px-2.5 py-1 rounded-lg bg-[var(--surface-2)] border border-[var(--border)] text-[var(--text-soft)]">
+              <span className="px-2.5 py-1 rounded-full glass-sub text-[var(--text-soft)]">
                 {t('inside_short')}: {sales.totals.inside_count} · {t('outside_short')}:{' '}
                 {sales.totals.outside_count}
               </span>
@@ -204,13 +203,13 @@ export const AnalyticsPage: React.FC = () => {
           </section>
 
           {/* Staff Performance Table */}
-          <section className="bg-[var(--surface)] border border-[var(--border)] rounded-2xl p-3.5 space-y-2.5">
-            <h2 className="text-xs font-bold text-[var(--text-soft)] uppercase tracking-wide">
+          <section className="glass-panel rounded-3xl p-3.5 space-y-2.5">
+            <h2 className="text-[11px] font-bold text-[var(--text-soft)] uppercase tracking-wider">
               {t('staff_sales')}
             </h2>
 
             {!sales.is_owner && !sales.team_sales_visible && (
-              <div className="text-[11px] text-[var(--text-soft)] bg-[var(--surface-2)] border border-[var(--border)] rounded-lg px-3 py-1.5">
+              <div className="text-[11px] text-[var(--text-soft)] glass-sub rounded-xl px-3 py-1.5">
                 {lang === 'bn'
                   ? 'শুধু আপনার নিজের বিক্রির হিসাব দেখানো হচ্ছে'
                   : 'Showing your own sales only'}
@@ -223,7 +222,7 @@ export const AnalyticsPage: React.FC = () => {
               <div className="overflow-x-auto">
                 <table className="w-full text-xs">
                   <thead>
-                    <tr className="text-left text-[var(--text-soft)] border-b border-[var(--border)]">
+                    <tr className="text-left text-[var(--text-soft)] border-b border-[var(--border-subtle)]">
                       <th className="py-2 pr-2 font-semibold">{t('name_label')}</th>
                       <th className="py-2 px-2 text-right font-semibold">{t('all_orders')}</th>
                       <th className="py-2 px-2 text-right font-semibold">{t('st_delivered')}</th>
@@ -231,7 +230,7 @@ export const AnalyticsPage: React.FC = () => {
                       <th className="py-2 pl-2 text-right font-semibold">{t('total_revenue')}</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-[var(--border)] tabular-nums">
+                  <tbody className="divide-y divide-[var(--border-subtle)] tabular-nums">
                     {sales.by_staff.map((row, idx) => (
                       <tr key={row.staff_id || idx}>
                         <td className="py-2 pr-2 font-bold text-[var(--text)]">
@@ -255,9 +254,9 @@ export const AnalyticsPage: React.FC = () => {
             )}
           </section>
 
-          {/* Product-Wise Ranked Sales with Variant + Size Drilldown */}
-          <section className="bg-[var(--surface)] border border-[var(--border)] rounded-2xl p-3.5 space-y-2.5">
-            <h2 className="text-xs font-bold text-[var(--text-soft)] uppercase tracking-wide">
+          {/* Product-Wise Ranked Sales */}
+          <section className="glass-panel rounded-3xl p-3.5 space-y-2.5">
+            <h2 className="text-[11px] font-bold text-[var(--text-soft)] uppercase tracking-wider">
               {t('product_sales')}
             </h2>
 
@@ -268,14 +267,11 @@ export const AnalyticsPage: React.FC = () => {
                 {sales.by_product.map((prod) => {
                   const open = expandedProduct === prod.name;
                   return (
-                    <div
-                      key={prod.name}
-                      className="rounded-xl bg-[var(--surface-2)] border border-[var(--border)] overflow-hidden"
-                    >
+                    <div key={prod.name} className="rounded-2xl glass-sub overflow-hidden">
                       <button
                         type="button"
                         onClick={() => setExpandedProduct(open ? null : prod.name)}
-                        className="w-full p-3 flex items-center justify-between gap-2 text-left cursor-pointer"
+                        className="w-full p-3 flex items-center justify-between gap-2 text-left cursor-pointer tactile"
                       >
                         <div className="min-w-0">
                           <div className="text-xs font-bold text-[var(--text)] truncate">
@@ -298,7 +294,7 @@ export const AnalyticsPage: React.FC = () => {
                       </button>
 
                       {open && prod.breakdown?.length > 0 && (
-                        <div className="px-3 pb-3 pt-1 border-t border-dashed border-[var(--border)] space-y-1">
+                        <div className="px-3 pb-3 pt-1 border-t border-dashed border-[var(--border-subtle)] space-y-1">
                           {prod.breakdown.map((b, i) => (
                             <div
                               key={i}
@@ -322,9 +318,9 @@ export const AnalyticsPage: React.FC = () => {
             )}
           </section>
 
-          {/* Source Breakdown */}
-          <section className="bg-[var(--surface)] border border-[var(--border)] rounded-2xl p-3.5 space-y-2.5">
-            <h2 className="text-xs font-bold text-[var(--text-soft)] uppercase tracking-wide">
+          {/* Source Breakdown with Official Full-Color SVGs */}
+          <section className="glass-panel rounded-3xl p-3.5 space-y-2.5">
+            <h2 className="text-[11px] font-bold text-[var(--text-soft)] uppercase tracking-wider">
               {t('source_sales')}
             </h2>
             {sales.by_source.length === 0 ? (
@@ -334,9 +330,12 @@ export const AnalyticsPage: React.FC = () => {
                 {sales.by_source.map((src) => (
                   <div
                     key={src.source}
-                    className="p-2.5 rounded-xl bg-[var(--surface-2)] border border-[var(--border)] flex items-center justify-between gap-2"
+                    className="p-2.5 rounded-2xl glass-sub flex items-center justify-between gap-2"
                   >
-                    <SourceLabelInline source={src.source} lang={lang} />
+                    <span className="inline-flex items-center gap-2 text-xs font-bold text-[var(--text)]">
+                      <SourceIcon source={src.source} className="w-4 h-4" />
+                      <span>{getSourceLabel(src.source, lang)}</span>
+                    </span>
                     <div className="text-right text-xs tabular-nums">
                       <span className="font-bold text-[var(--text)] mr-2">
                         {src.total_orders}
@@ -353,8 +352,8 @@ export const AnalyticsPage: React.FC = () => {
 
           {/* Daily Sales Bar Chart */}
           {sales.daily_series?.length > 0 && (
-            <section className="bg-[var(--surface)] border border-[var(--border)] rounded-2xl p-3.5 space-y-2.5">
-              <h2 className="text-xs font-bold text-[var(--text-soft)] uppercase tracking-wide">
+            <section className="glass-panel rounded-3xl p-3.5 space-y-2.5">
+              <h2 className="text-[11px] font-bold text-[var(--text-soft)] uppercase tracking-wider">
                 {t('daily_sales_chart')}
               </h2>
               <div className="space-y-1.5 max-h-64 overflow-y-auto pr-1">
@@ -373,9 +372,9 @@ export const AnalyticsPage: React.FC = () => {
                           {fmtBDT(dayRow.revenue)}
                         </span>
                       </div>
-                      <div className="h-2 rounded-full bg-[var(--surface-2)] overflow-hidden">
+                      <div className="h-2 rounded-full glass-sub overflow-hidden">
                         <div
-                          className="h-full rounded-full bg-[#0866FF]"
+                          className="h-full rounded-full bg-[var(--primary)]"
                           style={{ width: `${pct}%` }}
                         />
                       </div>
@@ -390,42 +389,42 @@ export const AnalyticsPage: React.FC = () => {
 
       {/* OWNER-ONLY Profit & Loss Section */}
       {isOwner && (
-        <section className="bg-[var(--surface)] border-2 border-[#0866FF]/25 rounded-2xl p-3.5 space-y-3">
+        <section className="glass-panel border-2 border-[var(--primary)]/25 rounded-3xl p-3.5 space-y-3">
           <div className="flex items-center justify-between gap-2">
-            <h2 className="text-xs font-extrabold text-[var(--primary)] uppercase tracking-wide flex items-center gap-1.5">
+            <h2 className="text-[11px] font-extrabold text-[var(--primary)] uppercase tracking-wider flex items-center gap-1.5">
               <Lock className="w-3.5 h-3.5" />
               <span>{t('profit_loss_owner')}</span>
             </h2>
           </div>
 
-          <p className="text-[11px] font-medium text-[var(--text-soft)] bg-[var(--surface-2)] px-3 py-1.5 rounded-lg border border-[var(--border)]">
+          <p className="text-[11px] font-medium text-[var(--text-soft)] glass-sub px-3 py-1.5 rounded-xl">
             {t('profit_formula')}
           </p>
 
           {profitLoading || !profit ? (
-            <div className="h-32 rounded-xl bg-[var(--surface-2)] animate-pulse" />
+            <div className="h-32 rounded-2xl glass-sub animate-pulse" />
           ) : (
             <>
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs">
-                <div className="p-2.5 rounded-xl bg-[var(--surface-2)] border border-[var(--border)]">
+                <div className="p-2.5 rounded-2xl glass-sub">
                   <div className="text-[11px] text-[var(--text-soft)]">{t('total_revenue')}</div>
                   <div className="text-sm font-extrabold text-[var(--text)] tabular-nums mt-0.5">
                     {fmtBDT(profit.revenue)}
                   </div>
                 </div>
-                <div className="p-2.5 rounded-xl bg-[var(--surface-2)] border border-[var(--border)]">
+                <div className="p-2.5 rounded-2xl glass-sub">
                   <div className="text-[11px] text-[var(--text-soft)]">{t('cogs')}</div>
                   <div className="text-sm font-extrabold text-[var(--text)] tabular-nums mt-0.5">
                     {fmtBDT(profit.cogs)}
                   </div>
                 </div>
-                <div className="p-2.5 rounded-xl bg-[var(--surface-2)] border border-[var(--border)]">
+                <div className="p-2.5 rounded-2xl glass-sub">
                   <div className="text-[11px] text-[var(--text-soft)]">{t('courier_cost')}</div>
                   <div className="text-sm font-extrabold text-[var(--text)] tabular-nums mt-0.5">
                     {fmtBDT(profit.courier_cost)}
                   </div>
                 </div>
-                <div className="p-2.5 rounded-xl bg-[var(--surface-2)] border border-[var(--border)]">
+                <div className="p-2.5 rounded-2xl glass-sub">
                   <div className="text-[11px] text-[var(--text-soft)]">
                     {t('ad_cost')} ({profit.period_days}d)
                   </div>
@@ -433,13 +432,13 @@ export const AnalyticsPage: React.FC = () => {
                     {fmtBDT(profit.ad_cost)}
                   </div>
                 </div>
-                <div className="p-2.5 rounded-xl bg-[var(--surface-2)] border border-[var(--border)]">
+                <div className="p-2.5 rounded-2xl glass-sub">
                   <div className="text-[11px] text-[var(--text-soft)]">{t('wage_cost')}</div>
                   <div className="text-sm font-extrabold text-[var(--text)] tabular-nums mt-0.5">
                     {fmtBDT(profit.wage_cost)}
                   </div>
                 </div>
-                <div className="p-2.5 rounded-xl bg-[var(--surface-2)] border border-[var(--border)]">
+                <div className="p-2.5 rounded-2xl glass-sub">
                   <div className="text-[11px] text-[var(--text-soft)]">{t('total_expenses')}</div>
                   <div className="text-sm font-extrabold text-amber-600 dark:text-amber-400 tabular-nums mt-0.5">
                     {fmtBDT(profit.total_expense)}
@@ -448,7 +447,7 @@ export const AnalyticsPage: React.FC = () => {
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                <div className="p-3 rounded-xl bg-[var(--surface-2)] border border-[var(--border)]">
+                <div className="p-3 rounded-2xl glass-sub">
                   <div className="text-[11px] font-semibold text-[var(--text-soft)]">
                     {t('net_income')}
                   </div>
@@ -458,10 +457,10 @@ export const AnalyticsPage: React.FC = () => {
                 </div>
 
                 <div
-                  className={`p-3 rounded-xl border flex items-center justify-between ${
+                  className={`p-3 rounded-2xl border flex items-center justify-between ${
                     profit.net_profit >= 0
-                      ? 'bg-emerald-500/12 border-emerald-500/40 text-emerald-700 dark:text-emerald-300'
-                      : 'bg-red-500/12 border-red-500/40 text-red-700 dark:text-red-300'
+                      ? 'bg-emerald-500/14 border-emerald-500/40 text-emerald-700 dark:text-emerald-300'
+                      : 'bg-red-500/14 border-red-500/40 text-red-700 dark:text-red-300'
                   }`}
                 >
                   <div>

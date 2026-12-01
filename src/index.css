@@ -6,57 +6,89 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 :root {
-  --primary: #0866FF;
-  --primary-dark: #0052CC;
-  --bg-color: #F0F2F5;
-  --surface: #FFFFFF;
-  --surface-2: #F5F6F8;
-  --border: #E4E6EB;
-  --border-strong: #CCD0D5;
-  --text: #1C1E21;
-  --text-soft: #65676B;
-  --input-bg: #FFFFFF;
-  --success: #2E7D32;
-  --danger: #D32F2F;
-  --warning: #D97706;
+  --primary: #0a66ff;
+  --primary-dark: #004ecc;
+  --accent-indigo: #5b46f6;
+  --bg-color: #eef3ff;
+  --mesh-bg:
+    radial-gradient(at 8% 6%, rgba(186, 214, 255, 0.72) 0px, transparent 52%),
+    radial-gradient(at 92% 8%, rgba(221, 214, 254, 0.65) 0px, transparent 48%),
+    radial-gradient(at 82% 86%, rgba(199, 232, 255, 0.58) 0px, transparent 52%),
+    radial-gradient(at 14% 88%, rgba(238, 226, 255, 0.55) 0px, transparent 50%),
+    linear-gradient(160deg, #f7f9ff 0%, #eef3fc 52%, #f4f1fd 100%);
 
-  /* Order Card Design Tokens (Light) */
-  --card-bg: #FFFFFF;
-  --card-border: #E6E8F0;
-  --card-divider: #ECEEF5;
-  --card-navy: #141259;
-  --card-muted: #54597A;
-  --card-purple: #6B11F5;
-  --card-purple-end: #4A00C2;
-  --card-radius: 18px;
-  --card-shadow: 0 2px 10px rgba(20, 18, 89, 0.06);
+  --surface: rgba(255, 255, 255, 0.72);
+  --surface-strong: rgba(255, 255, 255, 0.88);
+  --surface-2: rgba(241, 245, 255, 0.66);
+  --surface-pill: rgba(235, 241, 255, 0.75);
+  --border: rgba(255, 255, 255, 0.55);
+  --border-subtle: rgba(148, 163, 184, 0.22);
+  --border-strong: rgba(148, 163, 184, 0.36);
+
+  --text: #0f172a;
+  --text-soft: #526077;
+  --text-muted: #64748b;
+  --input-bg: rgba(255, 255, 255, 0.76);
+  --success: #15803d;
+  --danger: #dc2626;
+  --warning: #d97706;
+
+  --glass-shadow:
+    0 8px 28px -6px rgba(15, 23, 42, 0.08),
+    0 2px 8px -2px rgba(15, 23, 42, 0.04),
+    inset 0 1px 0 rgba(255, 255, 255, 0.75);
+  --glass-shadow-sm:
+    0 4px 16px -4px rgba(15, 23, 42, 0.07),
+    inset 0 1px 0 rgba(255, 255, 255, 0.7);
+  --glass-modal-shadow:
+    0 24px 60px -12px rgba(15, 23, 42, 0.22),
+    inset 0 1px 0 rgba(255, 255, 255, 0.8);
+
+  --card-navy: #0f172a;
+  --card-muted: #526077;
 }
 
 .dark {
-  --primary: #5C9BFF;
-  --primary-dark: #74A8FF;
-  --bg-color: #18191A;
-  --surface: #242526;
-  --surface-2: #3A3B3C;
-  --border: #3E4042;
-  --border-strong: #4A4D50;
-  --text: #E4E6EB;
-  --text-soft: #B0B3B8;
-  --input-bg: #3A3B3C;
-  --success: #4ADE80;
-  --danger: #F87171;
-  --warning: #FBBF24;
+  --primary: #60a5fa;
+  --primary-dark: #3b82f6;
+  --accent-indigo: #818cf8;
+  --bg-color: #090d1a;
+  --mesh-bg:
+    radial-gradient(at 10% 8%, rgba(30, 64, 175, 0.34) 0px, transparent 52%),
+    radial-gradient(at 90% 10%, rgba(79, 70, 229, 0.28) 0px, transparent 50%),
+    radial-gradient(at 80% 88%, rgba(14, 116, 144, 0.24) 0px, transparent 52%),
+    radial-gradient(at 15% 88%, rgba(67, 56, 202, 0.24) 0px, transparent 52%),
+    linear-gradient(160deg, #080c17 0%, #0d1324 55%, #0a1020 100%);
 
-  /* Order Card Design Tokens (Dark) */
-  --card-bg: #242526;
-  --card-border: #3E4042;
-  --card-divider: #36383B;
-  --card-navy: #E8EAFF;
-  --card-muted: #B0B3B8;
-  --card-purple: #8B5CF6;
-  --card-purple-end: #6D28D9;
-  --card-radius: 18px;
-  --card-shadow: 0 3px 12px rgba(0, 0, 0, 0.35);
+  --surface: rgba(15, 23, 42, 0.65);
+  --surface-strong: rgba(15, 23, 42, 0.84);
+  --surface-2: rgba(30, 41, 59, 0.56);
+  --surface-pill: rgba(30, 41, 59, 0.72);
+  --border: rgba(255, 255, 255, 0.11);
+  --border-subtle: rgba(255, 255, 255, 0.09);
+  --border-strong: rgba(255, 255, 255, 0.18);
+
+  --text: #f1f5f9;
+  --text-soft: #94a3b8;
+  --text-muted: #94a3b8;
+  --input-bg: rgba(15, 23, 42, 0.65);
+  --success: #4ade80;
+  --danger: #f87171;
+  --warning: #fbbf24;
+
+  --glass-shadow:
+    0 12px 32px -8px rgba(0, 0, 0, 0.5),
+    0 2px 10px -2px rgba(0, 0, 0, 0.3),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  --glass-shadow-sm:
+    0 6px 20px -4px rgba(0, 0, 0, 0.42),
+    inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  --glass-modal-shadow:
+    0 26px 64px -12px rgba(0, 0, 0, 0.68),
+    inset 0 1px 0 rgba(255, 255, 255, 0.12);
+
+  --card-navy: #f1f5f9;
+  --card-muted: #94a3b8;
 }
 
 * {
@@ -67,25 +99,81 @@
 html,
 body,
 #root {
-  height: 100%;
+  min-height: 100%;
   margin: 0;
   padding: 0;
 }
 
 body {
-  font-family: 'Noto Sans Bengali', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  font-family: 'Noto Sans Bengali', -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', system-ui, sans-serif;
   background-color: var(--bg-color);
+  background-image: var(--mesh-bg);
+  background-attachment: fixed;
   color: var(--text);
-  font-size: 15px;
-  line-height: 1.5;
+  font-size: 14.5px;
+  line-height: 1.45;
   -webkit-font-smoothing: antialiased;
   touch-action: manipulation;
   overscroll-behavior-y: contain;
 }
 
+/* Liquid Glass Surface Primitives */
+.glass-panel {
+  background: var(--surface);
+  backdrop-filter: blur(16px) saturate(160%);
+  -webkit-backdrop-filter: blur(16px) saturate(160%);
+  border: 1px solid var(--border);
+  box-shadow: var(--glass-shadow);
+}
+
+.glass-card {
+  background: var(--surface);
+  backdrop-filter: blur(16px) saturate(165%);
+  -webkit-backdrop-filter: blur(16px) saturate(165%);
+  border: 1px solid var(--border);
+  box-shadow: var(--glass-shadow-sm);
+}
+
+.glass-sub {
+  background: var(--surface-2);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border: 1px solid var(--border-subtle);
+}
+
+.glass-modal {
+  background: var(--surface-strong);
+  backdrop-filter: blur(22px) saturate(180%);
+  -webkit-backdrop-filter: blur(22px) saturate(180%);
+  border: 1px solid var(--border);
+  box-shadow: var(--glass-modal-shadow);
+}
+
+.glass-input {
+  background: var(--input-bg);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border: 1px solid var(--border-subtle);
+  transition: border-color 150ms ease, box-shadow 150ms ease, background-color 150ms ease;
+}
+
+.glass-input:focus {
+  outline: none;
+  border-color: var(--primary);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 18%, transparent);
+}
+
+.tactile {
+  transition: transform 140ms cubic-bezier(0.22, 1, 0.36, 1), opacity 140ms ease, background-color 140ms ease, border-color 140ms ease;
+}
+
+.tactile:active {
+  transform: scale(0.98);
+}
+
 .tabular-nums {
   font-variant-numeric: tabular-nums;
-  font-family: system-ui, -apple-system, 'Segoe UI', 'Noto Sans Bengali', sans-serif;
+  font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', system-ui, 'Noto Sans Bengali', sans-serif;
 }
 
 /* Hide scrollbars on horizontal chip scrollers */
@@ -103,7 +191,7 @@ body {
     transform: scale(1);
   }
   50% {
-    opacity: 0.4;
+    opacity: 0.45;
     transform: scale(0.84);
   }
 }

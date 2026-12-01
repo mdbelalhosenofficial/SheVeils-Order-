@@ -11,9 +11,9 @@ import SettingsPage from '@/pages/SettingsPage';
 
 const PageSkeleton: React.FC = () => (
   <div className="space-y-3 py-2">
-    <div className="h-24 rounded-2xl bg-[var(--surface)] border border-[var(--border)] animate-pulse" />
-    <div className="h-44 rounded-2xl bg-[var(--surface)] border border-[var(--border)] animate-pulse" />
-    <div className="h-32 rounded-2xl bg-[var(--surface)] border border-[var(--border)] animate-pulse" />
+    <div className="h-24 rounded-3xl glass-card animate-pulse" />
+    <div className="h-44 rounded-3xl glass-card animate-pulse" />
+    <div className="h-32 rounded-3xl glass-card animate-pulse" />
   </div>
 );
 
@@ -38,8 +38,8 @@ class AppErrorBoundary extends React.Component<
   render() {
     if (this.state.hasError) {
       return (
-        <div className="min-h-full flex items-center justify-center p-4 bg-[var(--bg-color)] text-[var(--text)]">
-          <div className="w-full max-w-sm bg-[var(--surface)] border border-[var(--border)] rounded-2xl p-5 text-center space-y-3">
+        <div className="min-h-full flex items-center justify-center p-4 text-[var(--text)]">
+          <div className="w-full max-w-sm glass-panel rounded-3xl p-5 text-center space-y-3">
             <h2 className="text-base font-bold text-[var(--danger)]">কিছু একটা সমস্যা হয়েছে</h2>
             <p className="text-xs text-[var(--text-soft)] break-words">{this.state.message}</p>
             <button
@@ -48,7 +48,7 @@ class AppErrorBoundary extends React.Component<
                 this.setState({ hasError: false, message: '' });
                 window.location.href = '/';
               }}
-              className="w-full py-2.5 rounded-xl bg-[#0866FF] text-white text-xs font-bold cursor-pointer"
+              className="w-full py-2.5 rounded-2xl bg-[var(--primary)] text-white text-xs font-bold cursor-pointer tactile"
             >
               রিলোড করুন
             </button>

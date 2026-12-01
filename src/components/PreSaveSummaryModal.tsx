@@ -3,7 +3,7 @@ import { AlertTriangle, CheckCircle2, ArrowLeft } from 'lucide-react';
 import type { CustomerLookupResult, OrderLocation, OrderSource } from '@/types';
 import { useI18n } from '@/i18n';
 import { capitalizeMethod, fmtBDT } from '@/lib/format';
-import { SourceLabelInline } from './SourceBadge';
+import { SourceIcon, getSourceLabel } from './SourceBadge';
 
 interface SummaryItem {
   kind: 'new' | 'return';
@@ -68,11 +68,11 @@ export const PreSaveSummaryModal: React.FC<PreSaveSummaryModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/55 flex items-end sm:items-center justify-center"
+      className="fixed inset-0 z-50 bg-black/45 backdrop-blur-sm flex items-end sm:items-center justify-center"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-lg bg-[var(--surface)] rounded-t-2xl sm:rounded-2xl border border-[var(--border)] p-5 max-h-[92vh] overflow-y-auto shadow-2xl"
+        className="w-full max-w-lg glass-modal rounded-t-3xl sm:rounded-3xl p-5 max-h-[92vh] overflow-y-auto"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="w-10 h-1 bg-[var(--border-strong)] rounded-full mx-auto mb-3 sm:hidden" />
@@ -85,7 +85,7 @@ export const PreSaveSummaryModal: React.FC<PreSaveSummaryModalProps> = ({
         </p>
 
         {hasRecentDuplicate && (
-          <div className="mb-3 p-3 rounded-xl bg-amber-500/15 border border-amber-500/40 text-amber-900 dark:text-amber-200 text-xs flex items-start gap-2">
+          <div className="mb-3 p-3 rounded-2xl bg-amber-500/15 border border-amber-500/40 text-amber-900 dark:text-amber-200 text-xs flex items-start gap-2">
             <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
             <div>
               <div className="font-bold">{t('duplicate_warning_title')}</div>
@@ -98,25 +98,27 @@ export const PreSaveSummaryModal: React.FC<PreSaveSummaryModalProps> = ({
           </div>
         )}
 
-        <div className="rounded-xl bg-[var(--surface-2)] border border-[var(--border)] p-3.5 space-y-2 text-sm mb-3">
+        <div className="rounded-2xl glass-sub p-3.5 space-y-2 text-sm mb-3">
           <div className="flex items-center justify-between gap-2">
             <span className="font-bold text-[var(--text)]">{name}</span>
-            <SourceLabelInline source={source} lang={lang} />
+            <span title={getSourceLabel(source, lang)} className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--text-soft)]">
+              <SourceIcon source={source} className="w-4 h-4" />
+            </span>
           </div>
           <div className="text-xs tabular-nums font-semibold text-[var(--primary)]">{phone}</div>
           <div className="text-xs text-[var(--text-soft)] leading-relaxed">{address}</div>
           {notes && (
-            <div className="text-xs text-[var(--text-soft)] pt-1 border-t border-dashed border-[var(--border)]">
+            <div className="text-xs text-[var(--text-soft)] pt-1 border-t border-dashed border-[var(--border-subtle)]">
               {t('m_notes')}: {notes}
             </div>
           )}
         </div>
 
-        <div className="rounded-xl bg-[var(--surface-2)] border border-[var(--border)] p-3.5 mb-3">
+        <div className="rounded-2xl glass-sub p-3.5 mb-3">
           <div className="text-xs font-bold text-[var(--text-soft)] mb-2">
             {t('order_items')} ({items.length})
           </div>
-          <div className="divide-y divide-dashed divide-[var(--border)]">
+          <div className="divide-y divide-dashed divide-[var(--border-subtle)]">
             {items.map((it, idx) => (
               <div key={idx} className="py-1.5 flex items-center justify-between gap-2 text-xs">
                 <div className="min-w-0">
@@ -143,7 +145,7 @@ export const PreSaveSummaryModal: React.FC<PreSaveSummaryModalProps> = ({
           </div>
         </div>
 
-        <div className="rounded-xl border border-[var(--border)] p-3.5 text-sm space-y-1.5 mb-4">
+        <div className="rounded-2xl glass-card p-3.5 text-sm space-y-1.5 mb-4">
           <div className="flex justify-between text-xs text-[var(--text-soft)]">
             <span>{t('product_total')}</span>
             <span className="tabular-nums font-semibold text-[var(--text)]">
@@ -189,7 +191,7 @@ export const PreSaveSummaryModal: React.FC<PreSaveSummaryModalProps> = ({
             type="button"
             onClick={onClose}
             disabled={submitting}
-            className="flex-1 py-3 rounded-xl bg-[var(--surface-2)] text-[var(--text)] font-semibold text-sm flex items-center justify-center gap-1.5 cursor-pointer"
+            className="flex-1 py-3 rounded-2xl glass-sub text-[var(--text)] font-semibold text-sm flex items-center justify-center gap-1.5 cursor-pointer tactile"
           >
             <ArrowLeft className="w-4 h-4" />
             <span>{t('go_back_edit')}</span>
@@ -198,7 +200,7 @@ export const PreSaveSummaryModal: React.FC<PreSaveSummaryModalProps> = ({
             type="button"
             onClick={onConfirm}
             disabled={submitting}
-            className="flex-[1.3] py-3 rounded-xl bg-[#0866FF] hover:bg-[#0052CC] text-white font-semibold text-sm flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
+            className="flex-[1.3] py-3 rounded-2xl bg-[var(--primary)] hover:bg-[var(--primary-dark)] text-white font-semibold text-sm flex items-center justify-center gap-1.5 cursor-pointer tactile disabled:opacity-60 shadow-md"
           >
             <CheckCircle2 className="w-4 h-4" />
             <span>{t('confirm_and_save')}</span>

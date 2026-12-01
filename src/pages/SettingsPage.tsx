@@ -46,34 +46,28 @@ export const SettingsPage: React.FC = () => {
   const { data: productCosts = [] } = useProductCosts();
   const { data: ownerSettings } = useOwnerSettings();
 
-  // Company State
   const [compName, setCompName] = useState('SheVeils');
   const [compAddr, setCompAddr] = useState('Dhaka, Bangladesh');
   const [compPhone, setCompPhone] = useState('');
   const [compLogo, setCompLogo] = useState('');
   const [teamVisible, setTeamVisible] = useState(false);
 
-  // Delivery State
   const [delInside, setDelInside] = useState(80);
   const [delOutside, setDelOutside] = useState(120);
 
-  // Owner Expense State
   const [adDailyUsd, setAdDailyUsd] = useState(10);
   const [usdRate, setUsdRate] = useState(150);
   const [wages, setWages] = useState<WageItem[]>([]);
   const [newWageName, setNewWageName] = useState('');
   const [newWageMonthly, setNewWageMonthly] = useState('');
 
-  // Product Form State
   const [newProdName, setNewProdName] = useState('');
   const [newProdShort, setNewProdShort] = useState('');
   const [newProdPrice, setNewProdPrice] = useState('');
   const [newProdCost, setNewProdCost] = useState('');
   const [newProdVariants, setNewProdVariants] = useState('');
 
-  // Size Form State
   const [newSizeName, setNewSizeName] = useState('');
-
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
@@ -352,7 +346,7 @@ export const SettingsPage: React.FC = () => {
   return (
     <div className="space-y-3 pb-4">
       {/* Staff Profile Card */}
-      <section className="bg-[var(--surface)] border border-[var(--border)] rounded-2xl p-3.5 flex items-center justify-between gap-3">
+      <section className="glass-panel rounded-3xl p-3.5 flex items-center justify-between gap-3">
         <div className="min-w-0">
           <div className="text-sm font-extrabold text-[var(--text)] truncate">
             {staff?.name || user?.email}
@@ -360,19 +354,19 @@ export const SettingsPage: React.FC = () => {
           <div className="text-xs text-[var(--text-soft)] truncate">{user?.email}</div>
         </div>
         <span
-          className={`px-2.5 py-1 rounded-full text-xs font-bold shrink-0 ${
+          className={`px-3 py-1 rounded-full text-xs font-bold shrink-0 ${
             isOwner
-              ? 'bg-[#0866FF]/15 text-[var(--primary)]'
-              : 'bg-[var(--surface-2)] text-[var(--text-soft)]'
+              ? 'bg-[var(--primary)]/15 text-[var(--primary)]'
+              : 'glass-sub text-[var(--text-soft)]'
           }`}
         >
           {isOwner ? 'Owner' : 'Staff'}
         </span>
       </section>
 
-      {/* Theme, Language & Install */}
-      <section className="bg-[var(--surface)] border border-[var(--border)] rounded-2xl p-3.5 space-y-3">
-        <h2 className="text-xs font-bold text-[var(--text-soft)] uppercase tracking-wide">
+      {/* Theme, Language & Install App (Moved cleanly to Settings) */}
+      <section className="glass-panel rounded-3xl p-3.5 space-y-3">
+        <h2 className="text-[11px] font-bold text-[var(--text-soft)] uppercase tracking-wider">
           {t('theme_design')}
         </h2>
 
@@ -380,18 +374,18 @@ export const SettingsPage: React.FC = () => {
           <button
             type="button"
             onClick={toggleTheme}
-            className="flex-1 py-2.5 px-3 rounded-xl bg-[var(--surface-2)] border border-[var(--border)] text-xs font-bold flex items-center justify-center gap-2 cursor-pointer"
+            className="flex-1 py-2.5 px-3 rounded-2xl glass-sub text-xs font-bold flex items-center justify-center gap-2 cursor-pointer tactile"
           >
             {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
             <span>{theme === 'dark' ? t('light_status') : t('dark_status')}</span>
           </button>
 
-          <div className="flex bg-[var(--surface-2)] border border-[var(--border)] rounded-xl p-1">
+          <div className="flex glass-sub rounded-full p-1">
             <button
               type="button"
               onClick={() => setLang('bn')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${
-                lang === 'bn' ? 'bg-[#0866FF] text-white' : 'text-[var(--text-soft)]'
+              className={`px-3 py-1.5 rounded-full text-xs font-bold cursor-pointer tactile ${
+                lang === 'bn' ? 'bg-[var(--primary)] text-white' : 'text-[var(--text-soft)]'
               }`}
             >
               বাংলা
@@ -399,8 +393,8 @@ export const SettingsPage: React.FC = () => {
             <button
               type="button"
               onClick={() => setLang('en')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${
-                lang === 'en' ? 'bg-[#0866FF] text-white' : 'text-[var(--text-soft)]'
+              className={`px-3 py-1.5 rounded-full text-xs font-bold cursor-pointer tactile ${
+                lang === 'en' ? 'bg-[var(--primary)] text-white' : 'text-[var(--text-soft)]'
               }`}
             >
               EN
@@ -412,13 +406,13 @@ export const SettingsPage: React.FC = () => {
       </section>
 
       {/* Company Info */}
-      <section className="bg-[var(--surface)] border border-[var(--border)] rounded-2xl p-3.5 space-y-3">
-        <h2 className="text-xs font-bold text-[var(--text-soft)] uppercase tracking-wide">
+      <section className="glass-panel rounded-3xl p-3.5 space-y-3">
+        <h2 className="text-[11px] font-bold text-[var(--text-soft)] uppercase tracking-wider">
           {t('company_info')}
         </h2>
 
         <div className="flex items-center gap-3">
-          <div className="w-14 h-14 rounded-xl bg-[var(--surface-2)] border border-[var(--border)] overflow-hidden flex items-center justify-center shrink-0">
+          <div className="w-14 h-14 rounded-2xl glass-sub overflow-hidden flex items-center justify-center shrink-0">
             {logoUrl ? (
               <img src={logoUrl} alt={compName} className="w-full h-full object-contain" />
             ) : (
@@ -426,7 +420,7 @@ export const SettingsPage: React.FC = () => {
             )}
           </div>
           {isOwner && (
-            <label className="px-3 py-2 rounded-xl bg-[var(--surface-2)] border border-[var(--border)] text-xs font-bold text-[var(--text)] inline-flex items-center gap-1.5 cursor-pointer">
+            <label className="px-3.5 py-2 rounded-2xl glass-sub text-xs font-bold text-[var(--text)] inline-flex items-center gap-1.5 cursor-pointer tactile">
               <ImagePlus className="w-4 h-4 text-[var(--primary)]" />
               <span>{t('upload_logo')}</span>
               <input
@@ -446,7 +440,7 @@ export const SettingsPage: React.FC = () => {
             value={compName}
             onChange={(e) => setCompName(e.target.value)}
             placeholder={t('company_name')}
-            className="w-full px-3.5 py-2 rounded-xl border border-[var(--border)] bg-[var(--input-bg)] text-sm text-[var(--text)] disabled:opacity-70"
+            className="w-full px-3.5 py-2 rounded-2xl glass-input text-sm text-[var(--text)] disabled:opacity-70"
           />
           <input
             type="text"
@@ -454,7 +448,7 @@ export const SettingsPage: React.FC = () => {
             value={compAddr}
             onChange={(e) => setCompAddr(e.target.value)}
             placeholder={t('company_address')}
-            className="w-full px-3.5 py-2 rounded-xl border border-[var(--border)] bg-[var(--input-bg)] text-xs text-[var(--text)] disabled:opacity-70"
+            className="w-full px-3.5 py-2 rounded-2xl glass-input text-xs text-[var(--text)] disabled:opacity-70"
           />
           <input
             type="text"
@@ -462,14 +456,14 @@ export const SettingsPage: React.FC = () => {
             value={compPhone}
             onChange={(e) => setCompPhone(e.target.value)}
             placeholder={t('company_phone')}
-            className="w-full px-3.5 py-2 rounded-xl border border-[var(--border)] bg-[var(--input-bg)] text-xs tabular-nums text-[var(--text)] disabled:opacity-70"
+            className="w-full px-3.5 py-2 rounded-2xl glass-input text-xs tabular-nums text-[var(--text)] disabled:opacity-70"
           />
           {isOwner && (
             <button
               type="button"
               disabled={busy}
               onClick={saveCompanySettings}
-              className="w-full py-2.5 rounded-xl bg-[#0866FF] text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+              className="w-full py-2.5 rounded-2xl bg-[var(--primary)] text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer tactile"
             >
               <Save className="w-4 h-4" />
               <span>{t('save_company')}</span>
@@ -482,13 +476,13 @@ export const SettingsPage: React.FC = () => {
       {isOwner && (
         <>
           {/* Team Visibility + Delivery Charges */}
-          <section className="bg-[var(--surface)] border border-[var(--border)] rounded-2xl p-3.5 space-y-3">
-            <h2 className="text-xs font-bold text-[var(--primary)] uppercase tracking-wide flex items-center gap-1.5">
+          <section className="glass-panel rounded-3xl p-3.5 space-y-3">
+            <h2 className="text-[11px] font-bold text-[var(--primary)] uppercase tracking-wider flex items-center gap-1.5">
               <Lock className="w-3.5 h-3.5" />
               <span>{t('delivery_management')}</span>
             </h2>
 
-            <label className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-[var(--surface-2)] border border-[var(--border)] cursor-pointer">
+            <label className="flex items-center justify-between gap-2 p-2.5 rounded-2xl glass-sub cursor-pointer">
               <span className="text-xs font-semibold text-[var(--text)]">
                 {t('team_visibility')}
               </span>
@@ -496,7 +490,7 @@ export const SettingsPage: React.FC = () => {
                 type="checkbox"
                 checked={teamVisible}
                 onChange={(e) => handleToggleTeamVisible(e.target.checked)}
-                className="w-4 h-4 accent-[#0866FF]"
+                className="w-4 h-4 accent-[var(--primary)]"
               />
             </label>
 
@@ -509,7 +503,7 @@ export const SettingsPage: React.FC = () => {
                   type="number"
                   value={delInside}
                   onChange={(e) => setDelInside(Math.max(0, Number(e.target.value) || 0))}
-                  className="w-full px-3 py-2 rounded-xl border border-[var(--border)] bg-[var(--input-bg)] text-sm font-bold tabular-nums"
+                  className="w-full px-3 py-2 rounded-2xl glass-input text-sm font-bold tabular-nums"
                 />
               </div>
               <div>
@@ -520,7 +514,7 @@ export const SettingsPage: React.FC = () => {
                   type="number"
                   value={delOutside}
                   onChange={(e) => setDelOutside(Math.max(0, Number(e.target.value) || 0))}
-                  className="w-full px-3 py-2 rounded-xl border border-[var(--border)] bg-[var(--input-bg)] text-sm font-bold tabular-nums"
+                  className="w-full px-3 py-2 rounded-2xl glass-input text-sm font-bold tabular-nums"
                 />
               </div>
             </div>
@@ -529,7 +523,7 @@ export const SettingsPage: React.FC = () => {
               type="button"
               disabled={busy}
               onClick={handleSaveDelivery}
-              className="w-full py-2.5 rounded-xl bg-[#0866FF] text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+              className="w-full py-2.5 rounded-2xl bg-[var(--primary)] text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer tactile"
             >
               <Save className="w-4 h-4" />
               <span>{t('save')}</span>
@@ -537,8 +531,8 @@ export const SettingsPage: React.FC = () => {
           </section>
 
           {/* Expense Settings (Ads & Wages) */}
-          <section className="bg-[var(--surface)] border border-[var(--border)] rounded-2xl p-3.5 space-y-3">
-            <h2 className="text-xs font-bold text-[var(--primary)] uppercase tracking-wide flex items-center gap-1.5">
+          <section className="glass-panel rounded-3xl p-3.5 space-y-3">
+            <h2 className="text-[11px] font-bold text-[var(--primary)] uppercase tracking-wider flex items-center gap-1.5">
               <Lock className="w-3.5 h-3.5" />
               <span>{t('expense_settings')}</span>
             </h2>
@@ -553,7 +547,7 @@ export const SettingsPage: React.FC = () => {
                   step="0.5"
                   value={adDailyUsd}
                   onChange={(e) => setAdDailyUsd(Math.max(0, Number(e.target.value) || 0))}
-                  className="w-full px-3 py-2 rounded-xl border border-[var(--border)] bg-[var(--input-bg)] text-sm font-bold tabular-nums"
+                  className="w-full px-3 py-2 rounded-2xl glass-input text-sm font-bold tabular-nums"
                 />
               </div>
               <div>
@@ -564,7 +558,7 @@ export const SettingsPage: React.FC = () => {
                   type="number"
                   value={usdRate}
                   onChange={(e) => setUsdRate(Math.max(0, Number(e.target.value) || 0))}
-                  className="w-full px-3 py-2 rounded-xl border border-[var(--border)] bg-[var(--input-bg)] text-sm font-bold tabular-nums"
+                  className="w-full px-3 py-2 rounded-2xl glass-input text-sm font-bold tabular-nums"
                 />
               </div>
             </div>
@@ -574,7 +568,7 @@ export const SettingsPage: React.FC = () => {
               {wages.map((w) => (
                 <div
                   key={w.id}
-                  className="flex items-center justify-between px-3 py-2 rounded-xl bg-[var(--surface-2)] border border-[var(--border)] text-xs"
+                  className="flex items-center justify-between px-3 py-2 rounded-2xl glass-sub text-xs"
                 >
                   <span className="font-semibold">{w.name}</span>
                   <div className="flex items-center gap-2">
@@ -595,19 +589,19 @@ export const SettingsPage: React.FC = () => {
                   value={newWageName}
                   onChange={(e) => setNewWageName(e.target.value)}
                   placeholder={lang === 'bn' ? 'স্টাফের নাম' : 'Staff name'}
-                  className="flex-1 px-3 py-2 rounded-xl border border-[var(--border)] bg-[var(--input-bg)] text-xs"
+                  className="flex-1 px-3 py-2 rounded-2xl glass-input text-xs"
                 />
                 <input
                   type="number"
                   value={newWageMonthly}
                   onChange={(e) => setNewWageMonthly(e.target.value)}
                   placeholder="৳"
-                  className="w-24 px-3 py-2 rounded-xl border border-[var(--border)] bg-[var(--input-bg)] text-xs tabular-nums"
+                  className="w-24 px-3 py-2 rounded-2xl glass-input text-xs tabular-nums"
                 />
                 <button
                   type="button"
                   onClick={handleAddWage}
-                  className="px-3 rounded-xl bg-[var(--surface-2)] border border-[var(--border)] text-[var(--primary)] cursor-pointer"
+                  className="px-3 rounded-2xl glass-sub text-[var(--primary)] cursor-pointer tactile"
                 >
                   <Plus className="w-4 h-4" />
                 </button>
@@ -618,21 +612,21 @@ export const SettingsPage: React.FC = () => {
               type="button"
               disabled={busy}
               onClick={handleSaveExpenses}
-              className="w-full py-2.5 rounded-xl bg-[#0866FF] text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+              className="w-full py-2.5 rounded-2xl bg-[var(--primary)] text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer tactile"
             >
               <Save className="w-4 h-4" />
               <span>{t('save_expenses')}</span>
             </button>
           </section>
 
-          {/* Product Management + Costs + WebP Thumbnails */}
-          <section className="bg-[var(--surface)] border border-[var(--border)] rounded-2xl p-3.5 space-y-3">
-            <h2 className="text-xs font-bold text-[var(--primary)] uppercase tracking-wide flex items-center gap-1.5">
+          {/* Product Management */}
+          <section className="glass-panel rounded-3xl p-3.5 space-y-3">
+            <h2 className="text-[11px] font-bold text-[var(--primary)] uppercase tracking-wider flex items-center gap-1.5">
               <Lock className="w-3.5 h-3.5" />
               <span>{t('product_management')}</span>
             </h2>
 
-            <form onSubmit={handleAddProduct} className="space-y-2 p-2.5 rounded-xl bg-[var(--surface-2)] border border-[var(--border)]">
+            <form onSubmit={handleAddProduct} className="space-y-2 p-3 rounded-2xl glass-sub">
               <div className="grid grid-cols-3 gap-2">
                 <input
                   type="text"
@@ -640,7 +634,7 @@ export const SettingsPage: React.FC = () => {
                   value={newProdName}
                   onChange={(e) => setNewProdName(e.target.value)}
                   placeholder={lang === 'bn' ? 'প্রোডাক্ট নাম' : 'Product name'}
-                  className="col-span-2 px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--input-bg)] text-xs"
+                  className="col-span-2 px-3 py-2 rounded-xl glass-input text-xs"
                 />
                 <input
                   type="text"
@@ -648,7 +642,7 @@ export const SettingsPage: React.FC = () => {
                   value={newProdShort}
                   onChange={(e) => setNewProdShort(e.target.value)}
                   placeholder="Code (PSN)"
-                  className="px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--input-bg)] text-xs uppercase"
+                  className="px-3 py-2 rounded-xl glass-input text-xs uppercase"
                 />
               </div>
               <div className="grid grid-cols-3 gap-2">
@@ -658,27 +652,27 @@ export const SettingsPage: React.FC = () => {
                   value={newProdPrice}
                   onChange={(e) => setNewProdPrice(e.target.value)}
                   placeholder={lang === 'bn' ? 'বিক্রয়মূল্য ৳' : 'Price ৳'}
-                  className="px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--input-bg)] text-xs tabular-nums"
+                  className="px-3 py-2 rounded-xl glass-input text-xs tabular-nums"
                 />
                 <input
                   type="number"
                   value={newProdCost}
                   onChange={(e) => setNewProdCost(e.target.value)}
                   placeholder={lang === 'bn' ? 'ক্রয়মূল্য ৳' : 'Cost ৳'}
-                  className="px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--input-bg)] text-xs tabular-nums"
+                  className="px-3 py-2 rounded-xl glass-input text-xs tabular-nums"
                 />
                 <input
                   type="text"
                   value={newProdVariants}
                   onChange={(e) => setNewProdVariants(e.target.value)}
                   placeholder={lang === 'bn' ? 'ভেরিয়েন্ট (,)' : 'Variants (,)'}
-                  className="px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--input-bg)] text-xs"
+                  className="px-3 py-2 rounded-xl glass-input text-xs"
                 />
               </div>
               <button
                 type="submit"
                 disabled={busy}
-                className="w-full py-2 rounded-lg bg-[#0866FF] text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                className="w-full py-2 rounded-xl bg-[var(--primary)] text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer tactile"
               >
                 <Plus className="w-3.5 h-3.5" />
                 <span>{lang === 'bn' ? 'নতুন প্রোডাক্ট যোগ করুন' : 'Add Product'}</span>
@@ -692,9 +686,9 @@ export const SettingsPage: React.FC = () => {
                 return (
                   <div
                     key={prod.id}
-                    className="p-2.5 rounded-xl bg-[var(--surface-2)] border border-[var(--border)] flex items-center gap-2.5"
+                    className="p-2.5 rounded-2xl glass-sub flex items-center gap-2.5"
                   >
-                    <label className="w-11 h-11 rounded-lg bg-[var(--surface)] border border-[var(--border)] overflow-hidden flex items-center justify-center shrink-0 cursor-pointer relative">
+                    <label className="w-11 h-11 rounded-xl glass-card overflow-hidden flex items-center justify-center shrink-0 cursor-pointer relative">
                       {url ? (
                         <img src={url} alt={prod.name} className="w-full h-full object-cover" />
                       ) : (
@@ -728,12 +722,12 @@ export const SettingsPage: React.FC = () => {
                         defaultValue={costVal}
                         onBlur={(e) => handleUpdateProductCost(prod.id, e.target.value)}
                         title={lang === 'bn' ? 'ক্রয়মূল্য' : 'Cost'}
-                        className="w-16 px-2 py-1 rounded-lg border border-[var(--border)] bg-[var(--input-bg)] text-xs font-bold tabular-nums text-right"
+                        className="w-16 px-2 py-1 rounded-xl glass-input text-xs font-bold tabular-nums text-right"
                       />
                       <button
                         type="button"
                         onClick={() => handleToggleProductActive(prod)}
-                        className={`px-2 py-1 rounded-lg text-[10.5px] font-bold cursor-pointer ${
+                        className={`px-2.5 py-1 rounded-full text-[10.5px] font-bold cursor-pointer tactile ${
                           prod.active !== false
                             ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
                             : 'bg-red-500/15 text-red-700 dark:text-red-300'
@@ -749,8 +743,8 @@ export const SettingsPage: React.FC = () => {
           </section>
 
           {/* Size Management */}
-          <section className="bg-[var(--surface)] border border-[var(--border)] rounded-2xl p-3.5 space-y-2.5">
-            <h2 className="text-xs font-bold text-[var(--primary)] uppercase tracking-wide flex items-center gap-1.5">
+          <section className="glass-panel rounded-3xl p-3.5 space-y-2.5">
+            <h2 className="text-[11px] font-bold text-[var(--primary)] uppercase tracking-wider flex items-center gap-1.5">
               <Lock className="w-3.5 h-3.5" />
               <span>{t('size_management')}</span>
             </h2>
@@ -759,7 +753,7 @@ export const SettingsPage: React.FC = () => {
               {sizes.map((sz) => (
                 <span
                   key={sz.name}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[var(--surface-2)] border border-[var(--border)] text-xs font-bold"
+                  className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full glass-sub text-xs font-bold"
                 >
                   <span>{sz.name}</span>
                   <button
@@ -779,11 +773,11 @@ export const SettingsPage: React.FC = () => {
                 value={newSizeName}
                 onChange={(e) => setNewSizeName(e.target.value)}
                 placeholder={lang === 'bn' ? 'নতুন সাইজ (যেমন: 14)' : 'New size'}
-                className="flex-1 px-3 py-2 rounded-xl border border-[var(--border)] bg-[var(--input-bg)] text-xs"
+                className="flex-1 px-3 py-2 rounded-2xl glass-input text-xs"
               />
               <button
                 type="submit"
-                className="px-4 py-2 rounded-xl bg-[#0866FF] text-white text-xs font-bold cursor-pointer"
+                className="px-4 py-2 rounded-2xl bg-[var(--primary)] text-white text-xs font-bold cursor-pointer tactile"
               >
                 {t('added').slice(0, 3) === 'যোগ' ? 'যোগ' : 'Add'}
               </button>
@@ -793,8 +787,8 @@ export const SettingsPage: React.FC = () => {
       )}
 
       {/* Data Export & Backup */}
-      <section className="bg-[var(--surface)] border border-[var(--border)] rounded-2xl p-3.5 space-y-2.5">
-        <h2 className="text-xs font-bold text-[var(--text-soft)] uppercase tracking-wide">
+      <section className="glass-panel rounded-3xl p-3.5 space-y-2.5">
+        <h2 className="text-[11px] font-bold text-[var(--text-soft)] uppercase tracking-wider">
           {t('data_backup')}
         </h2>
         <div className="grid grid-cols-2 gap-2">
@@ -808,7 +802,7 @@ export const SettingsPage: React.FC = () => {
                 showToast(t('error_generic'), { variant: 'error' });
               }
             }}
-            className="py-2.5 rounded-xl bg-[var(--surface-2)] border border-[var(--border)] text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+            className="py-2.5 rounded-2xl glass-sub text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer tactile"
           >
             <Download className="w-4 h-4 text-[var(--primary)]" />
             <span>{t('export_csv')}</span>
@@ -823,7 +817,7 @@ export const SettingsPage: React.FC = () => {
                 showToast(t('error_generic'), { variant: 'error' });
               }
             }}
-            className="py-2.5 rounded-xl bg-[var(--surface-2)] border border-[var(--border)] text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+            className="py-2.5 rounded-2xl glass-sub text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer tactile"
           >
             <Download className="w-4 h-4 text-[var(--primary)]" />
             <span>{t('export_json')}</span>
@@ -835,7 +829,7 @@ export const SettingsPage: React.FC = () => {
       <button
         type="button"
         onClick={signOut}
-        className="w-full py-3 rounded-2xl bg-red-500/10 border border-red-500/25 text-[var(--danger)] font-bold text-sm flex items-center justify-center gap-2 cursor-pointer"
+        className="w-full py-3 rounded-3xl bg-red-500/12 border border-red-500/25 text-[var(--danger)] font-bold text-sm flex items-center justify-center gap-2 cursor-pointer tactile"
       >
         <LogOut className="w-4 h-4" />
         <span>{t('logout')}</span>
