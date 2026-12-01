@@ -54,7 +54,13 @@ export const AnalyticsPage: React.FC = () => {
     [customFrom, customTo, period],
   );
 
-  const { data: sales, isLoading: salesLoading } = useSalesSummary(pFrom, pTo);
+  const {
+    data: sales,
+    isLoading: salesLoading,
+    isError: salesError,
+    error: salesErrObj,
+    refetch: refetchSales,
+  } = useSalesSummary(pFrom, pTo);
   // Owner-only hook (never runs for staff accounts)
   const { data: profit, isLoading: profitLoading } = useProfitSummary(pFrom, pTo);
 
@@ -112,8 +118,24 @@ export const AnalyticsPage: React.FC = () => {
       </div>
 
       {/* Staff & Owner Sales Analytics */}
-      {salesLoading || !sales ? (
+      {salesLoading ? (
         <div className="h-44 rounded-2xl bg-[var(--surface)] border border-[var(--border)] animate-pulse" />
+      ) : salesError || !sales ? (
+        <div className="bg-[var(--surface)] border border-red-500/30 rounded-2xl p-6 text-center space-y-2.5">
+          <div className="text-sm font-bold text-[var(--danger)]">
+            {lang === 'bn' ? 'অ্যানালিটিক্স লোড করতে সমস্যা হয়েছে' : 'Failed to load analytics'}
+          </div>
+          <div className="text-xs text-[var(--text-soft)] break-words">
+            {(salesErrObj as Error)?.message || t('error_generic')}
+          </div>
+          <button
+            type="button"
+            onClick={() => refetchSales()}
+            className="px-4 py-2 rounded-xl bg-[#0866FF] text-white text-xs font-bold cursor-pointer"
+          >
+            {t('retry')}
+          </button>
+        </div>
       ) : (
         <>
           {/* KPI Grid */}

@@ -318,6 +318,21 @@ export const OrderCard: React.FC<OrderCardProps> = ({
               </>
             )}
           </div>
+
+          {displayItems.length > 0 && (
+            <div className="pt-1 flex flex-wrap gap-1">
+              {displayItems.map((it, idx) => (
+                <span
+                  key={idx}
+                  className="inline-flex items-center px-2 py-0.5 rounded-md bg-[var(--surface-2)] border border-[var(--card-border)] text-[11.5px] font-semibold text-[var(--card-navy)] leading-snug"
+                >
+                  {it.name}
+                  {it.variant ? ` (${it.variant})` : ''}
+                  {it.size ? ` · ${it.size}` : ''} ×{it.qty}
+                </span>
+              ))}
+            </div>
+          )}
         </div>
 
         {/* Quick Call / Edit / Delete icons */}

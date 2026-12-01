@@ -20,7 +20,7 @@ export const MessagesPage: React.FC = () => {
   const { lang, t } = useI18n();
   const { showToast } = useToast();
   const qc = useQueryClient();
-  const { data: messages = [], isLoading } = useSavedMessages();
+  const { data: messages = [], isLoading, isError, refetch } = useSavedMessages();
 
   const [title, setTitle] = useState('');
   const [body, setBody] = useState('');
@@ -145,6 +145,17 @@ export const MessagesPage: React.FC = () => {
       {/* Saved Messages List */}
       {isLoading ? (
         <div className="h-32 rounded-2xl bg-[var(--surface)] border border-[var(--border)] animate-pulse" />
+      ) : isError ? (
+        <div className="bg-[var(--surface)] border border-red-500/30 rounded-2xl p-5 text-center space-y-2">
+          <div className="text-xs font-bold text-[var(--danger)]">{t('error_generic')}</div>
+          <button
+            type="button"
+            onClick={() => refetch()}
+            className="px-4 py-1.5 rounded-xl bg-[#0866FF] text-white text-xs font-bold cursor-pointer"
+          >
+            {t('retry')}
+          </button>
+        </div>
       ) : (
         <div className="space-y-2.5">
           {messages.map((m, idx) => (

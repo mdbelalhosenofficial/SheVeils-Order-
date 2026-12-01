@@ -295,6 +295,19 @@ export const NewOrderPage: React.FC = () => {
       );
       return;
     }
+    if (isExchange) {
+      const hasNew = cart.some((c) => c.kind === 'new');
+      const hasRet = cart.some((c) => c.kind === 'return');
+      if (!hasNew || !hasRet) {
+        showToast(
+          lang === 'bn'
+            ? 'এক্সচেঞ্জ অর্ডারে অন্তত ১টি নতুন এবং ১টি ফেরত আইটেম যোগ করুন'
+            : 'Exchange orders need at least 1 new and 1 returned item',
+          { variant: 'error' },
+        );
+        return;
+      }
+    }
     setShowReview(true);
   };
 
@@ -612,7 +625,7 @@ export const NewOrderPage: React.FC = () => {
         )}
 
         {/* Product Grid */}
-        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
           {activeProducts.map((p) => {
             const active = selectedProduct?.id === p.id;
             const imgUrl = getMediaUrl(p.image_path);
@@ -621,13 +634,13 @@ export const NewOrderPage: React.FC = () => {
                 key={p.id}
                 type="button"
                 onClick={() => handleSelectProduct(p.id)}
-                className={`p-2 rounded-xl border text-left flex items-center gap-2.5 cursor-pointer transition-colors ${
+                className={`p-2.5 rounded-xl border text-left flex items-center gap-3 cursor-pointer transition-colors ${
                   active
                     ? 'bg-[#0866FF]/10 border-[#0866FF] ring-1 ring-[#0866FF]'
                     : 'bg-[var(--surface-2)] border-[var(--border)]'
                 }`}
               >
-                <div className="w-10 h-10 rounded-lg bg-[var(--surface)] border border-[var(--border)] overflow-hidden flex items-center justify-center shrink-0">
+                <div className="w-11 h-11 rounded-lg bg-[var(--surface)] border border-[var(--border)] overflow-hidden flex items-center justify-center shrink-0">
                   {imgUrl ? (
                     <img
                       src={imgUrl}
@@ -636,15 +649,20 @@ export const NewOrderPage: React.FC = () => {
                       className="w-full h-full object-cover"
                     />
                   ) : (
-                    <span className="text-[10px] font-extrabold text-[var(--primary)]">
+                    <span className="text-[11px] font-extrabold text-[var(--primary)]">
                       {p.short}
                     </span>
                   )}
                 </div>
                 <div className="min-w-0 flex-1">
-                  <div className="text-xs font-bold text-[var(--text)] truncate">{p.name}</div>
-                  <div className="text-[11px] font-bold text-[var(--primary)] tabular-nums">
+                  <div className="text-[13.5px] font-bold text-[var(--text)] leading-snug break-words">
+                    {p.name}
+                  </div>
+                  <div className="text-xs font-bold text-[var(--primary)] tabular-nums mt-0.5">
                     {isExchange ? '৳0' : fmtBDT(p.price)}
+                    <span className="ml-1.5 text-[10.5px] font-semibold text-[var(--text-soft)]">
+                      ({p.short})
+                    </span>
                   </div>
                 </div>
               </button>

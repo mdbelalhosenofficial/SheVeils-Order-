@@ -73,22 +73,31 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
 
     let mounted = true;
-    supabase.auth.getSession().then(({ data }) => {
-      if (!mounted) return;
-      setSession(data.session);
-      if (data.session?.user) {
-        const cached = readCachedStaff(data.session.user.id);
-        if (cached) {
-          setStaff(cached);
+    const safetyTimer = window.setTimeout(() => {
+      if (mounted) setLoading(false);
+    }, 5000);
+
+    supabase.auth
+      .getSession()
+      .then(({ data }) => {
+        if (!mounted) return;
+        setSession(data.session);
+        if (data.session?.user) {
+          const cached = readCachedStaff(data.session.user.id);
+          if (cached) {
+            setStaff(cached);
+            setLoading(false);
+          }
+          loadStaffProfile(data.session.user.id).finally(() => {
+            if (mounted) setLoading(false);
+          });
+        } else {
           setLoading(false);
         }
-        loadStaffProfile(data.session.user.id).finally(() => {
-          if (mounted) setLoading(false);
-        });
-      } else {
-        setLoading(false);
-      }
-    });
+      })
+      .catch(() => {
+        if (mounted) setLoading(false);
+      });
 
     const { data: sub } = supabase.auth.onAuthStateChange((_event, nextSession) => {
       if (!mounted) return;
@@ -108,6 +117,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     return () => {
       mounted = false;
+      window.clearTimeout(safetyTimer);
       sub.subscription.unsubscribe();
     };
   }, [loadStaffProfile]);

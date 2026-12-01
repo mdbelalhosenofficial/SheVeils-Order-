@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback, useSyncExternalStore } from 'react';
+import { useEffect, useCallback, useSyncExternalStore } from 'react';
 import {
   useInfiniteQuery,
   useMutation,
@@ -17,6 +17,7 @@ import {
   pendingPayloadToOptimisticOrder,
   removePendingOrder,
 } from '@/lib/offlineQueue';
+import { queryClient as globalQueryClient } from '@/lib/queryClient';
 import type {
   AppSettings,
   CustomerLookupResult,
@@ -36,7 +37,7 @@ import type {
 } from '@/types';
 
 // ============================================================================
-// Sync & Offline Queue Store
+// Sync & Offline Queue Store (Zero-Loop Snapshot)
 // ============================================================================
 
 export type SyncStateKind = 'synced' | 'syncing' | 'offline' | 'error';
@@ -45,6 +46,7 @@ interface SyncStoreSnapshot {
   online: boolean;
   realtimeConnected: boolean;
   syncing: boolean;
+  pendingOrders: PendingOrderPayload[];
   pendingCount: number;
   failedCount: number;
   lastSyncedAt: string | null;
@@ -55,6 +57,7 @@ let syncSnapshot: SyncStoreSnapshot = {
   online: typeof navigator !== 'undefined' ? navigator.onLine : true,
   realtimeConnected: false,
   syncing: false,
+  pendingOrders: [],
   pendingCount: 0,
   failedCount: 0,
   lastSyncedAt: null,
@@ -72,7 +75,9 @@ export function useSyncStore() {
   return useSyncExternalStore(
     (cb) => {
       syncListeners.add(cb);
-      return () => syncListeners.delete(cb);
+      return () => {
+        syncListeners.delete(cb);
+      };
     },
     () => syncSnapshot,
   );
@@ -88,6 +93,7 @@ export function getSyncStateKind(s: SyncStoreSnapshot): SyncStateKind {
 export async function refreshPendingQueueStats(): Promise<PendingOrderPayload[]> {
   const queue = await getPendingOrders();
   updateSyncSnapshot({
+    pendingOrders: queue,
     pendingCount: queue.length,
     failedCount: queue.filter((q) => q._failed).length,
   });
@@ -95,28 +101,70 @@ export async function refreshPendingQueueStats(): Promise<PendingOrderPayload[]>
 }
 
 // ============================================================================
-// Row Mapper
+// Row Mapper (Supports BOTH PostgREST `order_items` and RPC `items`!)
 // ============================================================================
 
+function getCachedStaffMap(): Map<string, string> {
+  const map = new Map<string, string>();
+  const staffList = globalQueryClient.getQueryData<StaffMember[]>(['staff_list']) || [];
+  for (const s of staffList) {
+    map.set(s.id, s.name);
+  }
+  return map;
+}
+
+function getCachedProductImageMap(): { byId: Map<string, string>; byName: Map<string, string> } {
+  const byId = new Map<string, string>();
+  const byName = new Map<string, string>();
+  const products = globalQueryClient.getQueryData<Product[]>(['products']) || [];
+  for (const p of products) {
+    if (p.image_path) {
+      byId.set(p.id, p.image_path);
+      byName.set(p.name.toLowerCase(), p.image_path);
+    }
+  }
+  return { byId, byName };
+}
+
 function mapOrderRow(row: Record<string, unknown>): Order {
-  const rawItems = Array.isArray(row.order_items) ? row.order_items : [];
-  const items = rawItems.map((it: Record<string, unknown>) => ({
-    id: it.id as string | undefined,
-    order_id: it.order_id as string | undefined,
-    kind: (it.kind as 'new' | 'return') || 'new',
-    product_id: (it.product_id as string | null) ?? null,
-    name: String(it.name || ''),
-    short: String(it.short || ''),
-    variant: String(it.variant || ''),
-    size: String(it.size || ''),
-    qty: Number(it.qty) || 1,
-    unit_price: Number(it.unit_price) || 0,
-    subtotal: Number(it.subtotal) || 0,
-    image_path:
-      ((it.products as { image_path?: string | null } | null)?.image_path ??
-        (it.image_path as string | null)) ||
-      null,
-  }));
+  const staffMap = getCachedStaffMap();
+  const imgMaps = getCachedProductImageMap();
+
+  const rawItems = Array.isArray(row.order_items)
+    ? row.order_items
+    : Array.isArray(row.items)
+      ? row.items
+      : [];
+
+  const items = rawItems.map((it: Record<string, unknown>) => {
+    const prodId = (it.product_id as string | null) ?? null;
+    const itemName = String(it.name || '');
+    const joinedImg = (it.products as { image_path?: string | null } | null)?.image_path;
+    const resolvedImg =
+      joinedImg ||
+      (it.image_path as string | null) ||
+      (prodId ? imgMaps.byId.get(prodId) : undefined) ||
+      imgMaps.byName.get(itemName.toLowerCase()) ||
+      null;
+
+    return {
+      id: it.id as string | undefined,
+      order_id: it.order_id as string | undefined,
+      kind: (it.kind as 'new' | 'return') || 'new',
+      product_id: prodId,
+      name: itemName,
+      short: String(it.short || ''),
+      variant: String(it.variant || ''),
+      size: String(it.size || ''),
+      qty: Number(it.qty) || 1,
+      unit_price: Number(it.unit_price) || 0,
+      subtotal: Number(it.subtotal) || 0,
+      image_path: resolvedImg,
+    };
+  });
+
+  const createdBy = (row.created_by as string | null) ?? null;
+  const updatedBy = (row.updated_by as string | null) ?? null;
 
   return {
     id: String(row.id),
@@ -124,15 +172,17 @@ function mapOrderRow(row: Record<string, unknown>): Order {
     order_no: Number(row.order_no) || 0,
     legacy_id: (row.legacy_id as number | null) ?? null,
     source: (row.source as OrderSource) || 'other',
-    created_by: (row.created_by as string | null) ?? null,
+    created_by: createdBy,
     created_by_name:
       (row.created_staff as { name?: string } | null)?.name ||
       (row.created_by_name as string | undefined) ||
+      (createdBy ? staffMap.get(createdBy) : '') ||
       '',
-    updated_by: (row.updated_by as string | null) ?? null,
+    updated_by: updatedBy,
     updated_by_name:
       (row.updated_staff as { name?: string } | null)?.name ||
       (row.updated_by_name as string | undefined) ||
+      (updatedBy ? staffMap.get(updatedBy) : '') ||
       '',
     name: String(row.name || ''),
     phone: String(row.phone || ''),
@@ -159,18 +209,22 @@ function mapOrderRow(row: Record<string, unknown>): Order {
   };
 }
 
+// Fast, flat join query without fragile constraint hints or 2-level nested joins
 const ORDER_SELECT =
-  'id, client_id, order_no, legacy_id, source, created_by, updated_by, name, phone, phone_norm, address, notes, receipt_link, location, is_exchange, product_total, delivery_charge, is_free_delivery, discount, total, advance_amount, advance_method, payment_status, status, cancel_reason, created_at, updated_at, deleted_at, order_items(id, order_id, kind, product_id, name, short, variant, size, qty, unit_price, subtotal, products(image_path)), created_staff:staff!orders_created_by_fkey(name), updated_staff:staff!orders_updated_by_fkey(name)';
+  'id, client_id, order_no, legacy_id, source, created_by, updated_by, name, phone, phone_norm, address, notes, receipt_link, location, is_exchange, product_total, delivery_charge, is_free_delivery, discount, total, advance_amount, advance_method, payment_status, status, cancel_reason, created_at, updated_at, deleted_at, order_items(id, order_id, kind, product_id, name, short, variant, size, qty, unit_price, subtotal)';
 
 // ============================================================================
-// Core Catalog & Settings Queries
+// Core Catalog & Settings Queries (5-minute staleTime for fast tab switching)
 // ============================================================================
+
+const CATALOG_STALE_MS = 1000 * 60 * 5;
 
 export function useProducts() {
   const { user } = useAuth();
   return useQuery({
     queryKey: ['products'],
     enabled: Boolean(user) && isSupabaseConfigured,
+    staleTime: CATALOG_STALE_MS,
     queryFn: async () => {
       const { data, error } = await supabase
         .from('products')
@@ -188,6 +242,7 @@ export function useSizes() {
   return useQuery({
     queryKey: ['sizes'],
     enabled: Boolean(user) && isSupabaseConfigured,
+    staleTime: CATALOG_STALE_MS,
     queryFn: async () => {
       const { data, error } = await supabase
         .from('sizes')
@@ -205,6 +260,7 @@ export function useSettings() {
   return useQuery({
     queryKey: ['settings'],
     enabled: Boolean(user) && isSupabaseConfigured,
+    staleTime: CATALOG_STALE_MS,
     queryFn: async (): Promise<AppSettings> => {
       const { data, error } = await supabase
         .from('settings')
@@ -230,6 +286,7 @@ export function useSavedMessages() {
   return useQuery({
     queryKey: ['saved_messages'],
     enabled: Boolean(user) && isSupabaseConfigured,
+    staleTime: CATALOG_STALE_MS,
     queryFn: async () => {
       const { data, error } = await supabase
         .from('saved_messages')
@@ -247,6 +304,7 @@ export function useStaffList() {
   return useQuery({
     queryKey: ['staff_list'],
     enabled: Boolean(user) && isSupabaseConfigured,
+    staleTime: CATALOG_STALE_MS,
     queryFn: async () => {
       const { data, error } = await supabase
         .from('staff')
@@ -265,6 +323,7 @@ export function useProductCosts() {
   return useQuery({
     queryKey: ['product_costs'],
     enabled: isOwner && isSupabaseConfigured,
+    staleTime: CATALOG_STALE_MS,
     queryFn: async () => {
       const { data, error } = await supabase.from('product_costs').select('product_id, cost');
       if (error) throw error;
@@ -278,6 +337,7 @@ export function useOwnerSettings() {
   return useQuery({
     queryKey: ['owner_settings'],
     enabled: isOwner && isSupabaseConfigured,
+    staleTime: CATALOG_STALE_MS,
     queryFn: async (): Promise<OwnerSettings> => {
       const { data, error } = await supabase
         .from('owner_settings')
@@ -328,12 +388,12 @@ export function getDateRangeIso(kind: DateFilterKind): { from?: string; to?: str
 const PAGE_SIZE = 30;
 
 export function useOrdersInfinite(params: OrdersQueryParams) {
-  const { user } = useAuth();
+  const { user, staff } = useAuth();
   const normalizedSearch = params.search.trim().toLowerCase();
 
   return useInfiniteQuery({
     queryKey: ['orders', normalizedSearch, params.dateFilter, params.statusFilter, params.sourceFilter],
-    enabled: Boolean(user) && isSupabaseConfigured,
+    enabled: Boolean(user && staff) && isSupabaseConfigured,
     initialPageParam: 0,
     queryFn: async ({ pageParam = 0 }) => {
       const fromIdx = pageParam * PAGE_SIZE;
@@ -355,7 +415,10 @@ export function useOrdersInfinite(params: OrdersQueryParams) {
       }
 
       const { data, error } = await query;
-      if (error) throw error;
+      if (error) {
+        updateSyncSnapshot({ lastError: error.message });
+        throw error;
+      }
 
       updateSyncSnapshot({ lastSyncedAt: new Date().toISOString(), lastError: null });
       const items = (data || []).map((r) => mapOrderRow(r as unknown as Record<string, unknown>));
@@ -368,31 +431,19 @@ export function useOrdersInfinite(params: OrdersQueryParams) {
   });
 }
 
+// Non-looping reader of pending queue orders from syncSnapshot
 export function usePendingQueueOrders() {
-  const [queueOrders, setQueueOrders] = useState<Order[]>([]);
-
-  const reload = useCallback(async () => {
-    const pending = await refreshPendingQueueStats();
-    setQueueOrders(pending.map(pendingPayloadToOptimisticOrder));
-  }, []);
-
-  useEffect(() => {
-    reload();
-    const unsub = syncListeners.add(reload);
-    return () => {
-      syncListeners.delete(reload);
-      void unsub;
-    };
-  }, [reload]);
-
-  return { queueOrders, reload };
+  const sync = useSyncStore();
+  return {
+    queueOrders: sync.pendingOrders.map(pendingPayloadToOptimisticOrder),
+  };
 }
 
 export function useDeletedOrders(enabled: boolean) {
-  const { user } = useAuth();
+  const { user, staff } = useAuth();
   return useQuery({
     queryKey: ['deleted_orders'],
-    enabled: Boolean(user) && enabled && isSupabaseConfigured,
+    enabled: Boolean(user && staff) && enabled && isSupabaseConfigured,
     queryFn: async () => {
       const cutoff = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
       const { data, error } = await supabase
@@ -409,14 +460,15 @@ export function useDeletedOrders(enabled: boolean) {
 }
 
 export function useOrderEvents(orderId?: string) {
-  const { user } = useAuth();
+  const { user, staff } = useAuth();
   return useQuery({
     queryKey: ['order_events', orderId],
-    enabled: Boolean(user) && Boolean(orderId) && !String(orderId).startsWith('local-'),
+    enabled: Boolean(user && staff) && Boolean(orderId) && !String(orderId).startsWith('local-'),
     queryFn: async () => {
+      const staffMap = getCachedStaffMap();
       const { data, error } = await supabase
         .from('order_events')
-        .select('id, order_id, staff_id, action, detail, created_at, staff:staff_id(name)')
+        .select('id, order_id, staff_id, action, detail, created_at')
         .eq('order_id', orderId!)
         .order('created_at', { ascending: false });
       if (error) throw error;
@@ -424,7 +476,7 @@ export function useOrderEvents(orderId?: string) {
         id: e.id as number,
         order_id: e.order_id as string,
         staff_id: e.staff_id as string | null,
-        staff_name: ((e.staff as { name?: string } | null)?.name) || '',
+        staff_name: e.staff_id ? staffMap.get(e.staff_id as string) || '' : '',
         action: e.action as string,
         detail: (e.detail as Record<string, unknown>) || {},
         created_at: e.created_at as string,
@@ -438,9 +490,9 @@ export function useOrderEvents(orderId?: string) {
 // ============================================================================
 
 export function useCustomerLookup(phone: string) {
-  const { user } = useAuth();
+  const { user, staff } = useAuth();
   const digits = phone.replace(/\D/g, '');
-  const enabled = Boolean(user) && digits.length >= 10 && isSupabaseConfigured;
+  const enabled = Boolean(user && staff) && digits.length >= 10 && isSupabaseConfigured;
 
   return useQuery({
     queryKey: ['customer_lookup', digits],
@@ -455,10 +507,10 @@ export function useCustomerLookup(phone: string) {
 }
 
 export function useSalesSummary(pFrom: string | null, pTo: string | null) {
-  const { user } = useAuth();
+  const { user, staff } = useAuth();
   return useQuery({
     queryKey: ['sales_summary', pFrom, pTo],
-    enabled: Boolean(user) && isSupabaseConfigured,
+    enabled: Boolean(user && staff) && isSupabaseConfigured,
     queryFn: async () => {
       const { data, error } = await supabase.rpc('sales_summary', {
         p_from: pFrom,
@@ -599,7 +651,6 @@ export function useCreateOrder() {
 
         const { data, error } = await supabase.rpc('create_order', { payload: rpcPayload });
         if (error) {
-          // Validation errors should NOT be queued offline — reject so user can fix input
           const isValidation =
             error.message.includes('VALIDATION_ERROR') ||
             error.message.includes('INVALID_PHONE') ||
@@ -611,7 +662,6 @@ export function useCreateOrder() {
             throw new Error(error.message);
           }
 
-          // Transient/network error: queue offline & allow retry
           await enqueuePendingOrder({ ...payload, _failed: true, _error: error.message });
           await refreshPendingQueueStats();
           updateSyncSnapshot({ syncing: false, lastError: error.message });
@@ -622,6 +672,10 @@ export function useCreateOrder() {
         }
 
         const saved = mapOrderRow(data as Record<string, unknown>);
+        // Guarantee items are always populated even if RPC projection omits anything
+        if ((!saved.items || saved.items.length === 0) && optimisticOrder.items.length > 0) {
+          saved.items = optimisticOrder.items;
+        }
         await removePendingOrder(payload.client_id);
         await refreshPendingQueueStats();
         prependOrderToDefaultCache(qc, saved);
@@ -630,6 +684,7 @@ export function useCreateOrder() {
           lastSyncedAt: new Date().toISOString(),
           lastError: null,
         });
+        qc.invalidateQueries({ queryKey: ['orders'] });
         qc.invalidateQueries({ queryKey: ['sales_summary'] });
         qc.invalidateQueries({ queryKey: ['profit_summary'] });
         return { order: saved, offlineQueued: false };
@@ -763,17 +818,25 @@ export function useRestoreOrder() {
 }
 
 // ============================================================================
-// Global Realtime & Online Queue Auto-Sync Hook (mount once in App shell)
+// Global Sync Function + Realtime Hook (mount ONCE in Layout shell only)
 // ============================================================================
 
+let activeSyncFn: (() => Promise<void>) | null = null;
+
+export async function triggerSyncNow(): Promise<void> {
+  if (activeSyncFn) {
+    await activeSyncFn();
+  }
+}
+
 export function useRealtimeAndOfflineSync() {
-  const { user } = useAuth();
+  const { user, staff } = useAuth();
   const qc = useQueryClient();
   const { showToast } = useToast();
   const { t } = useI18n();
 
   const syncNow = useCallback(async () => {
-    if (!navigator.onLine || !user || !isSupabaseConfigured) return;
+    if (!navigator.onLine || !user || !staff || !isSupabaseConfigured) return;
     updateSyncSnapshot({ syncing: true });
     const res = await flushPendingOrders();
     await refreshPendingQueueStats();
@@ -787,7 +850,14 @@ export function useRealtimeAndOfflineSync() {
       qc.invalidateQueries({ queryKey: ['sales_summary'] });
       qc.invalidateQueries({ queryKey: ['profit_summary'] });
     }
-  }, [qc, user]);
+  }, [qc, staff, user]);
+
+  useEffect(() => {
+    activeSyncFn = syncNow;
+    return () => {
+      if (activeSyncFn === syncNow) activeSyncFn = null;
+    };
+  }, [syncNow]);
 
   useEffect(() => {
     refreshPendingQueueStats();
@@ -803,7 +873,7 @@ export function useRealtimeAndOfflineSync() {
     window.addEventListener('online', onOnline);
     window.addEventListener('offline', onOffline);
 
-    if (navigator.onLine && user && isSupabaseConfigured) {
+    if (navigator.onLine && user && staff && isSupabaseConfigured) {
       syncNow();
     }
 
@@ -811,14 +881,10 @@ export function useRealtimeAndOfflineSync() {
       window.removeEventListener('online', onOnline);
       window.removeEventListener('offline', onOffline);
     };
-  }, [syncNow, user]);
+  }, [syncNow, staff, user]);
 
   useEffect(() => {
-    if (!user || !isSupabaseConfigured) return;
-
-    const staffMap = new Map<string, string>();
-    const cachedStaff = qc.getQueryData<StaffMember[]>(['staff_list']) || [];
-    cachedStaff.forEach((s) => staffMap.set(s.id, s.name));
+    if (!user || !staff || !isSupabaseConfigured) return;
 
     const channel = supabase
       .channel('sheveils-orders-realtime')
@@ -836,6 +902,7 @@ export function useRealtimeAndOfflineSync() {
           updateSyncSnapshot({ lastSyncedAt: new Date().toISOString() });
 
           if (actorId && actorId !== user.id && orderNo > 0) {
+            const staffMap = getCachedStaffMap();
             const staffName = staffMap.get(actorId) || 'Teammate';
             if (payload.eventType === 'INSERT') {
               showToast(t('realtime_new_order', { staff: staffName, no: orderNo }), {
@@ -854,7 +921,7 @@ export function useRealtimeAndOfflineSync() {
     return () => {
       supabase.removeChannel(channel);
     };
-  }, [qc, showToast, t, user]);
+  }, [qc, showToast, staff, t, user]);
 
   return { syncNow };
 }

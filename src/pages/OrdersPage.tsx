@@ -13,10 +13,10 @@ import { useI18n } from '@/i18n';
 import { useToast } from '@/hooks/useToast';
 import {
   type DateFilterKind,
+  triggerSyncNow,
   useDeletedOrders,
   useOrdersInfinite,
   usePendingQueueOrders,
-  useRealtimeAndOfflineSync,
   useRestoreOrder,
   useSettings,
   useSoftDeleteOrder,
@@ -70,11 +70,13 @@ export const OrdersPage: React.FC = () => {
   const company = settings?.company || DEFAULT_COMPANY;
 
   const { queueOrders } = usePendingQueueOrders();
-  const { syncNow } = useRealtimeAndOfflineSync();
 
   const {
     data,
     isLoading,
+    isError,
+    error,
+    refetch,
     isFetchingNextPage,
     hasNextPage,
     fetchNextPage,
@@ -359,7 +361,7 @@ export const OrdersPage: React.FC = () => {
               onOpenReceipt={() => {}}
               onEdit={() => {}}
               onDelete={() => {}}
-              onRetryOffline={() => syncNow()}
+              onRetryOffline={() => triggerSyncNow()}
             />
           ))}
         </div>
@@ -374,6 +376,22 @@ export const OrdersPage: React.FC = () => {
               className="h-44 rounded-2xl bg-[var(--surface)] border border-[var(--border)] animate-pulse"
             />
           ))}
+        </div>
+      ) : isError ? (
+        <div className="bg-[var(--surface)] border border-red-500/30 rounded-2xl p-6 text-center space-y-2.5">
+          <div className="text-sm font-bold text-[var(--danger)]">
+            {lang === 'bn' ? 'অর্ডার লোড করতে সমস্যা হয়েছে' : 'Failed to load orders'}
+          </div>
+          <div className="text-xs text-[var(--text-soft)] break-words">
+            {(error as Error)?.message || t('error_generic')}
+          </div>
+          <button
+            type="button"
+            onClick={() => refetch()}
+            className="px-4 py-2 rounded-xl bg-[#0866FF] text-white text-xs font-bold cursor-pointer"
+          >
+            {t('retry')}
+          </button>
         </div>
       ) : orders.length === 0 ? (
         <div className="bg-[var(--surface)] border border-[var(--border)] rounded-2xl p-8 text-center">

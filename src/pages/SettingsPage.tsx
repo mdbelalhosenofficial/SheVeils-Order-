@@ -712,10 +712,10 @@ export const SettingsPage: React.FC = () => {
                     </label>
 
                     <div className="flex-1 min-w-0">
-                      <div className="text-xs font-bold text-[var(--text)] truncate">
-                        {prod.name} ({prod.short})
+                      <div className="text-[13px] font-bold text-[var(--text)] leading-snug break-words">
+                        {prod.name} <span className="text-[var(--text-soft)]">({prod.short})</span>
                       </div>
-                      <div className="text-[11px] text-[var(--text-soft)] tabular-nums">
+                      <div className="text-[11px] text-[var(--text-soft)] tabular-nums mt-0.5">
                         {fmtBDT(prod.price)}
                         {prod.variants?.length ? ` · ${prod.variants.join(', ')}` : ''}
                       </div>
@@ -723,6 +723,7 @@ export const SettingsPage: React.FC = () => {
 
                     <div className="flex items-center gap-1.5 shrink-0">
                       <input
+                        key={`${prod.id}-${costVal}`}
                         type="number"
                         defaultValue={costVal}
                         onBlur={(e) => handleUpdateProductCost(prod.id, e.target.value)}

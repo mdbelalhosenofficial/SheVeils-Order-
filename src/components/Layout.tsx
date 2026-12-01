@@ -11,7 +11,11 @@ import {
 import { useI18n } from '@/i18n';
 import {
   getSyncStateKind,
+  useProducts,
   useRealtimeAndOfflineSync,
+  useSettings,
+  useSizes,
+  useStaffList,
   useSyncStore,
 } from '@/hooks/useAppData';
 import { useQueryClient } from '@tanstack/react-query';
@@ -23,6 +27,11 @@ export const Layout: React.FC = () => {
   const { lang, setLang, t } = useI18n();
   const sync = useSyncStore();
   const { syncNow } = useRealtimeAndOfflineSync();
+  // Warm up core catalog & staff caches globally
+  useProducts();
+  useSizes();
+  useSettings();
+  useStaffList();
   const qc = useQueryClient();
   const { showToast } = useToast();
   const [syncModalOpen, setSyncModalOpen] = useState(false);
