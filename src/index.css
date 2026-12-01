@@ -1,0 +1,113 @@
+@import "tailwindcss";
+@import "@fontsource/noto-sans-bengali/400.css";
+@import "@fontsource/noto-sans-bengali/600.css";
+@import "@fontsource/noto-sans-bengali/700.css";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --primary: #0866FF;
+  --primary-dark: #0052CC;
+  --bg-color: #F0F2F5;
+  --surface: #FFFFFF;
+  --surface-2: #F5F6F8;
+  --border: #E4E6EB;
+  --border-strong: #CCD0D5;
+  --text: #1C1E21;
+  --text-soft: #65676B;
+  --input-bg: #FFFFFF;
+  --success: #2E7D32;
+  --danger: #D32F2F;
+  --warning: #D97706;
+
+  /* Order Card Design Tokens (Light) */
+  --card-bg: #FFFFFF;
+  --card-border: #E6E8F0;
+  --card-divider: #ECEEF5;
+  --card-navy: #141259;
+  --card-muted: #54597A;
+  --card-purple: #6B11F5;
+  --card-purple-end: #4A00C2;
+  --card-radius: 18px;
+  --card-shadow: 0 2px 10px rgba(20, 18, 89, 0.06);
+}
+
+.dark {
+  --primary: #5C9BFF;
+  --primary-dark: #74A8FF;
+  --bg-color: #18191A;
+  --surface: #242526;
+  --surface-2: #3A3B3C;
+  --border: #3E4042;
+  --border-strong: #4A4D50;
+  --text: #E4E6EB;
+  --text-soft: #B0B3B8;
+  --input-bg: #3A3B3C;
+  --success: #4ADE80;
+  --danger: #F87171;
+  --warning: #FBBF24;
+
+  /* Order Card Design Tokens (Dark) */
+  --card-bg: #242526;
+  --card-border: #3E4042;
+  --card-divider: #36383B;
+  --card-navy: #E8EAFF;
+  --card-muted: #B0B3B8;
+  --card-purple: #8B5CF6;
+  --card-purple-end: #6D28D9;
+  --card-radius: 18px;
+  --card-shadow: 0 3px 12px rgba(0, 0, 0, 0.35);
+}
+
+* {
+  box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  font-family: 'Noto Sans Bengali', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  background-color: var(--bg-color);
+  color: var(--text);
+  font-size: 15px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  touch-action: manipulation;
+  overscroll-behavior-y: contain;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+  font-family: system-ui, -apple-system, 'Segoe UI', 'Noto Sans Bengali', sans-serif;
+}
+
+/* Hide scrollbars on horizontal chip scrollers */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+@keyframes pulse-sync {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.4;
+    transform: scale(0.84);
+  }
+}
+
+.animate-sync-pulse {
+  animation: pulse-sync 1.2s ease-in-out infinite;
+}

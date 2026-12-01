@@ -1,0 +1,6 @@
+{
+  "name": "SheVeils Order Manager",
+  "description": "Fast multi-staff order management, customer lookup, receipt generation, and profit analytics for SheVeils.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
