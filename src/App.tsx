@@ -1,13 +1,15 @@
-import React from 'react';
+import React, { Suspense, lazy } from 'react';
 import { Navigate, Route, Routes } from 'react-router-dom';
 import { useAuth } from '@/hooks/useAuth';
 import { Layout } from '@/components/Layout';
 import LoginPage from '@/pages/LoginPage';
-import NewOrderPage from '@/pages/NewOrderPage';
-import OrdersPage from '@/pages/OrdersPage';
-import AnalyticsPage from '@/pages/AnalyticsPage';
-import MessagesPage from '@/pages/MessagesPage';
-import SettingsPage from '@/pages/SettingsPage';
+import HomePage from '@/pages/HomePage';
+
+const NewOrderPage = lazy(() => import('@/pages/NewOrderPage'));
+const OrdersPage = lazy(() => import('@/pages/OrdersPage'));
+const AnalyticsPage = lazy(() => import('@/pages/AnalyticsPage'));
+const MessagesPage = lazy(() => import('@/pages/MessagesPage'));
+const SettingsPage = lazy(() => import('@/pages/SettingsPage'));
 
 const PageSkeleton: React.FC = () => (
   <div className="space-y-3 py-2">
@@ -90,11 +92,47 @@ export default function App() {
             </ProtectedRoute>
           }
         >
-          <Route path="/" element={<NewOrderPage />} />
-          <Route path="/orders" element={<OrdersPage />} />
-          <Route path="/analytics" element={<AnalyticsPage />} />
-          <Route path="/messages" element={<MessagesPage />} />
-          <Route path="/settings" element={<SettingsPage />} />
+          <Route path="/" element={<HomePage />} />
+          <Route
+            path="/new"
+            element={
+              <Suspense fallback={<PageSkeleton />}>
+                <NewOrderPage />
+              </Suspense>
+            }
+          />
+          <Route
+            path="/orders"
+            element={
+              <Suspense fallback={<PageSkeleton />}>
+                <OrdersPage />
+              </Suspense>
+            }
+          />
+          <Route
+            path="/analytics"
+            element={
+              <Suspense fallback={<PageSkeleton />}>
+                <AnalyticsPage />
+              </Suspense>
+            }
+          />
+          <Route
+            path="/messages"
+            element={
+              <Suspense fallback={<PageSkeleton />}>
+                <MessagesPage />
+              </Suspense>
+            }
+          />
+          <Route
+            path="/settings"
+            element={
+              <Suspense fallback={<PageSkeleton />}>
+                <SettingsPage />
+              </Suspense>
+            }
+          />
         </Route>
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>

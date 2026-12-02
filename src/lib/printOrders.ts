@@ -4,6 +4,22 @@ import { formatCompactItemCode, getPaymentBreakdown } from './format';
 import { saveTextFileNativeOrWeb } from './native';
 import { getMediaUrl } from './supabase';
 
+declare global {
+  interface Window {
+    AndroidPrint?: {
+      printHtml?: (html: string, jobName?: string) => void;
+    };
+  }
+}
+
+export function hasNativePrintBridge(): boolean {
+  try {
+    return typeof window !== 'undefined' && typeof window.AndroidPrint?.printHtml === 'function';
+  } catch {
+    return false;
+  }
+}
+
 function esc(s: unknown): string {
   return String(s ?? '').replace(/[&<>"']/g, (c) =>
     ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!,
@@ -89,19 +105,19 @@ export function buildOrdersPrintHtml(params: {
       const sourceLabel = esc(SOURCE_LABELS[o.source] || o.source);
 
       return `<tr style="${zebra}">
-        <td class="num bold nowrap">#${o.order_no > 0 ? o.order_no : 'Q'}</td>
-        <td class="num nowrap">${dateStr}<br><span class="sub">${timeStr}</span></td>
-        <td><strong>${esc(o.name)}</strong><br><span class="sub num">${esc(o.phone)}</span></td>
-        <td>${esc(o.address)}${o.notes ? `<br><span class="sub">Note: ${esc(o.notes)}</span>` : ''}</td>
-        <td class="codes-cell">${compactCodes.join(' ')}</td>
-        <td class="nowrap"><strong>${staffName}</strong><br><span class="sub">${sourceLabel}</span></td>
-        <td class="right num nowrap">
-          <strong>৳${o.total}</strong>
-          ${advancePaid > 0 ? `<br><span class="sub">Adv: ৳${advancePaid}</span>` : ''}
-          ${codCollected > 0 ? `<br><span class="sub">COD: ৳${codCollected}</span>` : ''}
-          ${dueAmount > 0 ? `<br><span class="bold">Due: ৳${dueAmount}</span>` : ''}
+        <td class="num bold col-id">#${o.order_no > 0 ? o.order_no : 'Q'}</td>
+        <td class="num col-date"><div>${dateStr}</div><div class="sub">${timeStr}</div></td>
+        <td class="col-cust"><strong>${esc(o.name)}</strong><div class="sub num">${esc(o.phone)}</div></td>
+        <td class="col-addr">${esc(o.address)}${o.notes ? `<div class="sub">Note: ${esc(o.notes)}</div>` : ''}</td>
+        <td class="codes-cell col-codes">${compactCodes.join(' ')}</td>
+        <td class="col-staff"><strong>${staffName}</strong><div class="sub">${sourceLabel}</div></td>
+        <td class="right num col-bill">
+          <div><strong>৳${o.total}</strong></div>
+          ${advancePaid > 0 ? `<div class="sub">Adv: ৳${advancePaid}</div>` : ''}
+          ${codCollected > 0 ? `<div class="sub">COD: ৳${codCollected}</div>` : ''}
+          ${dueAmount > 0 ? `<div class="sub bold">Due: ৳${dueAmount}</div>` : ''}
         </td>
-        <td class="center bold nowrap">${esc(statusText(o.status))}<br><span class="sub">${esc(payText(o))}</span></td>
+        <td class="center bold col-status"><div>${esc(statusText(o.status))}</div><div class="sub">${esc(payText(o))}</div></td>
       </tr>`;
     })
     .join('');
@@ -113,14 +129,14 @@ export function buildOrdersPrintHtml(params: {
 
   const printedAt = new Date().toLocaleString(isBn ? 'bn-BD' : 'en-GB');
   const headers = `<tr>
-    <th style="width:7%">#</th>
-    <th style="width:9%">${isBn ? 'তারিখ' : 'Date'}</th>
-    <th style="width:16%">${isBn ? 'কাস্টমার' : 'Customer'}</th>
-    <th style="width:21%">${isBn ? 'ঠিকানা' : 'Address'}</th>
-    <th style="width:18%">${isBn ? 'কোড ও সাইজ' : 'Codes'}</th>
-    <th style="width:10%">${isBn ? 'স্টাফ' : 'Added By'}</th>
-    <th class="right" style="width:10%">${isBn ? 'বিল' : 'Bill'}</th>
-    <th class="center" style="width:9%">${isBn ? 'স্ট্যাটাস' : 'Status'}</th>
+    <th class="col-id">#</th>
+    <th class="col-date">${isBn ? 'তারিখ' : 'Date'}</th>
+    <th class="col-cust">${isBn ? 'কাস্টমার' : 'Customer'}</th>
+    <th class="col-addr">${isBn ? 'ঠিকানা' : 'Address'}</th>
+    <th class="col-codes">${isBn ? 'কোড ও সাইজ' : 'Codes'}</th>
+    <th class="col-staff">${isBn ? 'স্টাফ' : 'Added By'}</th>
+    <th class="right col-bill">${isBn ? 'বিল' : 'Bill'}</th>
+    <th class="center col-status">${isBn ? 'স্ট্যাটাস' : 'Status'}</th>
   </tr>`;
 
   return `<!doctype html>
@@ -139,8 +155,8 @@ export function buildOrdersPrintHtml(params: {
           background: #ffffff;
           color: #000000;
           font-family: 'Noto Sans Bengali', 'SolaimanLipi', 'Kalpurush', sans-serif;
-          font-size: 8.2pt;
-          line-height: 1.3;
+          font-size: 7.7pt;
+          line-height: 1.28;
           letter-spacing: 0 !important;
         }
         .sheet {
@@ -158,47 +174,54 @@ export function buildOrdersPrintHtml(params: {
           gap: 10px;
         }
         .brand-wrap { display: flex; align-items: center; gap: 8px; }
-        .brand-title { font-size: 14pt; font-weight: 800; color: #000000; margin: 0; }
-        .brand-sub { font-size: 7.8pt; color: #000000; margin-top: 1px; }
-        .meta { text-align: right; font-size: 7.8pt; color: #000000; }
+        .brand-title { font-size: 13.5pt; font-weight: 800; color: #000000; margin: 0; }
+        .brand-sub { font-size: 7.5pt; color: #000000; margin-top: 1px; }
+        .meta { text-align: right; font-size: 7.5pt; color: #000000; }
         table {
           width: 100%;
           border-collapse: collapse;
-          table-layout: fixed;
+          table-layout: auto;
         }
         thead { display: table-header-group; }
         tr { break-inside: avoid; page-break-inside: avoid; }
         th, td {
           border: 1px solid #000000;
-          padding: 3.5px 4.5px;
+          padding: 4px 5px;
           text-align: left;
           vertical-align: top;
           color: #000000;
-          word-wrap: break-word;
-          overflow-wrap: break-word;
+          overflow-wrap: anywhere;
+          word-break: break-word;
         }
         th {
           background: #ebebeb;
           color: #000000;
           font-weight: 800;
-          font-size: 7.8pt;
+          font-size: 7.4pt;
+          white-space: normal;
         }
+        .col-id { width: 7%; min-width: 42px; white-space: nowrap; }
+        .col-date { width: 11%; min-width: 58px; }
+        .col-cust { width: 16%; }
+        .col-addr { width: 21%; }
+        .col-codes { width: 16%; }
+        .col-staff { width: 9%; }
+        .col-bill { width: 11%; min-width: 64px; }
+        .col-status { width: 9%; min-width: 56px; }
         .codes-cell {
           line-height: 1.35;
         }
         .code-chip {
           display: inline-block;
           font-weight: 700;
-          font-size: 7.8pt;
-          white-space: nowrap;
+          font-size: 7.3pt;
           margin-right: 4px;
         }
-        .nowrap { white-space: nowrap; }
         .num { font-variant-numeric: tabular-nums; }
         .right { text-align: right; }
         .center { text-align: center; }
         .bold { font-weight: 700; }
-        .sub { font-size: 7.2pt; font-weight: 400; color: #111111; }
+        .sub { font-size: 6.8pt; font-weight: 400; color: #111111; line-height: 1.25; }
         .summary-box {
           margin-top: 9px;
           padding: 7px 10px;
@@ -209,7 +232,7 @@ export function buildOrdersPrintHtml(params: {
           flex-wrap: wrap;
           justify-content: space-between;
           gap: 8px;
-          font-size: 8.2pt;
+          font-size: 7.8pt;
           break-inside: avoid;
         }
         @media print {
@@ -226,7 +249,7 @@ export function buildOrdersPrintHtml(params: {
             margin: 8mm;
             @bottom-right {
               content: "${isBn ? 'পাতা ' : 'Page '}" counter(page) " / " counter(pages);
-              font-size: 8pt;
+              font-size: 7.5pt;
               color: #000000;
             }
           }
@@ -274,19 +297,17 @@ export function buildOrdersPrintHtml(params: {
   </html>`;
 }
 
-export function printOrdersTable(params: {
-  orders: Order[];
-  company: CompanySettings;
-  dateFilterLabel: string;
-  searchQuery?: string;
-  lang: Lang;
-}): void {
-  const html = buildOrdersPrintHtml(params);
+export function printOrdersHtmlDirect(html: string, jobName = 'SheVeils-Order-Report'): boolean {
+  if (hasNativePrintBridge()) {
+    window.AndroidPrint!.printHtml!(html, jobName);
+    return true;
+  }
+
   const iframe = document.createElement('iframe');
   iframe.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0;';
   document.body.appendChild(iframe);
   const doc = iframe.contentWindow?.document;
-  if (!doc) return;
+  if (!doc) return false;
   doc.open();
   doc.write(html);
   doc.close();
@@ -297,6 +318,19 @@ export function printOrdersTable(params: {
       if (iframe.parentNode) document.body.removeChild(iframe);
     }, 1500);
   }, 450);
+  return true;
+}
+
+export function printOrdersTable(params: {
+  orders: Order[];
+  company: CompanySettings;
+  dateFilterLabel: string;
+  searchQuery?: string;
+  lang: Lang;
+}): void {
+  const html = buildOrdersPrintHtml(params);
+  const stamp = new Date().toISOString().slice(0, 10);
+  printOrdersHtmlDirect(html, `SheVeils-Orders-${stamp}`);
 }
 
 export async function shareOrdersPrintSheetNative(params: {

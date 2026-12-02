@@ -25,6 +25,7 @@ import {
 } from '@/lib/format';
 import { getTelHref } from '@/lib/phone';
 import { copyTextNativeOrWeb } from '@/lib/native';
+import { triggerHaptic } from '@/lib/haptics';
 import {
   useOrderEvents,
   useSettleOrderPayment,
@@ -88,22 +89,28 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
 
   const copy = async (text: string, customToast?: string) => {
     const ok = await copyTextNativeOrWeb(text);
-    if (ok) showToast(customToast || t('copied'));
+    if (ok) {
+      triggerHaptic('success');
+      showToast(customToast || t('copied'));
+    }
   };
 
   // 0ms Optimistic status update
   const handleStatusClick = (next: OrderStatus) => {
     if (next === 'cancelled') {
+      triggerHaptic('warning');
       setShowCancelPicker(true);
       return;
     }
     if (next === 'delivered' && dueAmount > 0) {
+      triggerHaptic('light');
       setPartialModeOpen(false);
       setCodInput(codCollected > 0 ? String(codCollected) : '');
       setSettlementTrigger('delivered');
       return;
     }
 
+    triggerHaptic('success');
     showToast(lang === 'bn' ? 'স্ট্যাটাস আপডেট হয়েছে' : 'Status updated');
     updateStatus.mutate(
       {
@@ -119,6 +126,7 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
 
   const handleConfirmCancel = (reasonLabel: string) => {
     setShowCancelPicker(false);
+    triggerHaptic('warning');
     showToast(lang === 'bn' ? 'অর্ডার ক্যানসেল হয়েছে' : 'Order cancelled');
     updateStatus.mutate(
       {
@@ -140,6 +148,7 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
         showToast(lang === 'bn' ? 'ইতিমধ্যে সম্পূর্ণ পরিশোধিত' : 'Already fully paid');
         return;
       }
+      triggerHaptic('light');
       setPartialModeOpen(false);
       setCodInput(codCollected > 0 ? String(codCollected) : '');
       setSettlementTrigger('paid');
@@ -147,6 +156,7 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
     }
 
     if (ps === 'partial') {
+      triggerHaptic('light');
       setPartialModeOpen(true);
       setCodInput(codCollected > 0 ? String(codCollected) : '');
       setSettlementTrigger('paid');
@@ -154,6 +164,7 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
     }
 
     // unpaid reset
+    triggerHaptic('light');
     setAdvInput('0');
     setAdvMethod('cod');
     showToast(lang === 'bn' ? 'আনপেইড হিসেবে আপডেট হয়েছে' : 'Marked as Unpaid');
@@ -176,6 +187,7 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
     const markDelivered = settlementTrigger === 'delivered';
     setSettlementTrigger(null);
     setPartialModeOpen(false);
+    triggerHaptic('success');
     showToast(
       markDelivered
         ? lang === 'bn'
@@ -215,6 +227,7 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
     const markDelivered = settlementTrigger === 'delivered';
     setSettlementTrigger(null);
     setPartialModeOpen(false);
+    triggerHaptic('success');
     showToast(lang === 'bn' ? 'আংশিক পেমেন্ট সেভ হয়েছে' : 'Partial payment saved');
     settlePayment.mutate(
       {
@@ -236,6 +249,7 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
     const markDelivered = settlementTrigger === 'delivered';
     setSettlementTrigger(null);
     setPartialModeOpen(false);
+    triggerHaptic('success');
     showToast(
       markDelivered
         ? lang === 'bn'
@@ -265,6 +279,7 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
     const num = Math.min(Math.max(0, Number(nextAdvRaw) || 0), order.total);
     setAdvInput(String(num));
     if (num === advancePaid && nextMethod === (order.advance_method || 'cod')) return;
+    triggerHaptic('success');
     showToast(lang === 'bn' ? 'অগ্রিম পেমেন্ট আপডেট হয়েছে' : 'Advance payment updated');
     settlePayment.mutate(
       {
@@ -881,6 +896,7 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
           <button
             type="button"
             onClick={() => {
+              triggerHaptic('warning');
               onClose();
               onDelete(order);
             }}

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useQueryClient, type InfiniteData } from '@tanstack/react-query';
 import {
@@ -6,7 +6,6 @@ import {
   Printer,
   RotateCcw,
   Search,
-  Share2,
   Trash2,
   X,
 } from 'lucide-react';
@@ -29,13 +28,17 @@ import { OrderCard } from '@/components/OrderCard';
 import { OrderDetailModal } from '@/components/OrderDetailModal';
 import {
   buildOrdersPrintHtml,
+  hasNativePrintBridge,
   printOrdersTable,
   shareOrdersPrintSheetNative,
 } from '@/lib/printOrders';
 import { exportOrdersCSV } from '@/lib/exportData';
 import { isNativeApp } from '@/lib/native';
+import { triggerHaptic } from '@/lib/haptics';
 import { fmtBDT, formatDateShort } from '@/lib/format';
 import type { Order, OrderSource, OrderStatus } from '@/types';
+
+const NativePrintPreviewModal = lazy(() => import('@/components/NativePrintPreviewModal'));
 
 const DEFAULT_COMPANY = {
   name: 'SheVeils',
@@ -157,6 +160,7 @@ export const OrdersPage: React.FC = () => {
   };
 
   const handleDeleteOrder = (order: Order) => {
+    triggerHaptic('warning');
     softDeleteOrder.mutate(order.id, {
       onError: (err) => {
         showToast((err as Error).message, { variant: 'error' });
@@ -185,7 +189,8 @@ export const OrdersPage: React.FC = () => {
   };
 
   const handleEditOrder = (order: Order) => {
-    navigate('/', { state: { editOrder: order } });
+    triggerHaptic('light');
+    navigate('/new', { state: { editOrder: order } });
   };
 
   const ordersToPrint = useMemo(() => {
@@ -202,13 +207,14 @@ export const OrdersPage: React.FC = () => {
     return t('all_orders');
   }, [dateFilter, t]);
 
-  // Direct A4 Portrait Print on Web; In-app Print Preview + Chrome Share on Android APK
+  // Direct A4 Portrait Print (Android PrintManager on APK, window.print on Web; Preview Modal fallback if bridge absent)
   const handleDirectPrint = () => {
+    triggerHaptic('light');
     if (ordersToPrint.length === 0) {
       showToast(t('no_orders'), { variant: 'info' });
       return;
     }
-    if (isNativeApp()) {
+    if (isNativeApp() && !hasNativePrintBridge()) {
       const html = buildOrdersPrintHtml({
         orders: ordersToPrint,
         company,
@@ -244,6 +250,7 @@ export const OrdersPage: React.FC = () => {
 
   // Export Excel-ready UTF-8 CSV (with BOM for Bangla & Formula Phone formatting)
   const handleExportExcel = async () => {
+    triggerHaptic('light');
     if (ordersToPrint.length === 0) {
       showToast(t('no_orders'), { variant: 'info' });
       return;
@@ -251,6 +258,7 @@ export const OrdersPage: React.FC = () => {
     try {
       const stamp = new Date().toISOString().slice(0, 10);
       const result = await exportOrdersCSV(ordersToPrint, `sheveils_orders_${stamp}.csv`);
+      triggerHaptic('success');
       showToast(
         result === 'shared'
           ? lang === 'bn'
@@ -594,60 +602,15 @@ export const OrdersPage: React.FC = () => {
         </div>
       )}
 
-      {/* Native Android Print Preview Modal */}
+      {/* Lazy Native Android Print Preview Modal */}
       {nativePrintHtml && (
-        <div
-          className="fixed inset-0 z-50 bg-black/55 backdrop-blur-sm flex items-center justify-center p-3"
-          onClick={() => setNativePrintHtml(null)}
-        >
-          <div
-            className="w-full max-w-2xl h-[86vh] glass-modal rounded-3xl p-4 flex flex-col gap-3"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between gap-2">
-              <h3 className="text-sm font-extrabold text-[var(--text)]">
-                {lang === 'bn' ? 'অর্ডার রিপোর্ট প্রিভিউ (A4)' : 'Order Report Preview (A4)'}
-              </h3>
-              <button
-                type="button"
-                onClick={() => setNativePrintHtml(null)}
-                className="w-8 h-8 rounded-full glass-sub flex items-center justify-center text-[var(--text-soft)] cursor-pointer tactile"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="flex-1 rounded-2xl overflow-hidden border border-[var(--border-subtle)] bg-white">
-              <iframe
-                title="Print Preview"
-                srcDoc={nativePrintHtml}
-                className="w-full h-full border-0"
-              />
-            </div>
-
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={handleShareNativePrint}
-                className="flex-1 py-2.5 rounded-full bg-[var(--primary)] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer tactile shadow-md"
-              >
-                <Share2 className="w-4 h-4" />
-                <span>
-                  {lang === 'bn'
-                    ? 'প্রিন্ট / Chrome-এ শেয়ার করুন'
-                    : 'Share / Open in Chrome to Print'}
-                </span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setNativePrintHtml(null)}
-                className="px-4 py-2.5 rounded-full glass-sub text-xs font-bold text-[var(--text)] cursor-pointer tactile"
-              >
-                {t('close')}
-              </button>
-            </div>
-          </div>
-        </div>
+        <Suspense fallback={null}>
+          <NativePrintPreviewModal
+            html={nativePrintHtml}
+            onClose={() => setNativePrintHtml(null)}
+            onShareFallback={handleShareNativePrint}
+          />
+        </Suspense>
       )}
     </div>
   );

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import {
   AlertTriangle,
@@ -31,6 +31,7 @@ import {
 import { computePaymentStatus, fmtBDT, formatDateShort, getProductSizes } from '@/lib/format';
 import { getMediaUrl } from '@/lib/supabase';
 import { pendingPayloadToOptimisticOrder } from '@/lib/offlineQueue';
+import { triggerHaptic } from '@/lib/haptics';
 import { ORDER_SOURCES, SourceIcon, getSourceLabel } from '@/components/SourceBadge';
 import { PreSaveSummaryModal } from '@/components/PreSaveSummaryModal';
 import { SuccessModal } from '@/components/SuccessModal';
@@ -149,6 +150,7 @@ export const NewOrderPage: React.FC = () => {
     setAutoFilledPhone(editOrder.phone || '');
   }, [editOrder]);
 
+  const lastWarnedPhoneRef = useRef<string>('');
   const { data: lookup } = useCustomerLookup(phone);
   useEffect(() => {
     if (isEditMode || !lookup?.found) return;
@@ -158,6 +160,14 @@ export const NewOrderPage: React.FC = () => {
     if (!notes.trim() && lookup.notes) setNotes(lookup.notes);
     setAutoFilledPhone(lookup.phone_norm);
   }, [address, autoFilledPhone, isEditMode, lookup, name, notes]);
+
+  useEffect(() => {
+    if (isEditMode || !lookup?.recent_7d_orders?.length) return;
+    if (lookup.phone_norm && lastWarnedPhoneRef.current !== lookup.phone_norm) {
+      lastWarnedPhoneRef.current = lookup.phone_norm;
+      triggerHaptic('warning');
+    }
+  }, [isEditMode, lookup]);
 
   const selectedProduct = useMemo(
     () => activeProducts.find((p) => p.id === selectedProductId) || activeProducts[0],
@@ -176,6 +186,7 @@ export const NewOrderPage: React.FC = () => {
   }, [productSizes, selectedSize]);
 
   const handleSelectProduct = (prodId: string) => {
+    triggerHaptic('light');
     setSelectedProductId(prodId);
     setSelectedVariant('');
     setItemQty(1);
@@ -360,6 +371,7 @@ export const NewOrderPage: React.FC = () => {
       };
 
       setShowReview(false);
+      triggerHaptic('success');
       showToast(t('order_updated'));
       navigate('/orders', { replace: true });
 
@@ -434,6 +446,7 @@ export const NewOrderPage: React.FC = () => {
 
     const instantOrder = pendingPayloadToOptimisticOrder(payload);
     setShowReview(false);
+    triggerHaptic('success');
     setSavedModal({ order: instantOrder, offlineQueued: !navigator.onLine });
     resetForm();
 
@@ -462,8 +475,9 @@ export const NewOrderPage: React.FC = () => {
           <button
             type="button"
             onClick={() => {
+              triggerHaptic('light');
               resetForm();
-              navigate('/', { replace: true, state: null });
+              navigate('/orders', { replace: true, state: null });
             }}
             className="px-3 py-1.5 rounded-full glass-card text-xs font-semibold text-[var(--text)] flex items-center gap-1 cursor-pointer tactile"
           >
@@ -491,7 +505,10 @@ export const NewOrderPage: React.FC = () => {
               <button
                 key={src.id}
                 type="button"
-                onClick={() => setSource(src.id)}
+                onClick={() => {
+                  triggerHaptic('light');
+                  setSource(src.id);
+                }}
                 title={label}
                 aria-label={label}
                 aria-pressed={active}
@@ -739,7 +756,10 @@ export const NewOrderPage: React.FC = () => {
                 <button
                   key={vr}
                   type="button"
-                  onClick={() => setSelectedVariant(vr)}
+                  onClick={() => {
+                    triggerHaptic('light');
+                    setSelectedVariant(vr);
+                  }}
                   className={`min-h-[36px] px-3.5 py-1.5 rounded-full text-xs font-bold cursor-pointer tactile ${
                     selectedVariant === vr
                       ? 'bg-[var(--primary)] text-white shadow-sm'
@@ -761,7 +781,10 @@ export const NewOrderPage: React.FC = () => {
               <button
                 key={szName}
                 type="button"
-                onClick={() => setSelectedSize(szName)}
+                onClick={() => {
+                  triggerHaptic('light');
+                  setSelectedSize(szName);
+                }}
                 className={`min-w-[44px] min-h-[38px] px-3.5 rounded-full text-xs font-bold tabular-nums cursor-pointer tactile ${
                   selectedSize === szName
                     ? 'bg-[var(--primary)] text-white shadow-sm'

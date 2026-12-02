@@ -1,4 +1,14 @@
-import type { AppSettings, Order, Product, SavedMessage, SizeOption, StaffMember } from '@/types';
+import type {
+  AppSettings,
+  Order,
+  OwnerSettings,
+  Product,
+  ProductCost,
+  SalesSummary,
+  SavedMessage,
+  SizeOption,
+  StaffMember,
+} from '@/types';
 
 const KEYS = {
   orders: 'sheveils_cache_orders_v2',
@@ -7,6 +17,9 @@ const KEYS = {
   settings: 'sheveils_cache_settings_v2',
   messages: 'sheveils_cache_messages_v2',
   staff: 'sheveils_cache_staff_v2',
+  product_costs: 'sheveils_cache_product_costs_v2',
+  owner_settings: 'sheveils_cache_owner_settings_v2',
+  today_sales: 'sheveils_cache_today_sales_v2',
 };
 
 export function readLocalJson<T>(key: keyof typeof KEYS): T | undefined {
@@ -42,6 +55,9 @@ export type LocalCachePayloadMap = {
   settings: AppSettings;
   messages: SavedMessage[];
   staff: StaffMember[];
+  product_costs: ProductCost[];
+  owner_settings: OwnerSettings;
+  today_sales: SalesSummary;
 };
 
 export function readCachedOrdersSnapshot(): Order[] | undefined {

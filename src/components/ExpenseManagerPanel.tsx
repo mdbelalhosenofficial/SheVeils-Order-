@@ -5,6 +5,7 @@ import { useI18n } from '@/i18n';
 import { useToast } from '@/hooks/useToast';
 import { useOwnerSettings } from '@/hooks/useAppData';
 import { supabase } from '@/lib/supabase';
+import { triggerHaptic } from '@/lib/haptics';
 import {
   EXPENSE_CATEGORIES,
   filterExpensesByRange,
@@ -136,6 +137,7 @@ export const ExpenseManagerPanel: React.FC<ExpenseManagerPanelProps> = ({
       }
 
       await persistEntries(nextEntries);
+      triggerHaptic('success');
       resetForm();
       showToast(
         editingId
@@ -154,6 +156,7 @@ export const ExpenseManagerPanel: React.FC<ExpenseManagerPanelProps> = ({
   };
 
   const handleEdit = (entry: ExpenseEntry) => {
+    triggerHaptic('light');
     setEditingId(entry.id);
     setDate(entry.date || todayStr);
     setCategory(entry.category || 'other');
@@ -162,6 +165,7 @@ export const ExpenseManagerPanel: React.FC<ExpenseManagerPanelProps> = ({
   };
 
   const handleDelete = async (id: string) => {
+    triggerHaptic('warning');
     setSaving(true);
     try {
       const nextEntries = allEntries.filter((e) => e.id !== id);
@@ -343,7 +347,10 @@ export const ExpenseManagerPanel: React.FC<ExpenseManagerPanelProps> = ({
                     </button>
                     <button
                       type="button"
-                      onClick={() => setConfirmDeleteId(entry.id)}
+                      onClick={() => {
+                        triggerHaptic('warning');
+                        setConfirmDeleteId(entry.id);
+                      }}
                       title={t('delete')}
                       className="w-7 h-7 rounded-xl bg-red-500/12 text-[var(--danger)] flex items-center justify-center cursor-pointer tactile"
                     >

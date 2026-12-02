@@ -416,10 +416,14 @@ export function useProductCosts() {
     queryKey: ['product_costs'],
     enabled: isOwner && isSupabaseConfigured,
     staleTime: CATALOG_STALE_MS,
+    initialData: () => readLocalJson<ProductCost[]>('product_costs'),
+    initialDataUpdatedAt: 0,
     queryFn: async () => {
       const { data, error } = await supabase.from('product_costs').select('product_id, cost');
       if (error) throw error;
-      return (data || []) as ProductCost[];
+      const rows = (data || []) as ProductCost[];
+      writeLocalJson('product_costs', rows);
+      return rows;
     },
   });
 }
@@ -430,6 +434,8 @@ export function useOwnerSettings() {
     queryKey: ['owner_settings'],
     enabled: isOwner && isSupabaseConfigured,
     staleTime: CATALOG_STALE_MS,
+    initialData: () => readLocalJson<OwnerSettings>('owner_settings'),
+    initialDataUpdatedAt: 0,
     queryFn: async (): Promise<OwnerSettings> => {
       const { data, error } = await supabase
         .from('owner_settings')
@@ -437,12 +443,13 @@ export function useOwnerSettings() {
         .eq('id', 1)
         .maybeSingle();
       if (error) throw error;
-      return (
+      const res: OwnerSettings =
         (data as OwnerSettings | null) || {
           id: 1,
           expense: { adDailyUsd: 10, usdRate: 150, wages: [] },
-        }
-      );
+        };
+      writeLocalJson('owner_settings', res);
+      return res;
     },
   });
 }
@@ -577,17 +584,11 @@ export function useOrdersInfinite(params: OrdersQueryParams) {
   });
 }
 
-// Prefetch core catalog, default orders, and analytics immediately on login/app open
+// Prefetch core catalog, default orders, and analytics in parallel immediately on login/app open
 let prefetchedForUid: string | null = null;
 export function prefetchCriticalData(qc: QueryClient, userId: string, isOwner: boolean): void {
   if (!isSupabaseConfigured || !userId || prefetchedForUid === userId) return;
   prefetchedForUid = userId;
-
-  void qc.prefetchQuery({ queryKey: ['products'], queryFn: fetchProductsQuery, staleTime: CATALOG_STALE_MS });
-  void qc.prefetchQuery({ queryKey: ['sizes'], queryFn: fetchSizesQuery, staleTime: CATALOG_STALE_MS });
-  void qc.prefetchQuery({ queryKey: ['settings'], queryFn: fetchSettingsQuery, staleTime: CATALOG_STALE_MS });
-  void qc.prefetchQuery({ queryKey: ['saved_messages'], queryFn: fetchSavedMessagesQuery, staleTime: CATALOG_STALE_MS });
-  void qc.prefetchQuery({ queryKey: ['staff_list'], queryFn: fetchStaffListQuery, staleTime: CATALOG_STALE_MS });
 
   const defaultParams: OrdersQueryParams = {
     search: '',
@@ -595,40 +596,73 @@ export function prefetchCriticalData(qc: QueryClient, userId: string, isOwner: b
     statusFilter: 'all',
     sourceFilter: 'all',
   };
-  void qc.prefetchInfiniteQuery({
-    queryKey: ['orders', '', 'all', 'all', 'all'],
-    initialPageParam: 0,
-    queryFn: ({ pageParam = 0 }) => fetchOrdersPage(defaultParams, Number(pageParam) || 0),
-    getNextPageParam: (lastPage: { nextPage?: number }) => lastPage.nextPage,
-    staleTime: 30_000,
-  });
 
   const now = new Date();
   const monthStart = new Date(now.getFullYear(), now.getMonth(), 1).toISOString();
   const nowIso = now.toISOString();
-  void qc.prefetchQuery({
-    queryKey: ['sales_summary', monthStart, nowIso],
-    queryFn: async () => {
-      const { data, error } = await supabase.rpc('sales_summary', {
-        p_from: monthStart,
-        p_to: nowIso,
-      });
-      if (error) throw error;
-      return data as SalesSummary;
-    },
-  });
+
+  const tasks: Array<Promise<unknown>> = [
+    qc.prefetchQuery({ queryKey: ['products'], queryFn: fetchProductsQuery, staleTime: CATALOG_STALE_MS }),
+    qc.prefetchQuery({ queryKey: ['sizes'], queryFn: fetchSizesQuery, staleTime: CATALOG_STALE_MS }),
+    qc.prefetchQuery({ queryKey: ['settings'], queryFn: fetchSettingsQuery, staleTime: CATALOG_STALE_MS }),
+    qc.prefetchQuery({ queryKey: ['saved_messages'], queryFn: fetchSavedMessagesQuery, staleTime: CATALOG_STALE_MS }),
+    qc.prefetchQuery({ queryKey: ['staff_list'], queryFn: fetchStaffListQuery, staleTime: CATALOG_STALE_MS }),
+    qc.prefetchInfiniteQuery({
+      queryKey: ['orders', '', 'all', 'all', 'all'],
+      initialPageParam: 0,
+      queryFn: ({ pageParam = 0 }) => fetchOrdersPage(defaultParams, Number(pageParam) || 0),
+      getNextPageParam: (lastPage: { nextPage?: number }) => lastPage.nextPage,
+      staleTime: 30_000,
+    }),
+    qc.prefetchQuery({
+      queryKey: ['sales_summary', monthStart, nowIso],
+      queryFn: async () => {
+        const { data, error } = await supabase.rpc('sales_summary', {
+          p_from: monthStart,
+          p_to: nowIso,
+        });
+        if (error) throw error;
+        return data as SalesSummary;
+      },
+    }),
+  ];
 
   if (isOwner) {
-    void qc.prefetchQuery({
-      queryKey: ['product_costs'],
-      queryFn: async () => {
-        const { data, error } = await supabase.from('product_costs').select('product_id, cost');
-        if (error) throw error;
-        return (data || []) as ProductCost[];
-      },
-      staleTime: CATALOG_STALE_MS,
-    });
+    tasks.push(
+      qc.prefetchQuery({
+        queryKey: ['product_costs'],
+        queryFn: async () => {
+          const { data, error } = await supabase.from('product_costs').select('product_id, cost');
+          if (error) throw error;
+          const rows = (data || []) as ProductCost[];
+          writeLocalJson('product_costs', rows);
+          return rows;
+        },
+        staleTime: CATALOG_STALE_MS,
+      }),
+      qc.prefetchQuery({
+        queryKey: ['owner_settings'],
+        queryFn: async (): Promise<OwnerSettings> => {
+          const { data, error } = await supabase
+            .from('owner_settings')
+            .select('id, expense')
+            .eq('id', 1)
+            .maybeSingle();
+          if (error) throw error;
+          const res: OwnerSettings =
+            (data as OwnerSettings | null) || {
+              id: 1,
+              expense: { adDailyUsd: 10, usdRate: 150, wages: [] },
+            };
+          writeLocalJson('owner_settings', res);
+          return res;
+        },
+        staleTime: CATALOG_STALE_MS,
+      }),
+    );
   }
+
+  void Promise.all(tasks);
 }
 
 export function resetPrefetchMarker() {

@@ -21,6 +21,7 @@ import {
   getPaymentBreakdown,
 } from '@/lib/format';
 import { copyTextNativeOrWeb } from '@/lib/native';
+import { triggerHaptic } from '@/lib/haptics';
 import { getTelHref } from '@/lib/phone';
 import { SourceIcon, getSourceLabel } from './SourceBadge';
 
@@ -121,13 +122,17 @@ export const OrderCard: React.FC<OrderCardProps> = ({
   const handleCopyPhone = async (e: React.MouseEvent) => {
     e.stopPropagation();
     const ok = await copyTextNativeOrWeb(order.phone);
-    if (ok) showToast(t('copied'));
+    if (ok) {
+      triggerHaptic('success');
+      showToast(t('copied'));
+    }
   };
 
   const handleCopyCourier = async (e: React.MouseEvent) => {
     e.stopPropagation();
     const ok = await copyTextNativeOrWeb(formatCourierCopyText(order));
     if (ok) {
+      triggerHaptic('success');
       showToast(lang === 'bn' ? 'কুরিয়ার ঠিকানা কপি হয়েছে!' : 'Courier address copied!');
     }
   };
@@ -317,7 +322,10 @@ export const OrderCard: React.FC<OrderCardProps> = ({
                 type="button"
                 title={t('delete')}
                 aria-label={t('delete')}
-                onClick={() => onDelete(order)}
+                onClick={() => {
+                  triggerHaptic('warning');
+                  onDelete(order);
+                }}
                 className="w-7 h-7 rounded-xl bg-red-500/12 border border-red-500/20 text-[var(--danger)] flex items-center justify-center cursor-pointer tactile"
               >
                 <Trash2 className="w-3.5 h-3.5" />

@@ -11,6 +11,7 @@ import {
   CloudOff,
   CloudUpload,
   AlertTriangle,
+  Plus,
 } from 'lucide-react';
 import { useI18n } from '@/i18n';
 import {
@@ -25,6 +26,7 @@ import {
 import { useQueryClient } from '@tanstack/react-query';
 import { useToast } from '@/hooks/useToast';
 import { isNativeApp, subscribeNativeKeyboard } from '@/lib/native';
+import { triggerHaptic } from '@/lib/haptics';
 import { SyncStatusModal } from './SyncStatusModal';
 
 function isTextInputElement(el: EventTarget | null): boolean {
@@ -140,6 +142,7 @@ export const Layout: React.FC = () => {
   const SyncIcon = syncBadge.Icon;
 
   const handleRefresh = async () => {
+    triggerHaptic('light');
     await syncNow();
     await qc.invalidateQueries();
     showToast(lang === 'bn' ? 'রিফ্রেশ হয়েছে' : 'Refreshed');
@@ -147,7 +150,7 @@ export const Layout: React.FC = () => {
 
   return (
     <div className="min-h-full flex flex-col text-[var(--text)]">
-      {/* Liquid Glass Top Header with Native Safe-Area Top Padding */}
+      {/* Liquid Glass Top Header with Settings Gear Button & Native Safe-Area Top Padding */}
       <header
         className={`sticky top-0 z-30 glass-panel border-x-0 border-t-0 rounded-none px-3.5 pb-2 flex items-center justify-between gap-2 ${
           native
@@ -155,16 +158,24 @@ export const Layout: React.FC = () => {
             : 'pt-[max(env(safe-area-inset-top),8px)]'
         }`}
       >
-        <div className="flex items-center min-w-0">
+        <NavLink
+          to="/"
+          end
+          onClick={() => triggerHaptic('light')}
+          className="flex items-center min-w-0 cursor-pointer"
+        >
           <span className="text-[21px] font-extrabold tracking-tight whitespace-nowrap select-none">
             <span className="text-[var(--primary)]">She</span>Veils
           </span>
-        </div>
+        </NavLink>
 
         <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
-            onClick={() => setSyncModalOpen(true)}
+            onClick={() => {
+              triggerHaptic('light');
+              setSyncModalOpen(true);
+            }}
             title={t('sync_status_title')}
             aria-label={t('sync_status_title')}
             className={`w-9 h-9 rounded-2xl border flex items-center justify-center relative cursor-pointer tactile ${syncBadge.cls}`}
@@ -189,13 +200,32 @@ export const Layout: React.FC = () => {
 
           <button
             type="button"
-            onClick={() => setLang(lang === 'en' ? 'bn' : 'en')}
+            onClick={() => {
+              triggerHaptic('light');
+              setLang(lang === 'en' ? 'bn' : 'en');
+            }}
             title={lang === 'en' ? 'বাংলায় পরিবর্তন করুন' : 'Switch to English'}
             aria-label={lang === 'en' ? 'Switch language to Bangla' : 'Switch language to English'}
-            className="h-9 min-w-[44px] px-3 rounded-2xl glass-sub text-xs font-extrabold text-[var(--primary)] flex items-center justify-center cursor-pointer tactile shrink-0 tracking-wide"
+            className="h-9 min-w-[42px] px-2.5 rounded-2xl glass-sub text-xs font-extrabold text-[var(--primary)] flex items-center justify-center cursor-pointer tactile shrink-0 tracking-wide"
           >
             {lang === 'en' ? 'BN' : 'EN'}
           </button>
+
+          <NavLink
+            to="/settings"
+            onClick={() => triggerHaptic('light')}
+            title={t('nav_settings')}
+            aria-label={t('nav_settings')}
+            className={({ isActive }) =>
+              `w-9 h-9 rounded-2xl flex items-center justify-center cursor-pointer tactile shrink-0 ${
+                isActive
+                  ? 'bg-[var(--primary)] text-white shadow-sm'
+                  : 'glass-sub text-[var(--text-soft)] hover:text-[var(--text)]'
+              }`
+            }
+          >
+            <Settings className="w-4 h-4" />
+          </NavLink>
         </div>
       </header>
 
@@ -232,44 +262,67 @@ export const Layout: React.FC = () => {
         <Outlet />
       </main>
 
-      {/* Floating Apple Liquid Glass Bottom Navigation Bar — Auto-hides when keyboard opens */}
+      {/* Dual-Part Floating Navigation (Left 4-Tab Pill + Right Floating Circular '+' Button) */}
       {!keyboardOpen && (
-        <nav
-          aria-label="Primary Navigation"
+        <div
           style={{ bottom: 'calc(12px + env(safe-area-inset-bottom))' }}
-          className="fixed left-3 right-3 max-w-xl mx-auto z-40 rounded-3xl glass-panel px-1.5 py-1.5 grid grid-cols-5 gap-0.5 transition-transform duration-150"
+          className="fixed left-3 right-3 max-w-xl mx-auto z-40 flex items-center gap-2.5"
         >
-          {[
-            { to: '/', label: t('nav_new'), icon: Home, end: true },
-            { to: '/orders', label: t('nav_orders'), icon: ShoppingBag },
-            { to: '/analytics', label: t('nav_analytics'), icon: BarChart3 },
-            { to: '/messages', label: t('nav_messages'), icon: MessageSquare },
-            { to: '/settings', label: t('nav_settings'), icon: Settings },
-          ].map((item) => {
-            const Icon = item.icon;
-            return (
-              <NavLink
-                key={item.to}
-                to={item.to}
-                end={item.end}
-                className={({ isActive }) =>
-                  `flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-2xl text-[10px] font-bold tactile ${
-                    isActive
-                      ? 'bg-[var(--primary)]/14 text-[var(--primary)]'
-                      : 'text-[var(--text-soft)] hover:text-[var(--text)]'
-                  }`
-                }
-              >
-                {({ isActive }) => (
-                  <>
-                    <Icon className={`w-[19px] h-[19px] ${isActive ? 'stroke-[2.4]' : 'stroke-[1.9]'}`} />
-                    <span className="truncate max-w-full px-0.5">{item.label}</span>
-                  </>
-                )}
-              </NavLink>
-            );
-          })}
-        </nav>
+          <nav
+            aria-label="Primary Navigation"
+            className="flex-1 rounded-full glass-panel px-1.5 py-1.5 grid grid-cols-4 gap-0.5"
+          >
+            {[
+              { to: '/', label: t('nav_home'), icon: Home, end: true },
+              { to: '/orders', label: t('nav_orders'), icon: ShoppingBag },
+              { to: '/analytics', label: t('nav_analytics'), icon: BarChart3 },
+              { to: '/messages', label: t('nav_messages'), icon: MessageSquare },
+            ].map((item) => {
+              const Icon = item.icon;
+              return (
+                <NavLink
+                  key={item.to}
+                  to={item.to}
+                  end={item.end}
+                  onClick={() => triggerHaptic('light')}
+                  className={({ isActive }) =>
+                    `flex flex-col items-center justify-center gap-0.5 py-1.5 px-1 rounded-full text-[10px] font-bold tactile ${
+                      isActive
+                        ? 'bg-[var(--primary)]/16 text-[var(--primary)]'
+                        : 'text-[var(--text-soft)] hover:text-[var(--text)]'
+                    }`
+                  }
+                >
+                  {({ isActive }) => (
+                    <>
+                      <Icon
+                        className={`w-[19px] h-[19px] ${
+                          isActive ? 'stroke-[2.4]' : 'stroke-[1.9]'
+                        }`}
+                      />
+                      <span className="truncate max-w-full px-0.5">{item.label}</span>
+                    </>
+                  )}
+                </NavLink>
+              );
+            })}
+          </nav>
+
+          {/* Standalone Floating Circular '+' New Order Button */}
+          <NavLink
+            to="/new"
+            onClick={() => triggerHaptic('light')}
+            title={t('nav_new')}
+            aria-label={t('nav_new')}
+            className={({ isActive }) =>
+              `w-14 h-14 rounded-full bg-gradient-to-br from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white flex items-center justify-center shrink-0 shadow-lg shadow-blue-600/35 border border-white/30 tactile ${
+                isActive ? 'ring-3 ring-blue-400/50 scale-105' : ''
+              }`
+            }
+          >
+            <Plus className="w-7 h-7 stroke-[2.5]" />
+          </NavLink>
+        </div>
       )}
 
       <SyncStatusModal

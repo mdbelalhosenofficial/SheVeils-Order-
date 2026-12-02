@@ -3,6 +3,11 @@ import type { Session, User } from '@supabase/supabase-js';
 import { isSupabaseConfigured, supabase } from '@/lib/supabase';
 import type { StaffMember } from '@/types';
 
+interface CachedUserSnapshot {
+  id: string;
+  email?: string;
+}
+
 interface AuthContextValue {
   session: Session | null;
   user: User | null;
@@ -17,6 +22,18 @@ interface AuthContextValue {
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 const STAFF_CACHE_KEY = 'sheveils_staff_profile_v1';
+const USER_CACHE_KEY = 'sheveils_auth_user_v1';
+
+function readCachedUser(): CachedUserSnapshot | null {
+  try {
+    const raw = localStorage.getItem(USER_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as CachedUserSnapshot;
+    return parsed?.id ? parsed : null;
+  } catch {
+    return null;
+  }
+}
 
 function readCachedStaff(userId?: string): StaffMember | null {
   if (!userId) return null;
@@ -30,41 +47,82 @@ function readCachedStaff(userId?: string): StaffMember | null {
   }
 }
 
+function readInitialAuthCache(): {
+  user: User | null;
+  staff: StaffMember | null;
+} {
+  if (!isSupabaseConfigured) return { user: null, staff: null };
+  const cachedUser = readCachedUser();
+  if (!cachedUser) return { user: null, staff: null };
+  const cachedStaff = readCachedStaff(cachedUser.id);
+  if (!cachedStaff) return { user: null, staff: null };
+  return {
+    user: { id: cachedUser.id, email: cachedUser.email || '' } as User,
+    staff: cachedStaff,
+  };
+}
+
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const initialCache = readInitialAuthCache();
+
   const [session, setSession] = useState<Session | null>(null);
-  const [staff, setStaff] = useState<StaffMember | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [cachedUser, setCachedUser] = useState<User | null>(initialCache.user);
+  const [staff, setStaff] = useState<StaffMember | null>(initialCache.staff);
+  const [loading, setLoading] = useState<boolean>(() =>
+    isSupabaseConfigured ? !(initialCache.user && initialCache.staff) : false,
+  );
   const [authError, setAuthError] = useState<string | null>(null);
 
-  const loadStaffProfile = useCallback(async (uid: string) => {
-    const cached = readCachedStaff(uid);
-    if (cached) setStaff(cached);
-
-    const { data, error } = await supabase
-      .from('staff')
-      .select('id, name, role, created_at')
-      .eq('id', uid)
-      .maybeSingle();
-
-    if (error) {
-      setAuthError(error.message);
-      return;
-    }
-
-    if (!data) {
-      setAuthError('এই অ্যাকাউন্টটি staff টেবিলে যোগ করা হয়নি। Owner-কে add_staff.sql চালাতে বলুন।');
-      setStaff(null);
-      return;
-    }
-
-    setAuthError(null);
-    setStaff(data as StaffMember);
+  const persistAuthCache = useCallback((u: User, s: StaffMember) => {
     try {
-      localStorage.setItem(STAFF_CACHE_KEY, JSON.stringify(data));
+      localStorage.setItem(USER_CACHE_KEY, JSON.stringify({ id: u.id, email: u.email || '' }));
+      localStorage.setItem(STAFF_CACHE_KEY, JSON.stringify(s));
     } catch {
       // ignore
     }
   }, []);
+
+  const clearAuthCache = useCallback(() => {
+    setCachedUser(null);
+    try {
+      localStorage.removeItem(STAFF_CACHE_KEY);
+      localStorage.removeItem(USER_CACHE_KEY);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const loadStaffProfile = useCallback(
+    async (authUser: User) => {
+      const cached = readCachedStaff(authUser.id);
+      if (cached) setStaff(cached);
+
+      const { data, error } = await supabase
+        .from('staff')
+        .select('id, name, role, created_at')
+        .eq('id', authUser.id)
+        .maybeSingle();
+
+      if (error) {
+        setAuthError(error.message);
+        return;
+      }
+
+      if (!data) {
+        setAuthError('এই অ্যাকাউন্টটি staff টেবিলে যোগ করা হয়নি। Owner-কে add_staff.sql চালাতে বলুন।');
+        setStaff(null);
+        clearAuthCache();
+        return;
+      }
+
+      const staffRow = data as StaffMember;
+      setAuthError(null);
+      setStaff(staffRow);
+      setCachedUser(authUser);
+      persistAuthCache(authUser, staffRow);
+    },
+    [clearAuthCache, persistAuthCache],
+  );
 
   useEffect(() => {
     if (!isSupabaseConfigured) {
@@ -75,7 +133,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     let mounted = true;
     const safetyTimer = window.setTimeout(() => {
       if (mounted) setLoading(false);
-    }, 5000);
+    }, 4500);
 
     supabase.auth
       .getSession()
@@ -83,15 +141,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (!mounted) return;
         setSession(data.session);
         if (data.session?.user) {
+          setCachedUser(data.session.user);
           const cached = readCachedStaff(data.session.user.id);
           if (cached) {
             setStaff(cached);
             setLoading(false);
           }
-          loadStaffProfile(data.session.user.id).finally(() => {
+          loadStaffProfile(data.session.user).finally(() => {
             if (mounted) setLoading(false);
           });
         } else {
+          setStaff(null);
+          clearAuthCache();
           setLoading(false);
         }
       })
@@ -103,15 +164,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (!mounted) return;
       setSession(nextSession);
       if (nextSession?.user) {
-        loadStaffProfile(nextSession.user.id);
+        setCachedUser(nextSession.user);
+        void loadStaffProfile(nextSession.user);
       } else {
         setStaff(null);
         setAuthError(null);
-        try {
-          localStorage.removeItem(STAFF_CACHE_KEY);
-        } catch {
-          // ignore
-        }
+        clearAuthCache();
       }
     });
 
@@ -120,7 +178,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       window.clearTimeout(safetyTimer);
       sub.subscription.unsubscribe();
     };
-  }, [loadStaffProfile]);
+  }, [clearAuthCache, loadStaffProfile]);
 
   const signIn = async (email: string, password: string) => {
     setAuthError(null);
@@ -129,7 +187,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return { error: error.message };
     }
     if (data.user) {
-      await loadStaffProfile(data.user.id);
+      setCachedUser(data.user);
+      await loadStaffProfile(data.user);
     }
     return { error: null };
   };
@@ -138,8 +197,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     await supabase.auth.signOut();
     setStaff(null);
     setSession(null);
+    clearAuthCache();
     try {
-      localStorage.removeItem(STAFF_CACHE_KEY);
       const { clearAllLocalCaches } = await import('@/lib/localCache');
       const { resetPrefetchMarker } = await import('./useAppData');
       clearAllLocalCaches();
@@ -150,8 +209,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const refreshProfile = async () => {
-    if (session?.user?.id) {
-      await loadStaffProfile(session.user.id);
+    const activeUser = session?.user ?? cachedUser;
+    if (activeUser?.id) {
+      await loadStaffProfile(activeUser);
     }
   };
 
@@ -159,7 +219,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     <AuthContext.Provider
       value={{
         session,
-        user: session?.user ?? null,
+        user: session?.user ?? cachedUser,
         staff,
         isOwner: staff?.role === 'owner',
         loading,

@@ -33,11 +33,12 @@ jobs:
 
       - name: Add and sync Capacitor Android
         run: |
-          npm install @capacitor/core @capacitor/cli @capacitor/android --legacy-peer-deps
+          npm install @capacitor/core @capacitor/cli @capacitor/android @capacitor/filesystem @capacitor/share @capacitor/status-bar @capacitor/keyboard @capacitor/haptics --legacy-peer-deps
           if [ ! -d "android" ]; then
             npx cap add android
           fi
           npx cap sync android
+          node scripts/patch-android-print.mjs
 
       - name: Build & Sign Android APK
         working-directory: android

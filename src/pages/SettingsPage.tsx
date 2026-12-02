@@ -31,6 +31,7 @@ import {
   uploadProductThumbnail,
 } from '@/lib/image';
 import { exportFullBackup } from '@/lib/exportData';
+import { triggerHaptic } from '@/lib/haptics';
 import { fmtBDT, getProductSizes } from '@/lib/format';
 import { PWAInstallButton } from '@/components/PWAInstallButton';
 import { ExpenseManagerPanel } from '@/components/ExpenseManagerPanel';
@@ -385,6 +386,7 @@ export const SettingsPage: React.FC = () => {
 
   const handleDeleteProduct = async (prod: Product) => {
     if (!isOwner) return;
+    triggerHaptic('warning');
     setBusy(true);
     try {
       const { error } = await supabase.from('products').delete().eq('id', prod.id);
@@ -467,6 +469,7 @@ export const SettingsPage: React.FC = () => {
 
   const handleDeleteSize = async (sizeName: string) => {
     if (!isOwner) return;
+    triggerHaptic('warning');
     try {
       const { error } = await supabase.from('sizes').delete().eq('name', sizeName);
       if (error) throw error;
@@ -910,7 +913,10 @@ export const SettingsPage: React.FC = () => {
                       <div className="flex items-center gap-1 shrink-0">
                         <button
                           type="button"
-                          onClick={() => handleToggleProductActive(prod)}
+                          onClick={() => {
+                            triggerHaptic('light');
+                            handleToggleProductActive(prod);
+                          }}
                           className={`px-2 py-1 rounded-full text-[10px] font-bold cursor-pointer tactile ${
                             prod.active !== false
                               ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
@@ -921,7 +927,11 @@ export const SettingsPage: React.FC = () => {
                         </button>
                         <button
                           type="button"
-                          onClick={() => (isEditing ? setEditingProdId(null) : startEditProduct(prod))}
+                          onClick={() => {
+                            triggerHaptic('light');
+                            if (isEditing) setEditingProdId(null);
+                            else startEditProduct(prod);
+                          }}
                           title={t('edit')}
                           className="w-7 h-7 rounded-xl glass-card text-[var(--primary)] flex items-center justify-center cursor-pointer tactile"
                         >
@@ -929,9 +939,10 @@ export const SettingsPage: React.FC = () => {
                         </button>
                         <button
                           type="button"
-                          onClick={() =>
-                            setConfirmDeleteProdId(isConfirmDelete ? null : prod.id)
-                          }
+                          onClick={() => {
+                            triggerHaptic('warning');
+                            setConfirmDeleteProdId(isConfirmDelete ? null : prod.id);
+                          }}
                           title={t('delete')}
                           className="w-7 h-7 rounded-xl bg-red-500/12 text-[var(--danger)] flex items-center justify-center cursor-pointer tactile"
                         >

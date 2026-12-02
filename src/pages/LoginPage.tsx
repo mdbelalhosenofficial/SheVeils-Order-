@@ -17,6 +17,7 @@ import { useI18n } from '@/i18n';
 import { useTheme } from '@/hooks/useTheme';
 import { isSupabaseConfigured } from '@/lib/supabase';
 import { isNativeApp } from '@/lib/native';
+import { triggerHaptic } from '@/lib/haptics';
 
 export const LoginPage: React.FC = () => {
   const { user, staff, loading, authError, signIn } = useAuth();
@@ -37,6 +38,7 @@ export const LoginPage: React.FC = () => {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    triggerHaptic('light');
     if (!isSupabaseConfigured) {
       setErrorMsg(
         lang === 'bn'
@@ -49,7 +51,10 @@ export const LoginPage: React.FC = () => {
     setErrorMsg(null);
     const res = await signIn(email.trim(), password);
     if (res.error) {
+      triggerHaptic('warning');
       setErrorMsg(res.error);
+    } else {
+      triggerHaptic('success');
     }
     setSubmitting(false);
   };
@@ -57,16 +62,22 @@ export const LoginPage: React.FC = () => {
   const displayError = errorMsg || authError;
 
   return (
-    <div className="min-h-full overflow-y-auto flex flex-col items-center justify-center p-4 py-16 text-[var(--text)] relative">
-      {/* Top-Right Compact Frosted Controls */}
+    <div className="min-h-[100dvh] w-full flex flex-col items-center justify-center p-4 overflow-y-auto text-[var(--text)] relative">
+      {/* Top-Right Corner Compact Frosted Controls */}
       <div
-        className={`fixed top-3 right-3 z-20 flex items-center gap-2 ${
-          native ? 'pt-[max(env(safe-area-inset-top),24px)]' : 'pt-[env(safe-area-inset-top)]'
-        }`}
+        style={{
+          top: native
+            ? 'max(env(safe-area-inset-top), 24px)'
+            : 'max(env(safe-area-inset-top), 16px)',
+        }}
+        className="fixed right-4 z-20 flex items-center gap-2"
       >
         <button
           type="button"
-          onClick={() => setLang(lang === 'en' ? 'bn' : 'en')}
+          onClick={() => {
+            triggerHaptic('light');
+            setLang(lang === 'en' ? 'bn' : 'en');
+          }}
           title={lang === 'en' ? 'বাংলায় পরিবর্তন করুন' : 'Switch to English'}
           aria-label={lang === 'en' ? 'Switch language to Bangla' : 'Switch language to English'}
           className="h-9 min-w-[44px] px-3 rounded-2xl glass-panel text-xs font-extrabold text-[var(--primary)] flex items-center justify-center cursor-pointer tactile"
@@ -76,7 +87,10 @@ export const LoginPage: React.FC = () => {
 
         <button
           type="button"
-          onClick={toggleTheme}
+          onClick={() => {
+            triggerHaptic('light');
+            toggleTheme();
+          }}
           aria-label="Toggle Theme"
           className="w-9 h-9 rounded-2xl glass-panel flex items-center justify-center text-[var(--text-soft)] cursor-pointer tactile"
         >
@@ -84,7 +98,7 @@ export const LoginPage: React.FC = () => {
         </button>
       </div>
 
-      {/* Modern Translucent Frosted Glass Login Card */}
+      {/* Vertically & Horizontally Centered Translucent Frosted Glass Login Card */}
       <div className="w-full max-w-sm bg-white/75 dark:bg-slate-900/70 backdrop-blur-2xl border border-white/60 dark:border-white/15 shadow-2xl rounded-3xl p-6 sm:p-7">
         <div className="flex flex-col items-center text-center mb-6">
           <div className="w-12 h-12 rounded-2xl bg-[var(--primary)]/12 border border-[var(--primary)]/25 backdrop-blur-md flex items-center justify-center mb-3 shadow-sm">
