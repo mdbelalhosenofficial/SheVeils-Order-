@@ -9,7 +9,6 @@ import {
   LogIn,
   Mail,
   Moon,
-  ShoppingBag,
   Sun,
 } from 'lucide-react';
 import { useAuth } from '@/hooks/useAuth';
@@ -101,8 +100,12 @@ export const LoginPage: React.FC = () => {
       {/* Vertically & Horizontally Centered Translucent Frosted Glass Login Card */}
       <div className="w-full max-w-sm bg-white/75 dark:bg-slate-900/70 backdrop-blur-2xl border border-white/60 dark:border-white/15 shadow-2xl rounded-3xl p-6 sm:p-7">
         <div className="flex flex-col items-center text-center mb-6">
-          <div className="w-12 h-12 rounded-2xl bg-[var(--primary)]/12 border border-[var(--primary)]/25 backdrop-blur-md flex items-center justify-center mb-3 shadow-sm">
-            <ShoppingBag className="w-6 h-6 text-[var(--primary)]" />
+          <div className="w-20 h-20 rounded-2xl overflow-hidden bg-black border border-white/25 mb-3 shadow-lg">
+            <img
+              src="/brand-logo.png"
+              alt="SheVeils"
+              className="w-full h-full object-cover"
+            />
           </div>
           <h1 className="text-3xl font-extrabold tracking-tight">
             <span className="text-[var(--primary)]">She</span>Veils

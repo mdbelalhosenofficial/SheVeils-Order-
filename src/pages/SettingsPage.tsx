@@ -10,6 +10,7 @@ import {
   Save,
   Sun,
   Trash2,
+  Vibrate,
   X,
 } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
@@ -31,7 +32,7 @@ import {
   uploadProductThumbnail,
 } from '@/lib/image';
 import { exportFullBackup } from '@/lib/exportData';
-import { triggerHaptic } from '@/lib/haptics';
+import { triggerHaptic, useHapticSetting } from '@/lib/haptics';
 import { fmtBDT, getProductSizes } from '@/lib/format';
 import { PWAInstallButton } from '@/components/PWAInstallButton';
 import { ExpenseManagerPanel } from '@/components/ExpenseManagerPanel';
@@ -51,6 +52,7 @@ function parseCommaList(raw: string): string[] {
 export const SettingsPage: React.FC = () => {
   const { lang, setLang, t } = useI18n();
   const { theme, toggleTheme } = useTheme();
+  const { hapticEnabled, toggleHaptic } = useHapticSetting();
   const { user, staff, isOwner, signOut } = useAuth();
   const { showToast } = useToast();
   const qc = useQueryClient();
@@ -511,7 +513,10 @@ export const SettingsPage: React.FC = () => {
         <div className="flex items-center justify-between gap-2">
           <button
             type="button"
-            onClick={toggleTheme}
+            onClick={() => {
+              triggerHaptic('light');
+              toggleTheme();
+            }}
             className="flex-1 py-2.5 px-3 rounded-2xl glass-sub text-xs font-bold flex items-center justify-center gap-2 cursor-pointer tactile"
           >
             {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
@@ -521,7 +526,10 @@ export const SettingsPage: React.FC = () => {
           <div className="flex glass-sub rounded-full p-1">
             <button
               type="button"
-              onClick={() => setLang('bn')}
+              onClick={() => {
+                triggerHaptic('light');
+                setLang('bn');
+              }}
               className={`px-3 py-1.5 rounded-full text-xs font-bold cursor-pointer tactile ${
                 lang === 'bn' ? 'bg-[var(--primary)] text-white' : 'text-[var(--text-soft)]'
               }`}
@@ -530,7 +538,10 @@ export const SettingsPage: React.FC = () => {
             </button>
             <button
               type="button"
-              onClick={() => setLang('en')}
+              onClick={() => {
+                triggerHaptic('light');
+                setLang('en');
+              }}
               className={`px-3 py-1.5 rounded-full text-xs font-bold cursor-pointer tactile ${
                 lang === 'en' ? 'bg-[var(--primary)] text-white' : 'text-[var(--text-soft)]'
               }`}
@@ -539,6 +550,65 @@ export const SettingsPage: React.FC = () => {
             </button>
           </div>
         </div>
+
+        {/* Haptic Vibration On/Off Toggle */}
+        <button
+          type="button"
+          role="switch"
+          aria-checked={hapticEnabled}
+          onClick={() => {
+            const next = toggleHaptic();
+            showToast(
+              next
+                ? lang === 'bn'
+                  ? 'হ্যাপটিক ভাইব্রেশন চালু হয়েছে'
+                  : 'Haptic vibration enabled'
+                : lang === 'bn'
+                  ? 'হ্যাপটিক ভাইব্রেশন বন্ধ হয়েছে'
+                  : 'Haptic vibration disabled',
+              { durationMs: 1600 },
+            );
+          }}
+          className="w-full py-2.5 px-3.5 rounded-2xl glass-sub flex items-center justify-between gap-3 cursor-pointer tactile"
+        >
+          <span className="inline-flex items-center gap-2.5 text-xs font-bold text-[var(--text)]">
+            <span
+              className={`w-7 h-7 rounded-xl flex items-center justify-center ${
+                hapticEnabled
+                  ? 'bg-[var(--primary)]/14 text-[var(--primary)]'
+                  : 'bg-slate-500/12 text-[var(--text-soft)]'
+              }`}
+            >
+              <Vibrate className="w-4 h-4" />
+            </span>
+            <span>
+              {lang === 'bn' ? 'হ্যাপটিক ভাইব্রেশন' : 'Haptic Vibration'}
+            </span>
+          </span>
+
+          <span className="inline-flex items-center gap-2 shrink-0">
+            <span
+              className={`text-[11px] font-extrabold uppercase tracking-wide ${
+                hapticEnabled ? 'text-[var(--primary)]' : 'text-[var(--text-soft)]'
+              }`}
+            >
+              {hapticEnabled
+                ? lang === 'bn'
+                  ? 'চালু (ON)'
+                  : 'ON'
+                : lang === 'bn'
+                  ? 'বন্ধ (OFF)'
+                  : 'OFF'}
+            </span>
+            <span
+              className={`w-10 h-5.5 rounded-full p-0.5 transition-colors flex items-center ${
+                hapticEnabled ? 'bg-[var(--primary)] justify-end' : 'bg-slate-400/40 dark:bg-slate-600/60 justify-start'
+              }`}
+            >
+              <span className="w-4.5 h-4.5 rounded-full bg-white shadow-sm" />
+            </span>
+          </span>
+        </button>
 
         <PWAInstallButton />
       </section>
@@ -554,7 +624,7 @@ export const SettingsPage: React.FC = () => {
             {logoUrl ? (
               <img src={logoUrl} alt={compName} className="w-full h-full object-contain" />
             ) : (
-              <span className="text-sm font-extrabold text-[var(--primary)]">SV</span>
+              <img src="/brand-logo.png" alt={compName} className="w-full h-full object-cover bg-black" />
             )}
           </div>
           {isOwner && (

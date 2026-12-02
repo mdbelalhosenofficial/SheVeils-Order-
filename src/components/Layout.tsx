@@ -162,9 +162,14 @@ export const Layout: React.FC = () => {
           to="/"
           end
           onClick={() => triggerHaptic('light')}
-          className="flex items-center min-w-0 cursor-pointer"
+          className="flex items-center gap-2 min-w-0 cursor-pointer"
         >
-          <span className="text-[21px] font-extrabold tracking-tight whitespace-nowrap select-none">
+          <img
+            src="/brand-logo.png"
+            alt="SheVeils"
+            className="w-8 h-8 rounded-xl object-cover bg-black border border-white/20 shadow-xs shrink-0"
+          />
+          <span className="text-[20px] font-extrabold tracking-tight whitespace-nowrap select-none">
             <span className="text-[var(--primary)]">She</span>Veils
           </span>
         </NavLink>

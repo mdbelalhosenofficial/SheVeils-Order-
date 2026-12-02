@@ -70,7 +70,10 @@ export const NewOrderPage: React.FC = () => {
   const editOrder = (location.state as { editOrder?: Order } | null)?.editOrder ?? null;
   const isEditMode = Boolean(editOrder);
 
-  const [source, setSource] = useState<OrderSource>('messenger');
+  const [source, setSource] = useState<OrderSource | null>(null);
+  const [sourceError, setSourceError] = useState(false);
+  const [sourceShake, setSourceShake] = useState(false);
+  const sourceSectionRef = useRef<HTMLElement | null>(null);
   const [phone, setPhone] = useState('');
   const [name, setName] = useState('');
   const [address, setAddress] = useState('');
@@ -123,6 +126,7 @@ export const NewOrderPage: React.FC = () => {
   useEffect(() => {
     if (!editOrder) return;
     setSource(editOrder.source || 'other');
+    setSourceError(false);
     setPhone(editOrder.phone || '');
     setName(editOrder.name || '');
     setAddress(editOrder.address || '');
@@ -274,7 +278,9 @@ export const NewOrderPage: React.FC = () => {
   const addrQuality = checkAddressQuality(address);
 
   const resetForm = () => {
-    setSource('messenger');
+    setSource(null);
+    setSourceError(false);
+    setSourceShake(false);
     setPhone('');
     setName('');
     setAddress('');
@@ -296,21 +302,40 @@ export const NewOrderPage: React.FC = () => {
 
   const handleOpenReview = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!source) {
+      setSourceError(true);
+      setSourceShake(false);
+      window.requestAnimationFrame(() => setSourceShake(true));
+      window.setTimeout(() => setSourceShake(false), 650);
+      triggerHaptic('warning');
+      sourceSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      showToast(
+        lang === 'bn'
+          ? 'দয়া করে অর্ডার সোর্স সিলেক্ট করুন!'
+          : 'Please select an Order Source!',
+        { variant: 'error' },
+      );
+      return;
+    }
     if (!isValidBdPhone(phone)) {
+      triggerHaptic('warning');
       showToast(t('phone_invalid'), { variant: 'error' });
       return;
     }
     if (!name.trim()) {
+      triggerHaptic('warning');
       showToast(lang === 'bn' ? 'কাস্টমারের নাম লিখুন' : 'Customer name is required', {
         variant: 'error',
       });
       return;
     }
     if (!addrQuality.valid) {
+      triggerHaptic('warning');
       showToast(t('address_short_warn'), { variant: 'error' });
       return;
     }
     if (cart.length === 0) {
+      triggerHaptic('warning');
       showToast(
         lang === 'bn' ? 'অন্তত ১টি প্রোডাক্ট অর্ডারে যোগ করুন' : 'Add at least 1 product item',
         { variant: 'error' },
@@ -321,6 +346,7 @@ export const NewOrderPage: React.FC = () => {
       const hasNew = cart.some((c) => c.kind === 'new');
       const hasRet = cart.some((c) => c.kind === 'return');
       if (!hasNew || !hasRet) {
+        triggerHaptic('warning');
         showToast(
           lang === 'bn'
             ? 'এক্সচেঞ্জ অর্ডারে অন্তত ১টি নতুন এবং ১টি ফেরত আইটেম যোগ করুন'
@@ -330,10 +356,12 @@ export const NewOrderPage: React.FC = () => {
         return;
       }
     }
+    triggerHaptic('light');
     setShowReview(true);
   };
 
   const handleFinalConfirm = () => {
+    if (!source) return;
     const itemsPayload = cart.map((it) => ({
       kind: it.kind,
       product_id: it.product_id,
@@ -487,15 +515,34 @@ export const NewOrderPage: React.FC = () => {
         </div>
       )}
 
-      {/* Order Source — Compact Icon-Only Glass Pills with Accessible Tooltips */}
-      <section className="glass-panel rounded-3xl p-3.5">
+      {/* Order Source — Mandatory Icon-Only Glass Pills (No Default Selected) */}
+      <section
+        ref={sourceSectionRef}
+        className={`glass-panel rounded-3xl p-3.5 transition-all duration-200 ${
+          sourceError && !source
+            ? 'ring-2 ring-red-500/80 border-red-500/50 bg-red-500/[0.06] shadow-[0_0_24px_-4px_rgba(239,68,68,0.28)]'
+            : ''
+        } ${sourceShake ? 'animate-shake' : ''}`}
+      >
         <div className="flex items-center justify-between mb-2">
           <span className="text-[11px] font-bold text-[var(--text-soft)] uppercase tracking-wider">
             {t('order_source')}
           </span>
-          <span className="text-[11px] font-bold text-[var(--primary)]">
-            {getSourceLabel(source, lang)}
-          </span>
+          {source ? (
+            <span className="text-[11px] font-bold text-[var(--primary)]">
+              {getSourceLabel(source, lang)}
+            </span>
+          ) : (
+            <span
+              className={`text-[11px] font-bold ${
+                sourceError
+                  ? 'text-[var(--danger)]'
+                  : 'text-rose-600 dark:text-rose-400'
+              }`}
+            >
+              Select Source *
+            </span>
+          )}
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {ORDER_SOURCES.map((src) => {
@@ -508,6 +555,8 @@ export const NewOrderPage: React.FC = () => {
                 onClick={() => {
                   triggerHaptic('light');
                   setSource(src.id);
+                  setSourceError(false);
+                  setSourceShake(false);
                 }}
                 title={label}
                 aria-label={label}
@@ -515,7 +564,9 @@ export const NewOrderPage: React.FC = () => {
                 className={`w-11 h-11 rounded-2xl flex items-center justify-center cursor-pointer tactile ${
                   active
                     ? 'glass-panel ring-2 ring-[var(--primary)] shadow-md scale-[1.06]'
-                    : 'glass-sub opacity-75 hover:opacity-100'
+                    : sourceError
+                      ? 'glass-sub border-red-400/50 opacity-90 hover:opacity-100'
+                      : 'glass-sub opacity-80 hover:opacity-100'
                 }`}
               >
                 <SourceIcon source={src.id} className="w-6 h-6" />
@@ -1080,7 +1131,7 @@ export const NewOrderPage: React.FC = () => {
         onClose={() => setShowReview(false)}
         onConfirm={handleFinalConfirm}
         submitting={false}
-        source={source}
+        source={source || 'other'}
         name={name.trim()}
         phone={phone.trim()}
         address={address.trim()}

@@ -199,3 +199,28 @@ body {
 .animate-sync-pulse {
   animation: pulse-sync 1.2s ease-in-out infinite;
 }
+
+@keyframes shake {
+  0%, 100% {
+    transform: translateX(0);
+  }
+  18% {
+    transform: translateX(-6px);
+  }
+  36% {
+    transform: translateX(6px);
+  }
+  54% {
+    transform: translateX(-4px);
+  }
+  72% {
+    transform: translateX(4px);
+  }
+  90% {
+    transform: translateX(-2px);
+  }
+}
+
+.animate-shake {
+  animation: shake 0.48s cubic-bezier(0.36, 0.07, 0.19, 0.97) both;
+}
