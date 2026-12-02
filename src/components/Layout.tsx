@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Outlet, NavLink } from 'react-router-dom';
 import {
   Home,
@@ -24,7 +24,22 @@ import {
 } from '@/hooks/useAppData';
 import { useQueryClient } from '@tanstack/react-query';
 import { useToast } from '@/hooks/useToast';
+import { isNativeApp, subscribeNativeKeyboard } from '@/lib/native';
 import { SyncStatusModal } from './SyncStatusModal';
+
+function isTextInputElement(el: EventTarget | null): boolean {
+  if (!(el instanceof HTMLElement)) return false;
+  if (el.isContentEditable) return true;
+  const tag = el.tagName;
+  if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
+  if (tag === 'INPUT') {
+    const type = (el as HTMLInputElement).type?.toLowerCase() || 'text';
+    return !['checkbox', 'radio', 'file', 'button', 'submit', 'reset', 'range', 'color'].includes(
+      type,
+    );
+  }
+  return false;
+}
 
 export const Layout: React.FC = () => {
   const { lang, setLang, t } = useI18n();
@@ -38,6 +53,70 @@ export const Layout: React.FC = () => {
   const qc = useQueryClient();
   const { showToast } = useToast();
   const [syncModalOpen, setSyncModalOpen] = useState(false);
+  const [keyboardOpen, setKeyboardOpen] = useState(false);
+
+  const blurTimerRef = useRef<number | null>(null);
+  const nativeKbRef = useRef(false);
+  const focusKbRef = useRef(false);
+  const native = isNativeApp();
+
+  useEffect(() => {
+    const updateKb = () => {
+      const vv = window.visualViewport;
+      const isCoarse =
+        typeof window.matchMedia === 'function' &&
+        window.matchMedia('(pointer: coarse)').matches;
+      const viewportShrunk =
+        Boolean(vv) &&
+        (native || isCoarse) &&
+        (vv?.height ?? window.innerHeight) < window.innerHeight * 0.78;
+      setKeyboardOpen(nativeKbRef.current || focusKbRef.current || viewportShrunk);
+    };
+
+    const unsubNative = subscribeNativeKeyboard(
+      () => {
+        nativeKbRef.current = true;
+        updateKb();
+      },
+      () => {
+        nativeKbRef.current = false;
+        focusKbRef.current = isTextInputElement(document.activeElement);
+        updateKb();
+      },
+    );
+
+    const onFocusIn = (e: FocusEvent) => {
+      if (isTextInputElement(e.target)) {
+        if (blurTimerRef.current) {
+          window.clearTimeout(blurTimerRef.current);
+          blurTimerRef.current = null;
+        }
+        focusKbRef.current = true;
+        updateKb();
+      }
+    };
+
+    const onFocusOut = () => {
+      if (blurTimerRef.current) window.clearTimeout(blurTimerRef.current);
+      blurTimerRef.current = window.setTimeout(() => {
+        focusKbRef.current = isTextInputElement(document.activeElement);
+        updateKb();
+      }, 120);
+    };
+
+    const vv = window.visualViewport;
+    document.addEventListener('focusin', onFocusIn);
+    document.addEventListener('focusout', onFocusOut);
+    vv?.addEventListener('resize', updateKb);
+
+    return () => {
+      unsubNative();
+      if (blurTimerRef.current) window.clearTimeout(blurTimerRef.current);
+      document.removeEventListener('focusin', onFocusIn);
+      document.removeEventListener('focusout', onFocusOut);
+      vv?.removeEventListener('resize', updateKb);
+    };
+  }, [native]);
 
   const syncKind = getSyncStateKind(sync);
   const syncBadge = {
@@ -68,8 +147,14 @@ export const Layout: React.FC = () => {
 
   return (
     <div className="min-h-full flex flex-col text-[var(--text)]">
-      {/* Liquid Glass Top Header — Clean Brand Wordmark Only */}
-      <header className="sticky top-0 z-30 glass-panel border-x-0 border-t-0 rounded-none px-3.5 py-2 flex items-center justify-between gap-2">
+      {/* Liquid Glass Top Header with Native Safe-Area Top Padding */}
+      <header
+        className={`sticky top-0 z-30 glass-panel border-x-0 border-t-0 rounded-none px-3.5 pb-2 flex items-center justify-between gap-2 ${
+          native
+            ? 'pt-[max(env(safe-area-inset-top),28px)]'
+            : 'pt-[max(env(safe-area-inset-top),8px)]'
+        }`}
+      >
         <div className="flex items-center min-w-0">
           <span className="text-[21px] font-extrabold tracking-tight whitespace-nowrap select-none">
             <span className="text-[var(--primary)]">She</span>Veils
@@ -107,9 +192,9 @@ export const Layout: React.FC = () => {
             onClick={() => setLang(lang === 'en' ? 'bn' : 'en')}
             title={lang === 'en' ? 'বাংলায় পরিবর্তন করুন' : 'Switch to English'}
             aria-label={lang === 'en' ? 'Switch language to Bangla' : 'Switch language to English'}
-            className="h-9 min-w-[46px] px-3 rounded-2xl glass-sub text-xs font-extrabold text-[var(--primary)] flex items-center justify-center cursor-pointer tactile shrink-0"
+            className="h-9 min-w-[44px] px-3 rounded-2xl glass-sub text-xs font-extrabold text-[var(--primary)] flex items-center justify-center cursor-pointer tactile shrink-0 tracking-wide"
           >
-            {lang === 'en' ? 'বাংলা' : 'EN'}
+            {lang === 'en' ? 'BN' : 'EN'}
           </button>
         </div>
       </header>
@@ -139,46 +224,53 @@ export const Layout: React.FC = () => {
       )}
 
       {/* Main Responsive Content Canvas */}
-      <main className="flex-1 w-full max-w-6xl mx-auto px-3 sm:px-4 pt-3 pb-[calc(86px+env(safe-area-inset-bottom))]">
+      <main
+        className={`flex-1 w-full max-w-6xl mx-auto px-3 sm:px-4 pt-3 ${
+          keyboardOpen ? 'pb-6' : 'pb-[calc(112px+env(safe-area-inset-bottom))]'
+        }`}
+      >
         <Outlet />
       </main>
 
-      {/* Floating Apple Liquid Glass Bottom Navigation Bar */}
-      <nav
-        aria-label="Primary Navigation"
-        className="fixed bottom-2.5 left-3 right-3 max-w-xl mx-auto z-40 rounded-3xl glass-panel px-1.5 py-1.5 grid grid-cols-5 gap-0.5 pb-[calc(6px+env(safe-area-inset-bottom))]"
-      >
-        {[
-          { to: '/', label: t('nav_new'), icon: Home, end: true },
-          { to: '/orders', label: t('nav_orders'), icon: ShoppingBag },
-          { to: '/analytics', label: t('nav_analytics'), icon: BarChart3 },
-          { to: '/messages', label: t('nav_messages'), icon: MessageSquare },
-          { to: '/settings', label: t('nav_settings'), icon: Settings },
-        ].map((item) => {
-          const Icon = item.icon;
-          return (
-            <NavLink
-              key={item.to}
-              to={item.to}
-              end={item.end}
-              className={({ isActive }) =>
-                `flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-2xl text-[10px] font-bold tactile ${
-                  isActive
-                    ? 'bg-[var(--primary)]/14 text-[var(--primary)]'
-                    : 'text-[var(--text-soft)] hover:text-[var(--text)]'
-                }`
-              }
-            >
-              {({ isActive }) => (
-                <>
-                  <Icon className={`w-[19px] h-[19px] ${isActive ? 'stroke-[2.4]' : 'stroke-[1.9]'}`} />
-                  <span className="truncate max-w-full px-0.5">{item.label}</span>
-                </>
-              )}
-            </NavLink>
-          );
-        })}
-      </nav>
+      {/* Floating Apple Liquid Glass Bottom Navigation Bar — Auto-hides when keyboard opens */}
+      {!keyboardOpen && (
+        <nav
+          aria-label="Primary Navigation"
+          style={{ bottom: 'calc(12px + env(safe-area-inset-bottom))' }}
+          className="fixed left-3 right-3 max-w-xl mx-auto z-40 rounded-3xl glass-panel px-1.5 py-1.5 grid grid-cols-5 gap-0.5 transition-transform duration-150"
+        >
+          {[
+            { to: '/', label: t('nav_new'), icon: Home, end: true },
+            { to: '/orders', label: t('nav_orders'), icon: ShoppingBag },
+            { to: '/analytics', label: t('nav_analytics'), icon: BarChart3 },
+            { to: '/messages', label: t('nav_messages'), icon: MessageSquare },
+            { to: '/settings', label: t('nav_settings'), icon: Settings },
+          ].map((item) => {
+            const Icon = item.icon;
+            return (
+              <NavLink
+                key={item.to}
+                to={item.to}
+                end={item.end}
+                className={({ isActive }) =>
+                  `flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-2xl text-[10px] font-bold tactile ${
+                    isActive
+                      ? 'bg-[var(--primary)]/14 text-[var(--primary)]'
+                      : 'text-[var(--text-soft)] hover:text-[var(--text)]'
+                  }`
+                }
+              >
+                {({ isActive }) => (
+                  <>
+                    <Icon className={`w-[19px] h-[19px] ${isActive ? 'stroke-[2.4]' : 'stroke-[1.9]'}`} />
+                    <span className="truncate max-w-full px-0.5">{item.label}</span>
+                  </>
+                )}
+              </NavLink>
+            );
+          })}
+        </nav>
+      )}
 
       <SyncStatusModal
         open={syncModalOpen}

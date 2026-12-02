@@ -28,7 +28,7 @@ import {
   formatBdPhoneInput,
   isValidBdPhone,
 } from '@/lib/phone';
-import { computePaymentStatus, fmtBDT, formatDateShort } from '@/lib/format';
+import { computePaymentStatus, fmtBDT, formatDateShort, getProductSizes } from '@/lib/format';
 import { getMediaUrl } from '@/lib/supabase';
 import { pendingPayloadToOptimisticOrder } from '@/lib/offlineQueue';
 import { ORDER_SOURCES, SourceIcon, getSourceLabel } from '@/components/SourceBadge';
@@ -164,10 +164,26 @@ export const NewOrderPage: React.FC = () => {
     [activeProducts, selectedProductId],
   );
 
+  const productSizes = useMemo(
+    () => getProductSizes(selectedProduct, settings, sizes),
+    [selectedProduct, settings, sizes],
+  );
+
+  useEffect(() => {
+    if (productSizes.length > 0 && !productSizes.includes(selectedSize)) {
+      setSelectedSize(productSizes[0]);
+    }
+  }, [productSizes, selectedSize]);
+
   const handleSelectProduct = (prodId: string) => {
     setSelectedProductId(prodId);
     setSelectedVariant('');
     setItemQty(1);
+    const nextProd = activeProducts.find((p) => p.id === prodId);
+    const nextSizes = getProductSizes(nextProd, settings, sizes);
+    if (nextSizes.length > 0 && !nextSizes.includes(selectedSize)) {
+      setSelectedSize(nextSizes[0]);
+    }
   };
 
   const handleAddToCart = () => {
@@ -177,7 +193,7 @@ export const NewOrderPage: React.FC = () => {
       showToast(t('variant_required'), { variant: 'error' });
       return;
     }
-    const sizeVal = selectedSize || (sizes[0]?.name ?? 'Free');
+    const sizeVal = selectedSize || (productSizes[0] ?? 'Free');
     const kind: 'new' | 'return' = isExchange ? exchangeKind : 'new';
     const unitPrice = isExchange ? 0 : Number(selectedProduct.price) || 0;
 
@@ -737,22 +753,22 @@ export const NewOrderPage: React.FC = () => {
           </div>
         )}
 
-        {/* Size Pills & Qty */}
+        {/* Size Pills & Qty — Dynamic per-product sizes */}
         <div>
           <div className="text-xs font-semibold text-[var(--text-soft)] mb-1.5">{t('size')}</div>
           <div className="flex flex-wrap gap-1.5">
-            {sizes.map((sz) => (
+            {productSizes.map((szName) => (
               <button
-                key={sz.name}
+                key={szName}
                 type="button"
-                onClick={() => setSelectedSize(sz.name)}
+                onClick={() => setSelectedSize(szName)}
                 className={`min-w-[44px] min-h-[38px] px-3.5 rounded-full text-xs font-bold tabular-nums cursor-pointer tactile ${
-                  selectedSize === sz.name
+                  selectedSize === szName
                     ? 'bg-[var(--primary)] text-white shadow-sm'
                     : 'glass-sub text-[var(--text)]'
                 }`}
               >
-                {sz.name}
+                {szName}
               </button>
             ))}
           </div>

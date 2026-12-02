@@ -29,6 +29,7 @@ export interface Product {
   short: string;
   price: number;
   variants: string[];
+  sizes?: string[];
   image_path?: string | null;
   sort: number;
   active: boolean;
@@ -121,6 +122,7 @@ export interface CompanySettings {
   address: string;
   phone: string;
   logo_path?: string;
+  product_sizes?: Record<string, string[]>;
 }
 
 export interface DeliverySettings {
@@ -141,10 +143,29 @@ export interface WageItem {
   monthly: number;
 }
 
+export type ExpenseCategory =
+  | 'ads'
+  | 'salary'
+  | 'packaging'
+  | 'sourcing'
+  | 'delivery_loss'
+  | 'office'
+  | 'other';
+
+export interface ExpenseEntry {
+  id: string;
+  date: string; // YYYY-MM-DD
+  category: ExpenseCategory;
+  amount: number;
+  note: string;
+  created_at: string;
+}
+
 export interface ExpenseSettings {
   adDailyUsd: number;
   usdRate: number;
   wages: WageItem[];
+  entries?: ExpenseEntry[];
 }
 
 export interface OwnerSettings {

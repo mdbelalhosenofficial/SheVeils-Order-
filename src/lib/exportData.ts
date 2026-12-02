@@ -5,9 +5,23 @@ import {
   formatDateTime,
   getPaymentBreakdown,
 } from './format';
+import { saveTextFileNativeOrWeb } from './native';
 import type { Order } from '@/types';
 
-export function exportOrdersCSV(orders: Order[], filename = `sheveils_orders_${Date.now()}.csv`): void {
+/**
+ * Formats Bangladesh phone strings as formula-text `="01828359099"` so Excel & Google Sheets
+ * never strip the leading zero when opening the exported CSV.
+ */
+export function formatCsvPhoneFormula(phone: string | null | undefined): string {
+  const clean = String(phone ?? '').replace(/"/g, '').trim();
+  if (!clean) return '';
+  return `="${clean}"`;
+}
+
+export async function exportOrdersCSV(
+  orders: Order[],
+  filename = `sheveils_orders_${Date.now()}.csv`,
+): Promise<'shared' | 'downloaded'> {
   const headers = [
     'Order ID',
     'Date & Time',
@@ -44,7 +58,7 @@ export function exportOrdersCSV(orders: Order[], filename = `sheveils_orders_${D
       o.order_no > 0 ? `#${o.order_no}` : 'Queued',
       formatDateTime(o.created_at, 'en'),
       o.name,
-      o.phone,
+      formatCsvPhoneFormula(o.phone),
       o.address,
       zone,
       productCodes,
@@ -67,19 +81,19 @@ export function exportOrdersCSV(orders: Order[], filename = `sheveils_orders_${D
   });
 
   const csv = [headers.map((h) => `"${h}"`).join(','), ...rows].join('\n');
-  const blob = new Blob(['\ufeff' + csv], { type: 'text/csv;charset=utf-8;' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  URL.revokeObjectURL(url);
+  return saveTextFileNativeOrWeb({
+    content: csv,
+    fileName: filename,
+    mimeType: 'text/csv;charset=utf-8;',
+    bom: true,
+    shareTitle: 'SheVeils Orders Export',
+  });
 }
 
-export async function exportFullBackup(isOwner: boolean, format: 'json' | 'csv'): Promise<void> {
-  // Fetch all active & deleted orders in safe chunks
+export async function exportFullBackup(
+  isOwner: boolean,
+  format: 'json' | 'csv',
+): Promise<'shared' | 'downloaded'> {
   const allOrders: Order[] = [];
   let from = 0;
   const pageSize = 1000;
@@ -136,11 +150,10 @@ export async function exportFullBackup(isOwner: boolean, format: 'json' | 'csv')
   }
 
   if (format === 'csv') {
-    exportOrdersCSV(
+    return exportOrdersCSV(
       allOrders.filter((o) => !o.deleted_at),
       `sheveils_orders_${new Date().toISOString().slice(0, 10)}.csv`,
     );
-    return;
   }
 
   const [{ data: products }, { data: sizes }, { data: settings }, { data: savedMessages }] =
@@ -172,13 +185,10 @@ export async function exportFullBackup(isOwner: boolean, format: 'json' | 'csv')
     backup.order_finance = orderFinance || [];
   }
 
-  const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = `sheveils_backup_${Date.now()}.json`;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  URL.revokeObjectURL(url);
+  return saveTextFileNativeOrWeb({
+    content: JSON.stringify(backup, null, 2),
+    fileName: `sheveils_backup_${new Date().toISOString().slice(0, 10)}.json`,
+    mimeType: 'application/json;charset=utf-8',
+    shareTitle: 'SheVeils Full Backup',
+  });
 }

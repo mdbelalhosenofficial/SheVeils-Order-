@@ -88,6 +88,7 @@ create table if not exists public.products (
   short text not null,
   price numeric not null default 0 check (price >= 0),
   variants text[] not null default '{}',
+  sizes text[] not null default '{}',
   image_path text,
   sort int not null default 0,
   active boolean not null default true,

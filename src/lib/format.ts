@@ -1,4 +1,14 @@
-import type { DeliverySettings, Order, OrderItem, PaymentStatus } from '@/types';
+import type {
+  AppSettings,
+  DeliverySettings,
+  ExpenseCategory,
+  ExpenseEntry,
+  Order,
+  OrderItem,
+  PaymentStatus,
+  Product,
+  SizeOption,
+} from '@/types';
 import type { Lang } from '@/i18n';
 
 export function fmtBDT(n: number | string | null | undefined): string {
@@ -142,6 +152,79 @@ export function formatCompactItemCode(it: Pick<OrderItem, 'short' | 'name' | 'va
   const sz = rawSz ? (/^\d+(\.\d+)?$/.test(rawSz) ? `-${rawSz}"` : `-${rawSz}`) : '';
   const ret = it.kind === 'return' ? '↩' : '';
   return `${code}${vr}${sz}×${it.qty}${ret}`;
+}
+
+export function formatCardItemSummary(
+  it: Pick<OrderItem, 'short' | 'name' | 'variant' | 'size' | 'qty' | 'kind'>,
+): string {
+  const code = deriveProductShortCode(it);
+  const vr = it.variant ? ` (${it.variant})` : '';
+  const rawSz = (it.size || '').trim();
+  const sz = rawSz ? ` · ${/^\d+(\.\d+)?$/.test(rawSz) ? `${rawSz}"` : rawSz}` : '';
+  const ret = it.kind === 'return' ? ' ↩' : '';
+  return `${code}${vr}${sz} × ${it.qty}${ret}`;
+}
+
+export function getProductSizes(
+  product: Pick<Product, 'id' | 'sizes'> | undefined | null,
+  settings: AppSettings | undefined | null,
+  globalSizes: SizeOption[],
+): string[] {
+  const fallback = globalSizes.map((s) => s.name);
+  if (!product) return fallback;
+  const fromSettings = settings?.company?.product_sizes?.[product.id];
+  if (Array.isArray(fromSettings) && fromSettings.length > 0) {
+    return fromSettings;
+  }
+  if (Array.isArray(product.sizes) && product.sizes.length > 0) {
+    return product.sizes;
+  }
+  return fallback;
+}
+
+export const EXPENSE_CATEGORIES: Array<{
+  id: ExpenseCategory;
+  bn: string;
+  en: string;
+}> = [
+  { id: 'ads', bn: 'বিজ্ঞাপন ও মার্কেটিং', en: 'Ads & Marketing' },
+  { id: 'salary', bn: 'কর্মীদের বেতন', en: 'Staff Salary' },
+  { id: 'packaging', bn: 'প্যাকেজিং ও পলি', en: 'Packaging & Poly' },
+  { id: 'sourcing', bn: 'পণ্য ক্রয় / সোর্সিং', en: 'Product Sourcing' },
+  { id: 'delivery_loss', bn: 'ডেলিভারি / রিটার্ন লস', en: 'Delivery / Return Loss' },
+  { id: 'office', bn: 'অফিস / ভাড়া', en: 'Office & Rent' },
+  { id: 'other', bn: 'অন্যান্য খরচ', en: 'Other Expense' },
+];
+
+export function getExpenseCategoryLabel(cat: ExpenseCategory, lang: Lang): string {
+  const found = EXPENSE_CATEGORIES.find((c) => c.id === cat);
+  if (!found) return cat;
+  return lang === 'bn' ? found.bn : found.en;
+}
+
+function toDhakaDateKey(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso.slice(0, 10);
+  const dhakaMs = d.getTime() + 6 * 60 * 60 * 1000;
+  return new Date(dhakaMs).toISOString().slice(0, 10);
+}
+
+export function filterExpensesByRange(
+  entries: ExpenseEntry[] | undefined | null,
+  pFrom: string | null,
+  pTo: string | null,
+): ExpenseEntry[] {
+  const list = Array.isArray(entries) ? entries : [];
+  if (!pFrom && !pTo) return list;
+  const fromDay = pFrom ? toDhakaDateKey(pFrom) : null;
+  const toDay = pTo ? toDhakaDateKey(pTo) : null;
+  return list.filter((e) => {
+    const day = (e.date || '').slice(0, 10);
+    if (!day) return false;
+    if (fromDay && day < fromDay) return false;
+    if (toDay && day > toDay) return false;
+    return true;
+  });
 }
 
 export function formatCourierCopyText(o: Pick<Order, 'name' | 'phone' | 'address' | 'total' | 'advance_amount' | 'payment_status' | 'cod_collected' | 'original_advance'>): string {

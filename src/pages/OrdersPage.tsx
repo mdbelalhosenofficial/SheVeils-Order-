@@ -6,6 +6,7 @@ import {
   Printer,
   RotateCcw,
   Search,
+  Share2,
   Trash2,
   X,
 } from 'lucide-react';
@@ -26,8 +27,13 @@ import { readCachedOrdersSnapshot } from '@/lib/localCache';
 import { ORDER_SOURCES, SourceIcon, getSourceLabel } from '@/components/SourceBadge';
 import { OrderCard } from '@/components/OrderCard';
 import { OrderDetailModal } from '@/components/OrderDetailModal';
-import { printOrdersTable } from '@/lib/printOrders';
+import {
+  buildOrdersPrintHtml,
+  printOrdersTable,
+  shareOrdersPrintSheetNative,
+} from '@/lib/printOrders';
 import { exportOrdersCSV } from '@/lib/exportData';
+import { isNativeApp } from '@/lib/native';
 import { fmtBDT, formatDateShort } from '@/lib/format';
 import type { Order, OrderSource, OrderStatus } from '@/types';
 
@@ -55,6 +61,7 @@ export const OrdersPage: React.FC = () => {
 
   const [detailOrder, setDetailOrder] = useState<Order | null>(null);
   const [trashModalOpen, setTrashModalOpen] = useState(false);
+  const [nativePrintHtml, setNativePrintHtml] = useState<string | null>(null);
 
   useEffect(() => {
     const id = window.setTimeout(() => setDebouncedSearch(searchInput), 220);
@@ -195,10 +202,21 @@ export const OrdersPage: React.FC = () => {
     return t('all_orders');
   }, [dateFilter, t]);
 
-  // Direct A4 Portrait Print — No modal, no orientation picker, no PDF button
+  // Direct A4 Portrait Print on Web; In-app Print Preview + Chrome Share on Android APK
   const handleDirectPrint = () => {
     if (ordersToPrint.length === 0) {
       showToast(t('no_orders'), { variant: 'info' });
+      return;
+    }
+    if (isNativeApp()) {
+      const html = buildOrdersPrintHtml({
+        orders: ordersToPrint,
+        company,
+        dateFilterLabel,
+        searchQuery: searchInput,
+        lang,
+      });
+      setNativePrintHtml(html);
       return;
     }
     printOrdersTable({
@@ -210,19 +228,41 @@ export const OrdersPage: React.FC = () => {
     });
   };
 
-  // Export Excel-ready UTF-8 CSV (with BOM for Bangla)
-  const handleExportExcel = () => {
+  const handleShareNativePrint = async () => {
+    try {
+      await shareOrdersPrintSheetNative({
+        orders: ordersToPrint,
+        company,
+        dateFilterLabel,
+        searchQuery: searchInput,
+        lang,
+      });
+    } catch (err) {
+      showToast((err as Error).message || t('error_generic'), { variant: 'error' });
+    }
+  };
+
+  // Export Excel-ready UTF-8 CSV (with BOM for Bangla & Formula Phone formatting)
+  const handleExportExcel = async () => {
     if (ordersToPrint.length === 0) {
       showToast(t('no_orders'), { variant: 'info' });
       return;
     }
-    const stamp = new Date().toISOString().slice(0, 10);
-    exportOrdersCSV(ordersToPrint, `sheveils_orders_${stamp}.csv`);
-    showToast(
-      lang === 'bn'
-        ? `${ordersToPrint.length}টি অর্ডার Excel ফাইল ডাউনলোড হয়েছে`
-        : `Exported ${ordersToPrint.length} order(s) to Excel CSV`,
-    );
+    try {
+      const stamp = new Date().toISOString().slice(0, 10);
+      const result = await exportOrdersCSV(ordersToPrint, `sheveils_orders_${stamp}.csv`);
+      showToast(
+        result === 'shared'
+          ? lang === 'bn'
+            ? `${ordersToPrint.length}টি অর্ডার Excel ফাইল শেয়ার/সেভের জন্য প্রস্তুত`
+            : `Prepared ${ordersToPrint.length} order(s) for Excel export`
+          : lang === 'bn'
+            ? `${ordersToPrint.length}টি অর্ডার Excel ফাইল ডাউনলোড হয়েছে`
+            : `Exported ${ordersToPrint.length} order(s) to Excel CSV`,
+      );
+    } catch (err) {
+      showToast((err as Error).message || t('error_generic'), { variant: 'error' });
+    }
   };
 
   return (
@@ -316,9 +356,9 @@ export const OrdersPage: React.FC = () => {
         </button>
       </div>
 
-      {/* Material Glass Filter Bar */}
+      {/* Material Glass Filter Bar — Wrapped cleanly so All Status never clips */}
       <div className="space-y-1.5">
-        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+        <div className="flex flex-wrap items-center gap-1.5 pr-1">
           {(['all', 'today', 'week', 'month'] as DateFilterKind[]).map((df) => {
             const label =
               df === 'all'
@@ -333,7 +373,7 @@ export const OrdersPage: React.FC = () => {
                 key={df}
                 type="button"
                 onClick={() => setDateFilter(df)}
-                className={`px-3 py-1.5 rounded-full text-xs font-bold cursor-pointer whitespace-nowrap tactile ${
+                className={`px-2.5 py-1 rounded-full text-xs font-bold cursor-pointer whitespace-nowrap tactile ${
                   dateFilter === df
                     ? 'bg-[var(--primary)] text-white shadow-sm'
                     : 'glass-card text-[var(--text-soft)]'
@@ -352,7 +392,7 @@ export const OrdersPage: React.FC = () => {
               key={st}
               type="button"
               onClick={() => setStatusFilter(st)}
-              className={`px-3 py-1.5 rounded-full text-xs font-bold cursor-pointer whitespace-nowrap tactile ${
+              className={`px-2.5 py-1 rounded-full text-xs font-bold cursor-pointer whitespace-nowrap tactile ${
                 statusFilter === st
                   ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900 shadow-sm'
                   : 'glass-card text-[var(--text-soft)]'
@@ -550,6 +590,62 @@ export const OrdersPage: React.FC = () => {
                 ))}
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* Native Android Print Preview Modal */}
+      {nativePrintHtml && (
+        <div
+          className="fixed inset-0 z-50 bg-black/55 backdrop-blur-sm flex items-center justify-center p-3"
+          onClick={() => setNativePrintHtml(null)}
+        >
+          <div
+            className="w-full max-w-2xl h-[86vh] glass-modal rounded-3xl p-4 flex flex-col gap-3"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-sm font-extrabold text-[var(--text)]">
+                {lang === 'bn' ? 'অর্ডার রিপোর্ট প্রিভিউ (A4)' : 'Order Report Preview (A4)'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setNativePrintHtml(null)}
+                className="w-8 h-8 rounded-full glass-sub flex items-center justify-center text-[var(--text-soft)] cursor-pointer tactile"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 rounded-2xl overflow-hidden border border-[var(--border-subtle)] bg-white">
+              <iframe
+                title="Print Preview"
+                srcDoc={nativePrintHtml}
+                className="w-full h-full border-0"
+              />
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={handleShareNativePrint}
+                className="flex-1 py-2.5 rounded-full bg-[var(--primary)] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer tactile shadow-md"
+              >
+                <Share2 className="w-4 h-4" />
+                <span>
+                  {lang === 'bn'
+                    ? 'প্রিন্ট / Chrome-এ শেয়ার করুন'
+                    : 'Share / Open in Chrome to Print'}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setNativePrintHtml(null)}
+                className="px-4 py-2.5 rounded-full glass-sub text-xs font-bold text-[var(--text)] cursor-pointer tactile"
+              >
+                {t('close')}
+              </button>
+            </div>
           </div>
         </div>
       )}

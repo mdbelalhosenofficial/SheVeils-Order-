@@ -1,6 +1,7 @@
 import type { CompanySettings, Order } from '@/types';
 import type { Lang } from '@/i18n';
 import { formatCompactItemCode, getPaymentBreakdown } from './format';
+import { saveTextFileNativeOrWeb } from './native';
 import { getMediaUrl } from './supabase';
 
 function esc(s: unknown): string {
@@ -126,17 +127,21 @@ export function buildOrdersPrintHtml(params: {
   <html lang="${isBn ? 'bn' : 'en'}">
     <head>
       <meta charset="utf-8" />
-      <title>${esc(company.name || 'SheVeils')} — Order Manifest (A4 Portrait)</title>
+      <title>${esc(company.name || 'SheVeils')} — ${isBn ? 'অর্ডার রিপোর্ট' : 'Order Report'}</title>
       <style>
-        * { box-sizing: border-box; }
+        * {
+          box-sizing: border-box;
+          letter-spacing: 0 !important;
+        }
         html, body {
           margin: 0;
           padding: 0;
           background: #ffffff;
           color: #000000;
-          font-family: 'Noto Sans Bengali', system-ui, -apple-system, sans-serif;
+          font-family: 'Noto Sans Bengali', 'SolaimanLipi', 'Kalpurush', sans-serif;
           font-size: 8.2pt;
-          line-height: 1.28;
+          line-height: 1.3;
+          letter-spacing: 0 !important;
         }
         .sheet {
           width: 100%;
@@ -235,7 +240,7 @@ export function buildOrdersPrintHtml(params: {
             ${logoHtml}
             <div>
               <h1 class="brand-title">${esc(company.name || 'SheVeils')}</h1>
-              <div class="brand-sub">${isBn ? 'অর্ডার রিপোর্ট ও কুরিয়ার ম্যানিফেস্ট (A4 Portrait)' : 'Order Report & Manifest (A4 Portrait)'}${company.phone ? ` · ${esc(company.phone)}` : ''}</div>
+              <div class="brand-sub">${isBn ? 'অর্ডার রিপোর্ট' : 'Order Report'} · ${esc(company.phone?.trim() || '+8801329205695')}${company.address?.trim() ? ` · ${esc(company.address.trim())}` : ''}</div>
             </div>
           </div>
           <div class="meta">
@@ -292,4 +297,21 @@ export function printOrdersTable(params: {
       if (iframe.parentNode) document.body.removeChild(iframe);
     }, 1500);
   }, 450);
+}
+
+export async function shareOrdersPrintSheetNative(params: {
+  orders: Order[];
+  company: CompanySettings;
+  dateFilterLabel: string;
+  searchQuery?: string;
+  lang: Lang;
+}): Promise<'shared' | 'downloaded'> {
+  const html = buildOrdersPrintHtml(params);
+  const stamp = new Date().toISOString().slice(0, 10);
+  return saveTextFileNativeOrWeb({
+    content: html,
+    fileName: `sheveils_order_report_${stamp}.html`,
+    mimeType: 'text/html;charset=utf-8',
+    shareTitle: params.lang === 'bn' ? 'অর্ডার রিপোর্ট প্রিন্ট' : 'Order Report Print',
+  });
 }

@@ -5,10 +5,12 @@ import {
   Lock,
   LogOut,
   Moon,
+  Pencil,
   Plus,
   Save,
   Sun,
   Trash2,
+  X,
 } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useI18n } from '@/i18n';
@@ -29,9 +31,21 @@ import {
   uploadProductThumbnail,
 } from '@/lib/image';
 import { exportFullBackup } from '@/lib/exportData';
-import { fmtBDT } from '@/lib/format';
+import { fmtBDT, getProductSizes } from '@/lib/format';
 import { PWAInstallButton } from '@/components/PWAInstallButton';
+import { ExpenseManagerPanel } from '@/components/ExpenseManagerPanel';
 import type { Product, WageItem } from '@/types';
+
+function parseCommaList(raw: string): string[] {
+  return Array.from(
+    new Set(
+      raw
+        .split(',')
+        .map((v) => v.trim())
+        .filter(Boolean),
+    ),
+  );
+}
 
 export const SettingsPage: React.FC = () => {
   const { lang, setLang, t } = useI18n();
@@ -61,11 +75,23 @@ export const SettingsPage: React.FC = () => {
   const [newWageName, setNewWageName] = useState('');
   const [newWageMonthly, setNewWageMonthly] = useState('');
 
+  // Add Product state
   const [newProdName, setNewProdName] = useState('');
   const [newProdShort, setNewProdShort] = useState('');
   const [newProdPrice, setNewProdPrice] = useState('');
   const [newProdCost, setNewProdCost] = useState('');
   const [newProdVariants, setNewProdVariants] = useState('');
+  const [newProdSizes, setNewProdSizes] = useState('');
+
+  // Edit / Delete Product state
+  const [editingProdId, setEditingProdId] = useState<string | null>(null);
+  const [editProdName, setEditProdName] = useState('');
+  const [editProdShort, setEditProdShort] = useState('');
+  const [editProdPrice, setEditProdPrice] = useState('');
+  const [editProdCost, setEditProdCost] = useState('');
+  const [editProdVariants, setEditProdVariants] = useState('');
+  const [editProdSizes, setEditProdSizes] = useState('');
+  const [confirmDeleteProdId, setConfirmDeleteProdId] = useState<string | null>(null);
 
   const [newSizeName, setNewSizeName] = useState('');
   const [busy, setBusy] = useState(false);
@@ -92,6 +118,33 @@ export const SettingsPage: React.FC = () => {
 
   const costMap = new Map(productCosts.map((c) => [c.product_id, Number(c.cost) || 0]));
 
+  const toggleSizeToken = (currentRaw: string, sz: string, setter: (val: string) => void) => {
+    const arr = parseCommaList(currentRaw);
+    const exists = arr.includes(sz);
+    const next = exists ? arr.filter((x) => x !== sz) : [...arr, sz];
+    setter(next.join(', '));
+  };
+
+  const saveProductSizesMap = async (nextProductSizes: Record<string, string[]>) => {
+    const baseCompany = settings?.company || {
+      name: compName.trim() || 'SheVeils',
+      address: compAddr.trim(),
+      phone: compPhone.trim(),
+      logo_path: compLogo,
+    };
+    const { error } = await supabase
+      .from('settings')
+      .update({
+        company: {
+          ...baseCompany,
+          product_sizes: nextProductSizes,
+        },
+      })
+      .eq('id', 1);
+    if (error) throw error;
+    await qc.invalidateQueries({ queryKey: ['settings'] });
+  };
+
   const saveCompanySettings = async () => {
     if (!isOwner) return;
     setBusy(true);
@@ -100,6 +153,7 @@ export const SettingsPage: React.FC = () => {
         .from('settings')
         .update({
           company: {
+            ...(settings?.company || {}),
             name: compName.trim() || 'SheVeils',
             address: compAddr.trim(),
             phone: compPhone.trim(),
@@ -147,6 +201,7 @@ export const SettingsPage: React.FC = () => {
         .from('settings')
         .update({
           company: {
+            ...(settings?.company || {}),
             name: compName.trim() || 'SheVeils',
             address: compAddr.trim(),
             phone: compPhone.trim(),
@@ -191,7 +246,12 @@ export const SettingsPage: React.FC = () => {
         .from('owner_settings')
         .upsert({
           id: 1,
-          expense: { adDailyUsd, usdRate, wages },
+          expense: {
+            ...(ownerSettings?.expense || {}),
+            adDailyUsd,
+            usdRate,
+            wages,
+          },
         });
       if (error) throw error;
       await qc.invalidateQueries({ queryKey: ['owner_settings'] });
@@ -220,10 +280,8 @@ export const SettingsPage: React.FC = () => {
     if (!isOwner || !newProdName.trim() || !newProdShort.trim()) return;
     setBusy(true);
     try {
-      const variants = newProdVariants
-        .split(',')
-        .map((v) => v.trim())
-        .filter(Boolean);
+      const variants = parseCommaList(newProdVariants);
+      const customSizes = parseCommaList(newProdSizes);
       const nextSort = products.length > 0 ? Math.max(...products.map((p) => p.sort)) + 1 : 0;
       const { data, error } = await supabase
         .from('products')
@@ -244,6 +302,12 @@ export const SettingsPage: React.FC = () => {
           product_id: data.id,
           cost: Math.max(0, Number(newProdCost) || 0),
         });
+
+        if (customSizes.length > 0) {
+          const curMap = { ...(settings?.company?.product_sizes || {}) };
+          curMap[data.id] = customSizes;
+          await saveProductSizesMap(curMap);
+        }
       }
 
       setNewProdName('');
@@ -251,9 +315,96 @@ export const SettingsPage: React.FC = () => {
       setNewProdPrice('');
       setNewProdCost('');
       setNewProdVariants('');
+      setNewProdSizes('');
       await qc.invalidateQueries({ queryKey: ['products'] });
       await qc.invalidateQueries({ queryKey: ['product_costs'] });
       showToast(t('added'));
+    } catch (err) {
+      showToast((err as Error).message, { variant: 'error' });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const startEditProduct = (prod: Product) => {
+    setEditingProdId(prod.id);
+    setEditProdName(prod.name);
+    setEditProdShort(prod.short);
+    setEditProdPrice(String(prod.price ?? 0));
+    setEditProdCost(String(costMap.get(prod.id) ?? 0));
+    setEditProdVariants((prod.variants || []).join(', '));
+    const configuredSizes = settings?.company?.product_sizes?.[prod.id] || prod.sizes || [];
+    setEditProdSizes(configuredSizes.join(', '));
+    setConfirmDeleteProdId(null);
+  };
+
+  const handleSaveEditProduct = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isOwner || !editingProdId || !editProdName.trim() || !editProdShort.trim()) return;
+    setBusy(true);
+    try {
+      const variants = parseCommaList(editProdVariants);
+      const customSizes = parseCommaList(editProdSizes);
+
+      const { error } = await supabase
+        .from('products')
+        .update({
+          name: editProdName.trim(),
+          short: editProdShort.trim().toUpperCase(),
+          price: Math.max(0, Number(editProdPrice) || 0),
+          variants,
+        })
+        .eq('id', editingProdId);
+      if (error) throw error;
+
+      const { error: costErr } = await supabase.from('product_costs').upsert({
+        product_id: editingProdId,
+        cost: Math.max(0, Number(editProdCost) || 0),
+      });
+      if (costErr) throw costErr;
+
+      const nextSizeMap = { ...(settings?.company?.product_sizes || {}) };
+      if (customSizes.length > 0) {
+        nextSizeMap[editingProdId] = customSizes;
+      } else {
+        delete nextSizeMap[editingProdId];
+      }
+      await saveProductSizesMap(nextSizeMap);
+
+      setEditingProdId(null);
+      await qc.invalidateQueries({ queryKey: ['products'] });
+      await qc.invalidateQueries({ queryKey: ['product_costs'] });
+      await qc.invalidateQueries({ queryKey: ['profit_summary'] });
+      showToast(lang === 'bn' ? 'প্রোডাক্ট আপডেট হয়েছে' : 'Product updated');
+    } catch (err) {
+      showToast((err as Error).message, { variant: 'error' });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDeleteProduct = async (prod: Product) => {
+    if (!isOwner) return;
+    setBusy(true);
+    try {
+      const { error } = await supabase.from('products').delete().eq('id', prod.id);
+      if (error) throw error;
+
+      if (prod.image_path) {
+        await removeMediaPath(prod.image_path);
+      }
+
+      if (settings?.company?.product_sizes?.[prod.id]) {
+        const nextSizeMap = { ...(settings.company.product_sizes || {}) };
+        delete nextSizeMap[prod.id];
+        await saveProductSizesMap(nextSizeMap);
+      }
+
+      setConfirmDeleteProdId(null);
+      if (editingProdId === prod.id) setEditingProdId(null);
+      await qc.invalidateQueries({ queryKey: ['products'] });
+      await qc.invalidateQueries({ queryKey: ['product_costs'] });
+      showToast(lang === 'bn' ? 'প্রোডাক্ট মুছে ফেলা হয়েছে' : 'Product deleted');
     } catch (err) {
       showToast((err as Error).message, { variant: 'error' });
     } finally {
@@ -279,22 +430,6 @@ export const SettingsPage: React.FC = () => {
       showToast((err as Error).message, { variant: 'error' });
     } finally {
       setBusy(false);
-    }
-  };
-
-  const handleUpdateProductCost = async (prodId: string, rawCost: string) => {
-    if (!isOwner) return;
-    const cost = Math.max(0, Number(rawCost) || 0);
-    try {
-      const { error } = await supabase
-        .from('product_costs')
-        .upsert({ product_id: prodId, cost });
-      if (error) throw error;
-      await qc.invalidateQueries({ queryKey: ['product_costs'] });
-      await qc.invalidateQueries({ queryKey: ['profit_summary'] });
-      showToast(lang === 'bn' ? 'ক্রয়মূল্য সেভ হয়েছে' : 'Cost saved');
-    } catch (err) {
-      showToast((err as Error).message, { variant: 'error' });
     }
   };
 
@@ -364,7 +499,7 @@ export const SettingsPage: React.FC = () => {
         </span>
       </section>
 
-      {/* Theme, Language & Install App (Moved cleanly to Settings) */}
+      {/* Theme, Language & Install App */}
       <section className="glass-panel rounded-3xl p-3.5 space-y-3">
         <h2 className="text-[11px] font-bold text-[var(--text-soft)] uppercase tracking-wider">
           {t('theme_design')}
@@ -530,102 +665,109 @@ export const SettingsPage: React.FC = () => {
             </button>
           </section>
 
-          {/* Expense Settings (Ads & Wages) */}
-          <section className="glass-panel rounded-3xl p-3.5 space-y-3">
-            <h2 className="text-[11px] font-bold text-[var(--primary)] uppercase tracking-wider flex items-center gap-1.5">
-              <Lock className="w-3.5 h-3.5" />
-              <span>{t('expense_settings')}</span>
-            </h2>
+          {/* Expense Settings (Recurring Ads/Salary + Detailed Expense Tracker) */}
+          <section className="glass-panel rounded-3xl p-3.5 space-y-4">
+            <div className="space-y-3">
+              <h2 className="text-[11px] font-bold text-[var(--primary)] uppercase tracking-wider flex items-center gap-1.5">
+                <Lock className="w-3.5 h-3.5" />
+                <span>{t('expense_settings')}</span>
+              </h2>
 
-            <div className="grid grid-cols-2 gap-2.5">
-              <div>
-                <label className="block text-[11px] font-semibold text-[var(--text-soft)] mb-1">
-                  {t('daily_fb_boost')}
-                </label>
-                <input
-                  type="number"
-                  step="0.5"
-                  value={adDailyUsd}
-                  onChange={(e) => setAdDailyUsd(Math.max(0, Number(e.target.value) || 0))}
-                  className="w-full px-3 py-2 rounded-2xl glass-input text-sm font-bold tabular-nums"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] font-semibold text-[var(--text-soft)] mb-1">
-                  {t('usd_rate')}
-                </label>
-                <input
-                  type="number"
-                  value={usdRate}
-                  onChange={(e) => setUsdRate(Math.max(0, Number(e.target.value) || 0))}
-                  className="w-full px-3 py-2 rounded-2xl glass-input text-sm font-bold tabular-nums"
-                />
-              </div>
-            </div>
-
-            <div className="space-y-1.5">
-              <div className="text-xs font-bold text-[var(--text-soft)]">{t('monthly_wages')}</div>
-              {wages.map((w) => (
-                <div
-                  key={w.id}
-                  className="flex items-center justify-between px-3 py-2 rounded-2xl glass-sub text-xs"
-                >
-                  <span className="font-semibold">{w.name}</span>
-                  <div className="flex items-center gap-2">
-                    <span className="font-bold tabular-nums">{fmtBDT(w.monthly)}</span>
-                    <button
-                      type="button"
-                      onClick={() => setWages((prev) => prev.filter((item) => item.id !== w.id))}
-                      className="text-[var(--danger)] cursor-pointer"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block text-[11px] font-semibold text-[var(--text-soft)] mb-1">
+                    {t('daily_fb_boost')}
+                  </label>
+                  <input
+                    type="number"
+                    step="0.5"
+                    value={adDailyUsd}
+                    onChange={(e) => setAdDailyUsd(Math.max(0, Number(e.target.value) || 0))}
+                    className="w-full px-3 py-2 rounded-2xl glass-input text-sm font-bold tabular-nums"
+                  />
                 </div>
-              ))}
-              <div className="flex gap-1.5">
-                <input
-                  type="text"
-                  value={newWageName}
-                  onChange={(e) => setNewWageName(e.target.value)}
-                  placeholder={lang === 'bn' ? 'স্টাফের নাম' : 'Staff name'}
-                  className="flex-1 px-3 py-2 rounded-2xl glass-input text-xs"
-                />
-                <input
-                  type="number"
-                  value={newWageMonthly}
-                  onChange={(e) => setNewWageMonthly(e.target.value)}
-                  placeholder="৳"
-                  className="w-24 px-3 py-2 rounded-2xl glass-input text-xs tabular-nums"
-                />
-                <button
-                  type="button"
-                  onClick={handleAddWage}
-                  className="px-3 rounded-2xl glass-sub text-[var(--primary)] cursor-pointer tactile"
-                >
-                  <Plus className="w-4 h-4" />
-                </button>
+                <div>
+                  <label className="block text-[11px] font-semibold text-[var(--text-soft)] mb-1">
+                    {t('usd_rate')}
+                  </label>
+                  <input
+                    type="number"
+                    value={usdRate}
+                    onChange={(e) => setUsdRate(Math.max(0, Number(e.target.value) || 0))}
+                    className="w-full px-3 py-2 rounded-2xl glass-input text-sm font-bold tabular-nums"
+                  />
+                </div>
               </div>
+
+              <div className="space-y-1.5">
+                <div className="text-xs font-bold text-[var(--text-soft)]">{t('monthly_wages')}</div>
+                {wages.map((w) => (
+                  <div
+                    key={w.id}
+                    className="flex items-center justify-between px-3 py-2 rounded-2xl glass-sub text-xs"
+                  >
+                    <span className="font-semibold">{w.name}</span>
+                    <div className="flex items-center gap-2">
+                      <span className="font-bold tabular-nums">{fmtBDT(w.monthly)}</span>
+                      <button
+                        type="button"
+                        onClick={() => setWages((prev) => prev.filter((item) => item.id !== w.id))}
+                        className="text-[var(--danger)] cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+                <div className="flex gap-1.5">
+                  <input
+                    type="text"
+                    value={newWageName}
+                    onChange={(e) => setNewWageName(e.target.value)}
+                    placeholder={lang === 'bn' ? 'স্টাফের নাম' : 'Staff name'}
+                    className="flex-1 px-3 py-2 rounded-2xl glass-input text-xs"
+                  />
+                  <input
+                    type="number"
+                    value={newWageMonthly}
+                    onChange={(e) => setNewWageMonthly(e.target.value)}
+                    placeholder="৳"
+                    className="w-24 px-3 py-2 rounded-2xl glass-input text-xs tabular-nums"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleAddWage}
+                    className="px-3 rounded-2xl glass-sub text-[var(--primary)] cursor-pointer tactile"
+                  >
+                    <Plus className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                disabled={busy}
+                onClick={handleSaveExpenses}
+                className="w-full py-2.5 rounded-2xl bg-[var(--primary)] text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer tactile"
+              >
+                <Save className="w-4 h-4" />
+                <span>{t('save_expenses')}</span>
+              </button>
             </div>
 
-            <button
-              type="button"
-              disabled={busy}
-              onClick={handleSaveExpenses}
-              className="w-full py-2.5 rounded-2xl bg-[var(--primary)] text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer tactile"
-            >
-              <Save className="w-4 h-4" />
-              <span>{t('save_expenses')}</span>
-            </button>
+            <div className="pt-3 border-t border-dashed border-[var(--border-subtle)]">
+              <ExpenseManagerPanel compact />
+            </div>
           </section>
 
-          {/* Product Management */}
+          {/* Smart Product, Variant & Size Management (Add, Edit, Delete) */}
           <section className="glass-panel rounded-3xl p-3.5 space-y-3">
             <h2 className="text-[11px] font-bold text-[var(--primary)] uppercase tracking-wider flex items-center gap-1.5">
               <Lock className="w-3.5 h-3.5" />
               <span>{t('product_management')}</span>
             </h2>
 
+            {/* Add New Product Form */}
             <form onSubmit={handleAddProduct} className="space-y-2 p-3 rounded-2xl glass-sub">
               <div className="grid grid-cols-3 gap-2">
                 <input
@@ -669,6 +811,40 @@ export const SettingsPage: React.FC = () => {
                   className="px-3 py-2 rounded-xl glass-input text-xs"
                 />
               </div>
+              <div className="space-y-1.5">
+                <input
+                  type="text"
+                  value={newProdSizes}
+                  onChange={(e) => setNewProdSizes(e.target.value)}
+                  placeholder={
+                    lang === 'bn'
+                      ? 'প্রোডাক্টের সাইজ (কমা দিয়ে: 5", 6", 8" — খালি রাখলে সব সাইজ দেখাবে)'
+                      : 'Product sizes (comma: 5", 6", 8" — leave blank for all)'
+                  }
+                  className="w-full px-3 py-2 rounded-xl glass-input text-xs"
+                />
+                {sizes.length > 0 && (
+                  <div className="flex flex-wrap gap-1">
+                    {sizes.map((sz) => {
+                      const active = parseCommaList(newProdSizes).includes(sz.name);
+                      return (
+                        <button
+                          key={sz.name}
+                          type="button"
+                          onClick={() => toggleSizeToken(newProdSizes, sz.name, setNewProdSizes)}
+                          className={`px-2 py-0.5 rounded-full text-[10.5px] font-bold cursor-pointer tactile ${
+                            active
+                              ? 'bg-[var(--primary)] text-white'
+                              : 'glass-card text-[var(--text-soft)]'
+                          }`}
+                        >
+                          {sz.name}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
               <button
                 type="submit"
                 disabled={busy}
@@ -679,70 +855,242 @@ export const SettingsPage: React.FC = () => {
               </button>
             </form>
 
+            {/* Product List with Edit & Delete */}
             <div className="space-y-2">
               {products.map((prod) => {
                 const url = getMediaUrl(prod.image_path);
                 const costVal = costMap.get(prod.id) ?? 0;
+                const prodSizes = getProductSizes(prod, settings, sizes);
+                const isCustomSizes = Boolean(settings?.company?.product_sizes?.[prod.id]?.length);
+                const isEditing = editingProdId === prod.id;
+                const isConfirmDelete = confirmDeleteProdId === prod.id;
+
                 return (
-                  <div
-                    key={prod.id}
-                    className="p-2.5 rounded-2xl glass-sub flex items-center gap-2.5"
-                  >
-                    <label className="w-11 h-11 rounded-xl glass-card overflow-hidden flex items-center justify-center shrink-0 cursor-pointer relative">
-                      {url ? (
-                        <img src={url} alt={prod.name} className="w-full h-full object-cover" />
-                      ) : (
-                        <ImagePlus className="w-4 h-4 text-[var(--primary)]" />
-                      )}
-                      <input
-                        type="file"
-                        accept="image/*"
-                        onChange={(e) => {
-                          const f = e.target.files?.[0];
-                          if (f) handleProductImageUpload(prod, f);
-                        }}
-                        className="hidden"
-                      />
-                    </label>
+                  <div key={prod.id} className="p-2.5 rounded-2xl glass-sub space-y-2">
+                    <div className="flex items-center gap-2.5">
+                      <label className="w-11 h-11 rounded-xl glass-card overflow-hidden flex items-center justify-center shrink-0 cursor-pointer relative">
+                        {url ? (
+                          <img src={url} alt={prod.name} className="w-full h-full object-cover" />
+                        ) : (
+                          <ImagePlus className="w-4 h-4 text-[var(--primary)]" />
+                        )}
+                        <input
+                          type="file"
+                          accept="image/*"
+                          onChange={(e) => {
+                            const f = e.target.files?.[0];
+                            if (f) handleProductImageUpload(prod, f);
+                          }}
+                          className="hidden"
+                        />
+                      </label>
 
-                    <div className="flex-1 min-w-0">
-                      <div className="text-[13px] font-bold text-[var(--text)] leading-snug break-words">
-                        {prod.name} <span className="text-[var(--text-soft)]">({prod.short})</span>
+                      <div className="flex-1 min-w-0">
+                        <div className="text-[13px] font-bold text-[var(--text)] leading-snug break-words">
+                          {prod.name}{' '}
+                          <span className="text-[var(--primary)] font-extrabold">({prod.short})</span>
+                        </div>
+                        <div className="text-[11px] text-[var(--text-soft)] tabular-nums mt-0.5">
+                          {fmtBDT(prod.price)} · {lang === 'bn' ? 'ক্রয়' : 'Cost'} {fmtBDT(costVal)}
+                          {prod.variants?.length ? ` · ${prod.variants.join(', ')}` : ''}
+                        </div>
+                        <div className="text-[10.5px] text-[var(--text-soft)] mt-0.5 truncate">
+                          {lang === 'bn' ? 'সাইজ:' : 'Sizes:'}{' '}
+                          <span className="font-semibold text-[var(--text)]">
+                            {prodSizes.join(', ') || '—'}
+                          </span>
+                          {!isCustomSizes && (
+                            <span className="ml-1 opacity-75">
+                              ({lang === 'bn' ? 'ডিফল্ট' : 'default'})
+                            </span>
+                          )}
+                        </div>
                       </div>
-                      <div className="text-[11px] text-[var(--text-soft)] tabular-nums mt-0.5">
-                        {fmtBDT(prod.price)}
-                        {prod.variants?.length ? ` · ${prod.variants.join(', ')}` : ''}
+
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => handleToggleProductActive(prod)}
+                          className={`px-2 py-1 rounded-full text-[10px] font-bold cursor-pointer tactile ${
+                            prod.active !== false
+                              ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                              : 'bg-red-500/15 text-red-700 dark:text-red-300'
+                          }`}
+                        >
+                          {prod.active !== false ? 'ON' : 'OFF'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => (isEditing ? setEditingProdId(null) : startEditProduct(prod))}
+                          title={t('edit')}
+                          className="w-7 h-7 rounded-xl glass-card text-[var(--primary)] flex items-center justify-center cursor-pointer tactile"
+                        >
+                          {isEditing ? <X className="w-3.5 h-3.5" /> : <Pencil className="w-3.5 h-3.5" />}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setConfirmDeleteProdId(isConfirmDelete ? null : prod.id)
+                          }
+                          title={t('delete')}
+                          className="w-7 h-7 rounded-xl bg-red-500/12 text-[var(--danger)] flex items-center justify-center cursor-pointer tactile"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <input
-                        key={`${prod.id}-${costVal}`}
-                        type="number"
-                        defaultValue={costVal}
-                        onBlur={(e) => handleUpdateProductCost(prod.id, e.target.value)}
-                        title={lang === 'bn' ? 'ক্রয়মূল্য' : 'Cost'}
-                        className="w-16 px-2 py-1 rounded-xl glass-input text-xs font-bold tabular-nums text-right"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => handleToggleProductActive(prod)}
-                        className={`px-2.5 py-1 rounded-full text-[10.5px] font-bold cursor-pointer tactile ${
-                          prod.active !== false
-                            ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                            : 'bg-red-500/15 text-red-700 dark:text-red-300'
-                        }`}
+                    {isConfirmDelete && (
+                      <div className="p-2 rounded-xl bg-red-500/10 border border-red-500/25 flex items-center justify-between gap-2 text-xs">
+                        <span className="font-semibold text-[var(--danger)]">
+                          {lang === 'bn'
+                            ? `"${prod.name}" ডিলিট করবেন?`
+                            : `Delete "${prod.name}"?`}
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => handleDeleteProduct(prod)}
+                            className="px-2.5 py-1 rounded-lg bg-red-600 text-white text-[11px] font-bold cursor-pointer tactile"
+                          >
+                            {t('delete')}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteProdId(null)}
+                            className="px-2.5 py-1 rounded-lg glass-card text-[11px] font-bold cursor-pointer"
+                          >
+                            {t('cancel')}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {isEditing && (
+                      <form
+                        onSubmit={handleSaveEditProduct}
+                        className="p-2.5 rounded-xl glass-card space-y-2 border border-[var(--primary)]/25"
                       >
-                        {prod.active !== false ? 'ON' : 'OFF'}
-                      </button>
-                    </div>
+                        <div className="grid grid-cols-3 gap-2">
+                          <input
+                            type="text"
+                            required
+                            value={editProdName}
+                            onChange={(e) => setEditProdName(e.target.value)}
+                            placeholder={lang === 'bn' ? 'প্রোডাক্ট নাম' : 'Product name'}
+                            className="col-span-2 px-2.5 py-1.5 rounded-xl glass-input text-xs"
+                          />
+                          <input
+                            type="text"
+                            required
+                            value={editProdShort}
+                            onChange={(e) => setEditProdShort(e.target.value)}
+                            placeholder="Code"
+                            className="px-2.5 py-1.5 rounded-xl glass-input text-xs uppercase"
+                          />
+                        </div>
+                        <div className="grid grid-cols-3 gap-2">
+                          <div>
+                            <label className="block text-[10px] font-semibold text-[var(--text-soft)] mb-0.5">
+                              {lang === 'bn' ? 'বিক্রয়মূল্য' : 'Price'}
+                            </label>
+                            <input
+                              type="number"
+                              required
+                              value={editProdPrice}
+                              onChange={(e) => setEditProdPrice(e.target.value)}
+                              className="w-full px-2.5 py-1.5 rounded-xl glass-input text-xs tabular-nums"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[10px] font-semibold text-[var(--text-soft)] mb-0.5">
+                              {lang === 'bn' ? 'ক্রয়মূল্য' : 'Cost'}
+                            </label>
+                            <input
+                              type="number"
+                              value={editProdCost}
+                              onChange={(e) => setEditProdCost(e.target.value)}
+                              className="w-full px-2.5 py-1.5 rounded-xl glass-input text-xs tabular-nums"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[10px] font-semibold text-[var(--text-soft)] mb-0.5">
+                              {lang === 'bn' ? 'ভেরিয়েন্ট (,)' : 'Variants (,)'}
+                            </label>
+                            <input
+                              type="text"
+                              value={editProdVariants}
+                              onChange={(e) => setEditProdVariants(e.target.value)}
+                              className="w-full px-2.5 py-1.5 rounded-xl glass-input text-xs"
+                            />
+                          </div>
+                        </div>
+
+                        <div className="space-y-1">
+                          <label className="block text-[10px] font-semibold text-[var(--text-soft)]">
+                            {lang === 'bn'
+                              ? 'এই প্রোডাক্টের নির্দিষ্ট সাইজ (, দিয়ে লিখুন বা নিচে চাপুন)'
+                              : 'Product-specific sizes (comma-separated or tap below)'}
+                          </label>
+                          <input
+                            type="text"
+                            value={editProdSizes}
+                            onChange={(e) => setEditProdSizes(e.target.value)}
+                            placeholder='5", 6", 8", 10", 12"'
+                            className="w-full px-2.5 py-1.5 rounded-xl glass-input text-xs"
+                          />
+                          {sizes.length > 0 && (
+                            <div className="flex flex-wrap gap-1 pt-0.5">
+                              {sizes.map((sz) => {
+                                const active = parseCommaList(editProdSizes).includes(sz.name);
+                                return (
+                                  <button
+                                    key={sz.name}
+                                    type="button"
+                                    onClick={() =>
+                                      toggleSizeToken(editProdSizes, sz.name, setEditProdSizes)
+                                    }
+                                    className={`px-2 py-0.5 rounded-full text-[10.5px] font-bold cursor-pointer tactile ${
+                                      active
+                                        ? 'bg-[var(--primary)] text-white'
+                                        : 'glass-sub text-[var(--text-soft)]'
+                                    }`}
+                                  >
+                                    {sz.name}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+
+                        <div className="flex items-center gap-2 pt-1">
+                          <button
+                            type="submit"
+                            disabled={busy}
+                            className="flex-1 py-1.5 rounded-xl bg-[var(--primary)] text-white text-xs font-bold flex items-center justify-center gap-1 cursor-pointer tactile"
+                          >
+                            <Save className="w-3.5 h-3.5" />
+                            <span>{t('save')}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setEditingProdId(null)}
+                            className="px-3 py-1.5 rounded-xl glass-sub text-xs font-bold text-[var(--text-soft)] cursor-pointer"
+                          >
+                            {t('cancel')}
+                          </button>
+                        </div>
+                      </form>
+                    )}
                   </div>
                 );
               })}
             </div>
           </section>
 
-          {/* Size Management */}
+          {/* Global Size Presets Management */}
           <section className="glass-panel rounded-3xl p-3.5 space-y-2.5">
             <h2 className="text-[11px] font-bold text-[var(--primary)] uppercase tracking-wider flex items-center gap-1.5">
               <Lock className="w-3.5 h-3.5" />
@@ -772,14 +1120,14 @@ export const SettingsPage: React.FC = () => {
                 type="text"
                 value={newSizeName}
                 onChange={(e) => setNewSizeName(e.target.value)}
-                placeholder={lang === 'bn' ? 'নতুন সাইজ (যেমন: 14)' : 'New size'}
+                placeholder={lang === 'bn' ? 'নতুন সাইজ (যেমন: 14")' : 'New size (e.g. 14")'}
                 className="flex-1 px-3 py-2 rounded-2xl glass-input text-xs"
               />
               <button
                 type="submit"
                 className="px-4 py-2 rounded-2xl bg-[var(--primary)] text-white text-xs font-bold cursor-pointer tactile"
               >
-                {t('added').slice(0, 3) === 'যোগ' ? 'যোগ' : 'Add'}
+                {lang === 'bn' ? 'যোগ' : 'Add'}
               </button>
             </form>
           </section>
@@ -796,8 +1144,16 @@ export const SettingsPage: React.FC = () => {
             type="button"
             onClick={async () => {
               try {
-                await exportFullBackup(isOwner, 'csv');
-                showToast(lang === 'bn' ? 'Excel (CSV) ডাউনলোড হয়েছে' : 'Excel (CSV) exported');
+                const res = await exportFullBackup(isOwner, 'csv');
+                showToast(
+                  res === 'shared'
+                    ? lang === 'bn'
+                      ? 'Excel ফাইল শেয়ারের জন্য প্রস্তুত'
+                      : 'Excel (CSV) ready to share'
+                    : lang === 'bn'
+                      ? 'Excel (CSV) ডাউনলোড হয়েছে'
+                      : 'Excel (CSV) exported',
+                );
               } catch {
                 showToast(t('error_generic'), { variant: 'error' });
               }
@@ -811,8 +1167,16 @@ export const SettingsPage: React.FC = () => {
             type="button"
             onClick={async () => {
               try {
-                await exportFullBackup(isOwner, 'json');
-                showToast(lang === 'bn' ? 'JSON ব্যাকআপ ডাউনলোড হয়েছে' : 'JSON backup exported');
+                const res = await exportFullBackup(isOwner, 'json');
+                showToast(
+                  res === 'shared'
+                    ? lang === 'bn'
+                      ? 'JSON ব্যাকআপ শেয়ারের জন্য প্রস্তুত'
+                      : 'JSON backup ready to share'
+                    : lang === 'bn'
+                      ? 'JSON ব্যাকআপ ডাউনলোড হয়েছে'
+                      : 'JSON backup exported',
+                );
               } catch {
                 showToast(t('error_generic'), { variant: 'error' });
               }

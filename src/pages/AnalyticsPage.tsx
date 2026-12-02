@@ -8,9 +8,10 @@ import {
 } from 'lucide-react';
 import { useI18n } from '@/i18n';
 import { useAuth } from '@/hooks/useAuth';
-import { useProfitSummary, useSalesSummary } from '@/hooks/useAppData';
-import { fmtBDT, formatDateShort } from '@/lib/format';
+import { useOwnerSettings, useProfitSummary, useSalesSummary } from '@/hooks/useAppData';
+import { filterExpensesByRange, fmtBDT, formatDateShort } from '@/lib/format';
 import { SourceIcon, getSourceLabel } from '@/components/SourceBadge';
+import { ExpenseManagerPanel } from '@/components/ExpenseManagerPanel';
 
 type PeriodKind = 'today' | 'week' | 'month' | 'year' | 'all' | 'custom';
 
@@ -62,6 +63,16 @@ export const AnalyticsPage: React.FC = () => {
     refetch: refetchSales,
   } = useSalesSummary(pFrom, pTo);
   const { data: profit, isLoading: profitLoading } = useProfitSummary(pFrom, pTo);
+  const { data: ownerSettings } = useOwnerSettings();
+
+  const trackedExpensesTotal = useMemo(() => {
+    if (!isOwner) return 0;
+    const filtered = filterExpensesByRange(ownerSettings?.expense?.entries, pFrom, pTo);
+    return filtered.reduce((sum, item) => sum + (Number(item.amount) || 0), 0);
+  }, [isOwner, ownerSettings, pFrom, pTo]);
+
+  const adjustedTotalExpense = (profit?.total_expense || 0) + trackedExpensesTotal;
+  const adjustedNetProfit = (profit?.net_profit || 0) - trackedExpensesTotal;
 
   const maxDailyRev = useMemo(() => {
     const arr = sales?.daily_series || [];
@@ -439,9 +450,17 @@ export const AnalyticsPage: React.FC = () => {
                   </div>
                 </div>
                 <div className="p-2.5 rounded-2xl glass-sub">
+                  <div className="text-[11px] text-[var(--text-soft)]">
+                    {lang === 'bn' ? 'অন্যান্য ও কাস্টম খরচ' : 'Tracked Expenses'}
+                  </div>
+                  <div className="text-sm font-extrabold text-[var(--text)] tabular-nums mt-0.5">
+                    {fmtBDT(trackedExpensesTotal)}
+                  </div>
+                </div>
+                <div className="p-2.5 rounded-2xl glass-sub col-span-2 sm:col-span-3">
                   <div className="text-[11px] text-[var(--text-soft)]">{t('total_expenses')}</div>
                   <div className="text-sm font-extrabold text-amber-600 dark:text-amber-400 tabular-nums mt-0.5">
-                    {fmtBDT(profit.total_expense)}
+                    {fmtBDT(adjustedTotalExpense)}
                   </div>
                 </div>
               </div>
@@ -458,7 +477,7 @@ export const AnalyticsPage: React.FC = () => {
 
                 <div
                   className={`p-3 rounded-2xl border flex items-center justify-between ${
-                    profit.net_profit >= 0
+                    adjustedNetProfit >= 0
                       ? 'bg-emerald-500/14 border-emerald-500/40 text-emerald-700 dark:text-emerald-300'
                       : 'bg-red-500/14 border-red-500/40 text-red-700 dark:text-red-300'
                   }`}
@@ -466,15 +485,19 @@ export const AnalyticsPage: React.FC = () => {
                   <div>
                     <div className="text-[11px] font-bold">{t('net_profit')}</div>
                     <div className="text-xl font-extrabold tabular-nums mt-0.5">
-                      {fmtBDT(profit.net_profit)}
+                      {fmtBDT(adjustedNetProfit)}
                     </div>
                   </div>
-                  {profit.net_profit >= 0 ? (
+                  {adjustedNetProfit >= 0 ? (
                     <TrendingUp className="w-6 h-6 shrink-0" />
                   ) : (
                     <TrendingDown className="w-6 h-6 shrink-0" />
                   )}
                 </div>
+              </div>
+
+              <div className="pt-3 border-t border-dashed border-[var(--border-subtle)]">
+                <ExpenseManagerPanel pFrom={pFrom} pTo={pTo} compact />
               </div>
             </>
           )}
