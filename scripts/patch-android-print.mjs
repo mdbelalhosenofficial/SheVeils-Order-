@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 const pkgPath = path.resolve(process.cwd(), 'package.json');
-let appVersion = '3.0.3';
+let appVersion = '3.0.5';
 try {
   const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
   if (pkg && typeof pkg.version === 'string' && pkg.version !== '0.0.0') {
@@ -13,7 +13,7 @@ try {
 }
 
 const runNumber = Number.parseInt(process.env.GITHUB_RUN_NUMBER || '', 10);
-const computedVersionCode = Number.isFinite(runNumber) && runNumber > 0 ? 3000 + runNumber : 3003;
+const computedVersionCode = Number.isFinite(runNumber) && runNumber > 0 ? 3000 + runNumber : 3005;
 
 // 1. Patch AndroidManifest.xml with VIBRATE, INTERNET, REQUEST_INSTALL_PACKAGES, and FileProvider
 const manifestPath = path.resolve(
@@ -114,11 +114,14 @@ import android.webkit.WebViewClient;
 import androidx.core.content.FileProvider;
 import com.getcapacitor.BridgeActivity;
 import java.io.BufferedInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import org.json.JSONObject;
 
 public class MainActivity extends BridgeActivity {
     private boolean bridgesAttached = false;
@@ -288,6 +291,97 @@ public class MainActivity extends BridgeActivity {
                     if (conn != null) conn.disconnect();
                 }
             }).start();
+        }
+
+        @JavascriptInterface
+        public void openExternalUrl(final String targetUrl) {
+            if (targetUrl == null || targetUrl.trim().isEmpty()) return;
+            runOnUiThread(() -> {
+                try {
+                    Intent browserIntent = new Intent(Intent.ACTION_VIEW, Uri.parse(targetUrl.trim()));
+                    browserIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(browserIntent);
+                } catch (Exception ignored) {
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void fetchText(final String targetUrl, final String callbackId) {
+            new Thread(() -> {
+                HttpURLConnection conn = null;
+                try {
+                    String currentUrl = targetUrl == null ? "" : targetUrl.trim();
+                    for (int redirects = 0; redirects < 6; redirects++) {
+                        URL url = new URL(currentUrl);
+                        conn = (HttpURLConnection) url.openConnection();
+                        conn.setInstanceFollowRedirects(false);
+                        conn.setConnectTimeout(12000);
+                        conn.setReadTimeout(12000);
+                        conn.setRequestProperty("User-Agent", "SheVeils-Android-Updater");
+                        conn.setRequestProperty("Accept", "application/atom+xml, application/xml, text/xml");
+                        int code = conn.getResponseCode();
+                        if (code == HttpURLConnection.HTTP_MOVED_TEMP
+                                || code == HttpURLConnection.HTTP_MOVED_PERM
+                                || code == HttpURLConnection.HTTP_SEE_OTHER
+                                || code == 307
+                                || code == 308) {
+                            String nextLoc = conn.getHeaderField("Location");
+                            conn.disconnect();
+                            if (nextLoc == null || nextLoc.isEmpty()) break;
+                            currentUrl = nextLoc;
+                            continue;
+                        }
+                        break;
+                    }
+
+                    int status = conn != null ? conn.getResponseCode() : 0;
+                    if (conn == null || status >= 400) {
+                        dispatchFetchCallback(callbackId, false, status, "", "HTTP " + status);
+                        return;
+                    }
+
+                    ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                    try (InputStream in = new BufferedInputStream(conn.getInputStream())) {
+                        byte[] buf = new byte[8192];
+                        int read;
+                        while ((read = in.read(buf)) != -1) {
+                            baos.write(buf, 0, read);
+                        }
+                    }
+                    String text = new String(baos.toByteArray(), StandardCharsets.UTF_8);
+                    dispatchFetchCallback(callbackId, true, status, text, "");
+                } catch (Exception ex) {
+                    dispatchFetchCallback(callbackId, false, 0, "", ex.getMessage() != null ? ex.getMessage() : "Fetch failed");
+                } finally {
+                    if (conn != null) conn.disconnect();
+                }
+            }).start();
+        }
+
+        private void dispatchFetchCallback(
+                final String callbackId,
+                final boolean ok,
+                final int status,
+                final String body,
+                final String errorMsg
+        ) {
+            runOnUiThread(() -> {
+                try {
+                    if (getBridge() == null) return;
+                    WebView webView = getBridge().getWebView();
+                    if (webView == null) return;
+                    JSONObject payload = new JSONObject();
+                    payload.put("callbackId", callbackId != null ? callbackId : "");
+                    payload.put("ok", ok);
+                    payload.put("status", status);
+                    payload.put("body", body != null ? body : "");
+                    payload.put("error", errorMsg != null ? errorMsg : "");
+                    String js = "window.__onSheVeilsFetchResult && window.__onSheVeilsFetchResult(" + payload.toString() + ");";
+                    webView.evaluateJavascript(js, null);
+                } catch (Exception ignored) {
+                }
+            });
         }
     }
 

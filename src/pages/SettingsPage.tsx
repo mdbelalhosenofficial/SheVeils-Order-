@@ -1,8 +1,10 @@
 import React, { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   CheckCircle2,
   ChevronRight,
   Download,
+  ExternalLink,
   ImagePlus,
   Loader2,
   Lock,
@@ -41,8 +43,10 @@ import { triggerHaptic, useHapticSetting } from '@/lib/haptics';
 import { fmtBDT, getProductSizes } from '@/lib/format';
 import {
   APP_VERSION,
+  GITHUB_LATEST_RELEASE_PAGE,
   applyAppUpdate,
   checkForAppUpdate,
+  openLatestReleaseInBrowser,
   subscribeNativeUpdateEvents,
   type AppUpdateInfo,
 } from '@/lib/appUpdater';
@@ -117,6 +121,7 @@ export const SettingsPage: React.FC = () => {
   const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(null);
   const [downloadingUpdate, setDownloadingUpdate] = useState(false);
   const [downloadProgress, setDownloadProgress] = useState<number>(0);
+  const [updateFallbackModalOpen, setUpdateFallbackModalOpen] = useState(false);
 
   useEffect(() => {
     const unsub = subscribeNativeUpdateEvents((ev) => {
@@ -152,6 +157,7 @@ export const SettingsPage: React.FC = () => {
   const handleCheckUpdates = async () => {
     triggerHaptic('light');
     setCheckingUpdate(true);
+    setUpdateFallbackModalOpen(false);
     try {
       const info = await checkForAppUpdate();
       setUpdateInfo(info);
@@ -169,12 +175,9 @@ export const SettingsPage: React.FC = () => {
             : `You are on the latest version (v${APP_VERSION})`,
         );
       }
-    } catch (err) {
-      showToast(
-        (err as Error).message ||
-          (lang === 'bn' ? 'আপডেট চেক করা যায়নি' : 'Could not check for updates'),
-        { variant: 'error' },
-      );
+    } catch {
+      triggerHaptic('light');
+      setUpdateFallbackModalOpen(true);
     } finally {
       setCheckingUpdate(false);
     }
@@ -1511,6 +1514,98 @@ export const SettingsPage: React.FC = () => {
         <LogOut className="w-4 h-4" />
         <span>{t('logout')}</span>
       </button>
+
+      {/* Fallback Browser Update Dialog (if both releases.atom & API are blocked/rate-limited) */}
+      {updateFallbackModalOpen &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[9999] bg-black/50 backdrop-blur-xs flex items-center justify-center p-4"
+            role="dialog"
+            aria-modal="true"
+            onClick={() => setUpdateFallbackModalOpen(false)}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-sm rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-2xl p-5 space-y-4"
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-center gap-3">
+                  <span className="w-11 h-11 rounded-2xl bg-blue-50 dark:bg-blue-500/20 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
+                    <Smartphone className="w-5 h-5" />
+                  </span>
+                  <div>
+                    <h3 className="text-sm font-extrabold text-slate-900 dark:text-slate-100">
+                      {lang === 'bn' ? 'অ্যাপ আপডেট' : 'App Update'}
+                    </h3>
+                    <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 tabular-nums">
+                      {lang === 'bn' ? 'বর্তমান ভার্সন:' : 'Current Version:'} v{APP_VERSION}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setUpdateFallbackModalOpen(false)}
+                  aria-label="Close"
+                  className="w-8 h-8 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 flex items-center justify-center cursor-pointer tactile"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <p className="text-xs font-semibold text-slate-700 dark:text-slate-200 leading-relaxed">
+                {lang === 'bn'
+                  ? 'নতুন আপডেট চেক করতে নিচের বাটনে ট্যাপ করুন'
+                  : 'Tap the button below to check for new updates'}
+              </p>
+
+              <div className="space-y-2">
+                {typeof window !== 'undefined' &&
+                typeof window.AndroidUpdater?.openExternalUrl === 'function' ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      triggerHaptic('light');
+                      openLatestReleaseInBrowser();
+                      setUpdateFallbackModalOpen(false);
+                    }}
+                    className="w-full h-11 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold flex items-center justify-center gap-2 cursor-pointer tactile shadow-md"
+                  >
+                    <ExternalLink className="w-4 h-4" />
+                    <span>
+                      {lang === 'bn' ? 'GitHub Release খুলুন' : 'Open GitHub Release'}
+                    </span>
+                  </button>
+                ) : (
+                  <a
+                    href={GITHUB_LATEST_RELEASE_PAGE}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={() => {
+                      triggerHaptic('light');
+                      setUpdateFallbackModalOpen(false);
+                    }}
+                    className="w-full h-11 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold flex items-center justify-center gap-2 cursor-pointer tactile shadow-md no-underline"
+                  >
+                    <ExternalLink className="w-4 h-4" />
+                    <span>
+                      {lang === 'bn' ? 'GitHub Release খুলুন' : 'Open GitHub Release'}
+                    </span>
+                  </a>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => setUpdateFallbackModalOpen(false)}
+                  className="w-full h-9 rounded-2xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-xs font-bold cursor-pointer tactile"
+                >
+                  {lang === 'bn' ? 'বন্ধ করুন' : 'Close'}
+                </button>
+              </div>
+            </div>
+          </div>,
+          document.body,
+        )}
     </div>
   );
 };

@@ -1,9 +1,11 @@
 import { isNativeApp } from './native';
 
-export const APP_VERSION = '3.0.3';
+export const APP_VERSION = '3.0.5';
 export const GITHUB_REPO = 'mdbelalhosenofficial/SheVeils-Order-';
+export const GITHUB_RELEASES_ATOM = `https://github.com/${GITHUB_REPO}/releases.atom`;
 export const GITHUB_LATEST_RELEASE_API = `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`;
 export const GITHUB_RELEASES_PAGE = `https://github.com/${GITHUB_REPO}/releases`;
+export const GITHUB_LATEST_RELEASE_PAGE = `https://github.com/${GITHUB_REPO}/releases/latest`;
 
 export interface AppUpdateInfo {
   hasUpdate: boolean;
@@ -16,6 +18,7 @@ export interface AppUpdateInfo {
   apkName: string | null;
   apkSize: number | null;
   publishedAt: string | null;
+  source?: 'atom' | 'api';
 }
 
 export interface NativeUpdateEvent {
@@ -24,12 +27,23 @@ export interface NativeUpdateEvent {
   message?: string;
 }
 
+interface NativeFetchResult {
+  callbackId: string;
+  ok: boolean;
+  status?: number;
+  body?: string;
+  error?: string;
+}
+
 declare global {
   interface Window {
     AndroidUpdater?: {
       downloadAndInstall: (apkUrl: string, fileName: string) => void;
+      fetchText?: (url: string, callbackId: string) => void;
+      openExternalUrl?: (url: string) => void;
     };
     __onSheVeilsUpdateState?: (payload: NativeUpdateEvent) => void;
+    __onSheVeilsFetchResult?: (payload: NativeFetchResult) => void;
   }
 }
 
@@ -81,6 +95,191 @@ export function subscribeNativeUpdateEvents(
   };
 }
 
+export function buildApkDownloadUrl(tag: string): string {
+  const cleanTag = tag.startsWith('v') || tag.startsWith('V') ? tag : `v${tag}`;
+  return `https://github.com/${GITHUB_REPO}/releases/download/${encodeURIComponent(cleanTag)}/SheVeils.apk`;
+}
+
+function stripHtml(raw: string): string {
+  return raw
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(p|li|div|h[1-6])>/gi, '\n')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+export function parseReleasesAtom(xmlText: string): AppUpdateInfo {
+  const trimmed = xmlText.trim();
+  if (!trimmed || !trimmed.includes('<feed')) {
+    throw new Error('Invalid GitHub Atom feed response');
+  }
+
+  let firstEntryXml = '';
+  let linkHref = '';
+  let idText = '';
+  let titleText = '';
+  let updatedText = '';
+  let contentText = '';
+  let hasEntry = false;
+
+  if (typeof DOMParser !== 'undefined') {
+    const doc = new DOMParser().parseFromString(trimmed, 'application/xml');
+    const entry = doc.querySelector('entry');
+    if (entry) {
+      hasEntry = true;
+      linkHref = entry.querySelector('link[href]')?.getAttribute('href') || '';
+      idText = entry.querySelector('id')?.textContent?.trim() || '';
+      titleText = entry.querySelector('title')?.textContent?.trim() || '';
+      updatedText = entry.querySelector('updated')?.textContent?.trim() || '';
+      contentText = entry.querySelector('content')?.textContent?.trim() || '';
+    }
+  } else {
+    const entryMatch = trimmed.match(/<entry\b[^>]*>([\s\S]*?)<\/entry>/i);
+    if (entryMatch) {
+      hasEntry = true;
+      firstEntryXml = entryMatch[1];
+      linkHref = firstEntryXml.match(/<link[^>]+href="([^"]+)"/i)?.[1] || '';
+      idText = firstEntryXml.match(/<id[^>]*>([\s\S]*?)<\/id>/i)?.[1]?.trim() || '';
+      titleText = firstEntryXml.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1]?.trim() || '';
+      updatedText = firstEntryXml.match(/<updated[^>]*>([\s\S]*?)<\/updated>/i)?.[1]?.trim() || '';
+      contentText = firstEntryXml.match(/<content[^>]*>([\s\S]*?)<\/content>/i)?.[1]?.trim() || '';
+    }
+  }
+
+  if (!hasEntry) {
+    return {
+      hasUpdate: false,
+      currentVersion: APP_VERSION,
+      latestVersion: APP_VERSION,
+      releaseName: `v${APP_VERSION}`,
+      releaseNotes: '',
+      releaseUrl: GITHUB_LATEST_RELEASE_PAGE,
+      apkUrl: null,
+      apkName: null,
+      apkSize: null,
+      publishedAt: null,
+      source: 'atom',
+    };
+  }
+
+  const tagFromLink = linkHref.match(/\/releases\/tag\/([^/?#]+)/i)?.[1];
+  const tagFromId = idText.split('/').filter(Boolean).pop();
+  const candidates = [
+    tagFromLink ? decodeURIComponent(tagFromLink) : '',
+    tagFromId || '',
+    titleText,
+  ].filter(Boolean);
+
+  const rawTag =
+    candidates.find((c) => /\d+\.\d+/.test(c)) || candidates[0] || '';
+
+  if (!rawTag) {
+    throw new Error('Could not extract release tag from Atom feed');
+  }
+
+  const latestTag = rawTag.trim();
+  const latestVersion = normalizeVersion(latestTag) || APP_VERSION;
+  const hasUpdate = compareVersions(latestVersion, APP_VERSION) > 0;
+  const apkUrl = buildApkDownloadUrl(latestTag);
+
+  return {
+    hasUpdate,
+    currentVersion: APP_VERSION,
+    latestVersion,
+    releaseName: titleText || latestTag,
+    releaseNotes: stripHtml(contentText),
+    releaseUrl: linkHref || GITHUB_LATEST_RELEASE_PAGE,
+    apkUrl,
+    apkName: 'SheVeils.apk',
+    apkSize: null,
+    publishedAt: updatedText || null,
+    source: 'atom',
+  };
+}
+
+function fetchTextNative(url: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const bridge = window.AndroidUpdater;
+    if (!bridge || typeof bridge.fetchText !== 'function') {
+      reject(new Error('Native fetchText bridge unavailable'));
+      return;
+    }
+
+    const callbackId = `cb_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    const prevHandler = window.__onSheVeilsFetchResult;
+    const timeoutId = window.setTimeout(() => {
+      if (window.__onSheVeilsFetchResult === handler) {
+        window.__onSheVeilsFetchResult = prevHandler;
+      }
+      reject(new Error('Native Atom fetch timed out'));
+    }, 12000);
+
+    const handler = (payload: NativeFetchResult) => {
+      if (!payload || payload.callbackId !== callbackId) {
+        if (prevHandler) prevHandler(payload);
+        return;
+      }
+      window.clearTimeout(timeoutId);
+      window.__onSheVeilsFetchResult = prevHandler;
+      if (payload.ok && typeof payload.body === 'string') {
+        resolve(payload.body);
+      } else {
+        reject(new Error(payload.error || `Native fetch failed (${payload.status || 0})`));
+      }
+    };
+
+    window.__onSheVeilsFetchResult = handler;
+    bridge.fetchText(url, callbackId);
+  });
+}
+
+async function fetchReleasesAtom(): Promise<AppUpdateInfo> {
+  if (typeof window !== 'undefined' && typeof window.AndroidUpdater?.fetchText === 'function') {
+    try {
+      const xml = await fetchTextNative(GITHUB_RELEASES_ATOM);
+      return parseReleasesAtom(xml);
+    } catch {
+      // fall through to standard browser fetch
+    }
+  }
+
+  const res = await fetch(GITHUB_RELEASES_ATOM, {
+    headers: {
+      Accept: 'application/atom+xml, application/xml, text/xml',
+    },
+    cache: 'no-store',
+  });
+
+  if (res.status === 404) {
+    return {
+      hasUpdate: false,
+      currentVersion: APP_VERSION,
+      latestVersion: APP_VERSION,
+      releaseName: `v${APP_VERSION}`,
+      releaseNotes: '',
+      releaseUrl: GITHUB_LATEST_RELEASE_PAGE,
+      apkUrl: null,
+      apkName: null,
+      apkSize: null,
+      publishedAt: null,
+      source: 'atom',
+    };
+  }
+
+  if (!res.ok) {
+    throw new Error(`Atom feed check failed (${res.status})`);
+  }
+
+  const xml = await res.text();
+  return parseReleasesAtom(xml);
+}
+
 interface GithubAsset {
   name?: string;
   browser_download_url?: string;
@@ -96,7 +295,7 @@ interface GithubReleaseResponse {
   assets?: GithubAsset[];
 }
 
-export async function checkForAppUpdate(): Promise<AppUpdateInfo> {
+async function fetchLatestReleaseApi(): Promise<AppUpdateInfo> {
   const res = await fetch(GITHUB_LATEST_RELEASE_API, {
     headers: {
       Accept: 'application/vnd.github+json',
@@ -111,11 +310,12 @@ export async function checkForAppUpdate(): Promise<AppUpdateInfo> {
       latestVersion: APP_VERSION,
       releaseName: `v${APP_VERSION}`,
       releaseNotes: '',
-      releaseUrl: GITHUB_RELEASES_PAGE,
+      releaseUrl: GITHUB_LATEST_RELEASE_PAGE,
       apkUrl: null,
       apkName: null,
       apkSize: null,
       publishedAt: null,
+      source: 'api',
     };
   }
 
@@ -124,7 +324,8 @@ export async function checkForAppUpdate(): Promise<AppUpdateInfo> {
   }
 
   const data = (await res.json()) as GithubReleaseResponse;
-  const latestVersion = normalizeVersion(data.tag_name || data.name || APP_VERSION) || APP_VERSION;
+  const rawTag = String(data.tag_name || data.name || APP_VERSION).trim();
+  const latestVersion = normalizeVersion(rawTag) || APP_VERSION;
   const hasUpdate = compareVersions(latestVersion, APP_VERSION) > 0;
   const assets = Array.isArray(data.assets) ? data.assets : [];
   const apkAsset =
@@ -136,18 +337,48 @@ export async function checkForAppUpdate(): Promise<AppUpdateInfo> {
     latestVersion,
     releaseName: String(data.name || `v${latestVersion}`),
     releaseNotes: String(data.body || ''),
-    releaseUrl: String(data.html_url || GITHUB_RELEASES_PAGE),
-    apkUrl: apkAsset?.browser_download_url || null,
-    apkName: apkAsset?.name || `SheVeils-v${latestVersion}.apk`,
+    releaseUrl: String(data.html_url || GITHUB_LATEST_RELEASE_PAGE),
+    apkUrl: apkAsset?.browser_download_url || buildApkDownloadUrl(rawTag),
+    apkName: apkAsset?.name || 'SheVeils.apk',
     apkSize: typeof apkAsset?.size === 'number' ? apkAsset.size : null,
     publishedAt: data.published_at || null,
+    source: 'api',
   };
 }
 
-export async function applyAppUpdate(info: AppUpdateInfo): Promise<'native_bridge' | 'apk_download' | 'web_reload'> {
+export async function checkForAppUpdate(): Promise<AppUpdateInfo> {
+  // 1. Primary: Rate-limit-free GitHub releases.atom feed
+  try {
+    return await fetchReleasesAtom();
+  } catch {
+    // 2. Fallback: GitHub REST API
+    return await fetchLatestReleaseApi();
+  }
+}
+
+export function openLatestReleaseInBrowser(): void {
+  if (
+    typeof window !== 'undefined' &&
+    typeof window.AndroidUpdater?.openExternalUrl === 'function'
+  ) {
+    window.AndroidUpdater.openExternalUrl(GITHUB_LATEST_RELEASE_PAGE);
+    return;
+  }
+  const a = document.createElement('a');
+  a.href = GITHUB_LATEST_RELEASE_PAGE;
+  a.target = '_blank';
+  a.rel = 'noopener noreferrer';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+}
+
+export async function applyAppUpdate(
+  info: AppUpdateInfo,
+): Promise<'native_bridge' | 'apk_download' | 'web_reload'> {
   if (isNativeApp()) {
     const targetUrl = info.apkUrl || info.releaseUrl;
-    const fileName = info.apkName || `SheVeils-v${info.latestVersion}.apk`;
+    const fileName = info.apkName || 'SheVeils.apk';
     if (info.apkUrl && hasNativeUpdaterBridge() && window.AndroidUpdater) {
       window.AndroidUpdater.downloadAndInstall(info.apkUrl, fileName);
       return 'native_bridge';
