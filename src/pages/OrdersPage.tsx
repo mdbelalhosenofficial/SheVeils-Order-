@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
 import { useQueryClient, type InfiniteData } from '@tanstack/react-query';
@@ -33,7 +33,6 @@ import {
 import { readCachedOrdersSnapshot } from '@/lib/localCache';
 import { ORDER_SOURCES, SourceIcon, getSourceLabel } from '@/components/SourceBadge';
 import { OrderCard } from '@/components/OrderCard';
-import { OrderDetailModal } from '@/components/OrderDetailModal';
 import {
   buildOrdersPrintHtml,
   hasNativePrintBridge,
@@ -46,6 +45,9 @@ import { triggerHaptic } from '@/lib/haptics';
 import { fmtBDT, formatDateShort } from '@/lib/format';
 import type { Order, OrderSource, OrderStatus } from '@/types';
 
+const OrderDetailModal = lazy(() =>
+  import('@/components/OrderDetailModal').then((m) => ({ default: m.OrderDetailModal })),
+);
 const NativePrintPreviewModal = lazy(() => import('@/components/NativePrintPreviewModal'));
 
 const DEFAULT_COMPANY = {
@@ -218,52 +220,65 @@ export const OrdersPage: React.FC = () => {
     return () => obs.disconnect();
   }, [fetchNextPage, hasNextPage, isFetchingNextPage]);
 
-  const toggleSelect = (id: string) => {
+  const toggleSelect = useCallback((id: string) => {
     setSelectedIds((prev) => {
       const next = new Set(prev);
       if (next.has(id)) next.delete(id);
       else next.add(id);
       return next;
     });
-  };
+  }, []);
 
-  const handleLongPressSelect = (id: string) => {
+  const handleLongPressSelect = useCallback((id: string) => {
     setSelectedIds((prev) => new Set(prev).add(id));
-  };
+  }, []);
 
-  const handleDeleteOrder = (order: Order) => {
-    triggerHaptic('warning');
-    softDeleteOrder.mutate(order.id, {
-      onError: (err) => {
-        showToast((err as Error).message, { variant: 'error' });
-      },
-    });
-    showToast(
-      lang === 'bn'
-        ? `অর্ডার #${order.order_no} মুছে ফেলা হয়েছে`
-        : `Order #${order.order_no} deleted`,
-      {
-        variant: 'info',
-        durationMs: 6000,
-        actionLabel: t('undo'),
-        onAction: () => {
-          restoreOrder.mutate(order.id, {
-            onSuccess: () => {
-              showToast(lang === 'bn' ? 'অর্ডার ফিরিয়ে আনা হয়েছে' : 'Order restored');
-            },
-            onError: () => {
-              showToast(t('error_generic'), { variant: 'error' });
-            },
-          });
+  const handleOpenDetail = useCallback((order: Order) => {
+    setDetailOrder(order);
+  }, []);
+
+  const handleNoop = useCallback(() => {}, []);
+  const handleRetryOffline = useCallback(() => triggerSyncNow(), []);
+
+  const handleDeleteOrder = useCallback(
+    (order: Order) => {
+      triggerHaptic('warning');
+      softDeleteOrder.mutate(order.id, {
+        onError: (err) => {
+          showToast((err as Error).message, { variant: 'error' });
         },
-      },
-    );
-  };
+      });
+      showToast(
+        lang === 'bn'
+          ? `অর্ডার #${order.order_no} মুছে ফেলা হয়েছে`
+          : `Order #${order.order_no} deleted`,
+        {
+          variant: 'info',
+          durationMs: 6000,
+          actionLabel: t('undo'),
+          onAction: () => {
+            restoreOrder.mutate(order.id, {
+              onSuccess: () => {
+                showToast(lang === 'bn' ? 'অর্ডার ফিরিয়ে আনা হয়েছে' : 'Order restored');
+              },
+              onError: () => {
+                showToast(t('error_generic'), { variant: 'error' });
+              },
+            });
+          },
+        },
+      );
+    },
+    [lang, restoreOrder, showToast, softDeleteOrder, t],
+  );
 
-  const handleEditOrder = (order: Order) => {
-    triggerHaptic('light');
-    navigate('/new', { state: { editOrder: order } });
-  };
+  const handleEditOrder = useCallback(
+    (order: Order) => {
+      triggerHaptic('light');
+      navigate('/new', { state: { editOrder: order } });
+    },
+    [navigate],
+  );
 
   const ordersToPrint = useMemo(() => {
     if (selectedIds.size > 0) {
@@ -349,7 +364,13 @@ export const OrdersPage: React.FC = () => {
     <div className="space-y-2.5 pb-4">
       {/* Multi-Select Toolbar */}
       {selectionMode && (
-        <div className="sticky top-[56px] z-20 p-2.5 rounded-2xl bg-[var(--primary)] text-white flex items-center justify-between gap-2 shadow-lg">
+        <div
+          className={`sticky z-20 p-2.5 rounded-2xl bg-[var(--primary)] text-white flex items-center justify-between gap-2 shadow-lg ${
+            isNativeApp()
+              ? 'top-[calc(54px+max(env(safe-area-inset-top),28px))]'
+              : 'top-[calc(54px+env(safe-area-inset-top))]'
+          }`}
+        >
           <span className="text-xs font-extrabold px-1">
             {t('selected_count', { n: selectedIds.size })}
           </span>
@@ -537,10 +558,10 @@ export const OrdersPage: React.FC = () => {
               order={qo}
               selectionMode={false}
               selected={false}
-              onToggleSelect={() => {}}
-              onLongPressSelect={() => {}}
-              onOpenDetail={() => {}}
-              onRetryOffline={() => triggerSyncNow()}
+              onToggleSelect={handleNoop}
+              onLongPressSelect={handleNoop}
+              onOpenDetail={handleNoop}
+              onRetryOffline={handleRetryOffline}
             />
           ))}
         </div>
@@ -585,7 +606,7 @@ export const OrdersPage: React.FC = () => {
                 selected={selectedIds.has(order.id)}
                 onToggleSelect={toggleSelect}
                 onLongPressSelect={handleLongPressSelect}
-                onOpenDetail={setDetailOrder}
+                onOpenDetail={handleOpenDetail}
               />
             ))}
           </div>
@@ -605,13 +626,17 @@ export const OrdersPage: React.FC = () => {
         </>
       )}
 
-      {/* Order Detail Modal */}
-      <OrderDetailModal
-        order={activeDetailOrder}
-        onClose={() => setDetailOrder(null)}
-        onEdit={handleEditOrder}
-        onDelete={handleDeleteOrder}
-      />
+      {/* Order Detail Modal (Lazy Mounted) */}
+      {activeDetailOrder && (
+        <Suspense fallback={null}>
+          <OrderDetailModal
+            order={activeDetailOrder}
+            onClose={() => setDetailOrder(null)}
+            onEdit={handleEditOrder}
+            onDelete={handleDeleteOrder}
+          />
+        </Suspense>
+      )}
 
       {/* Trash / 30-Day Restore Modal */}
       {trashModalOpen && (
@@ -620,7 +645,7 @@ export const OrdersPage: React.FC = () => {
           onClick={() => setTrashModalOpen(false)}
         >
           <div
-            className="w-full max-w-lg glass-modal rounded-t-3xl sm:rounded-3xl p-5 max-h-[85vh] overflow-y-auto"
+            className="w-full max-w-lg glass-modal rounded-t-3xl sm:rounded-3xl p-5 pb-[max(20px,env(safe-area-inset-bottom))] max-h-[85vh] overflow-y-auto"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="w-10 h-1 bg-[var(--border-strong)] rounded-full mx-auto mb-3 sm:hidden" />

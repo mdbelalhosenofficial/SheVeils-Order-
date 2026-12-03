@@ -818,6 +818,8 @@ declare
   v_advance_amount numeric;
   v_advance_method text;
   v_payment_status text;
+  v_send_total numeric := 0;
+  v_return_total numeric := 0;
   v_product_total numeric := 0;
   v_total numeric := 0;
   v_effective_advance numeric := 0;
@@ -899,26 +901,18 @@ begin
   select delivery into v_delivery_cfg from public.settings where id = 1;
   v_courier_cost := coalesce((v_delivery_cfg->>v_location)::numeric, case when v_location = 'inside' then 80 else 120 end);
 
-  if v_is_exchange then
-    v_is_free_delivery := false;
-    v_discount := 0;
-    v_advance_amount := 0;
-    v_advance_method := '';
-    v_delivery_charge := greatest(0, coalesce((payload->>'delivery_charge')::numeric, v_courier_cost));
-  else
-    v_delivery_charge := case
-      when v_is_free_delivery then 0
-      else greatest(0, coalesce((payload->>'delivery_charge')::numeric, v_courier_cost))
-    end;
-    v_discount := greatest(0, coalesce((payload->>'discount')::numeric, 0));
-    v_advance_amount := greatest(0, coalesce((payload->>'advance_amount')::numeric, 0));
-    v_advance_method := case
-      when v_advance_amount > 0 then coalesce(nullif(btrim(payload->>'advance_method'), ''), '')
-      else coalesce(nullif(btrim(payload->>'advance_method'), ''), 'cod')
-    end;
-  end if;
+  v_delivery_charge := case
+    when v_is_free_delivery then 0
+    else greatest(0, coalesce((payload->>'delivery_charge')::numeric, v_courier_cost))
+  end;
+  v_discount := greatest(0, coalesce((payload->>'discount')::numeric, 0));
+  v_advance_amount := greatest(0, coalesce((payload->>'advance_amount')::numeric, 0));
+  v_advance_method := case
+    when v_advance_amount > 0 then coalesce(nullif(btrim(payload->>'advance_method'), ''), '')
+    else coalesce(nullif(btrim(payload->>'advance_method'), ''), 'cod')
+  end;
 
-  -- Validate items and calculate product_total + server-side COGS
+  -- Validate items and calculate real send_total, return_total + server-side COGS
   for v_item in select * from jsonb_array_elements(v_items) loop
     v_kind := coalesce(nullif(btrim(v_item->>'kind'), ''), 'new');
     if v_kind not in ('new', 'return') then
@@ -952,7 +946,7 @@ begin
 
       v_item_name := coalesce(nullif(btrim(v_item->>'name'), ''), v_prod_rec.name);
       v_item_short := coalesce(nullif(btrim(v_item->>'short'), ''), v_prod_rec.short);
-      v_item_price := greatest(0, coalesce((v_item->>'unit_price')::numeric, v_prod_rec.price));
+      v_item_price := greatest(0, coalesce(nullif((v_item->>'unit_price')::numeric, 0), v_prod_rec.price));
       v_prod_cost := v_prod_rec.cost;
     else
       v_item_name := btrim(coalesce(v_item->>'name', ''));
@@ -963,17 +957,15 @@ begin
       end if;
     end if;
 
+    v_item_sub := v_item_price * v_item_qty;
+
     if v_kind = 'new' then
       v_new_count := v_new_count + 1;
-      if not v_is_exchange then
-        v_item_sub := v_item_price * v_item_qty;
-        v_product_total := v_product_total + v_item_sub;
-      else
-        v_item_sub := 0;
-      end if;
+      v_send_total := v_send_total + v_item_sub;
       v_cogs := v_cogs + (v_prod_cost * v_item_qty);
     else
       v_ret_count := v_ret_count + 1;
+      v_return_total := v_return_total + v_item_sub;
     end if;
   end loop;
 
@@ -983,6 +975,12 @@ begin
 
   if v_is_exchange and v_ret_count = 0 then
     raise exception 'VALIDATION_ERROR: Exchange order requires at least one returned item';
+  end if;
+
+  if v_is_exchange then
+    v_product_total := greatest(0, v_send_total - v_return_total);
+  else
+    v_product_total := v_send_total;
   end if;
 
   v_total := greatest(0, (v_product_total + v_delivery_charge) - v_discount);
@@ -1024,14 +1022,14 @@ begin
       select p.name, p.short, p.price into v_prod_rec from public.products p where p.id = v_prod_id;
       v_item_name := coalesce(nullif(btrim(v_item->>'name'), ''), v_prod_rec.name);
       v_item_short := coalesce(nullif(btrim(v_item->>'short'), ''), v_prod_rec.short);
-      v_item_price := greatest(0, coalesce((v_item->>'unit_price')::numeric, v_prod_rec.price));
+      v_item_price := greatest(0, coalesce(nullif((v_item->>'unit_price')::numeric, 0), v_prod_rec.price));
     else
       v_item_name := btrim(coalesce(v_item->>'name', ''));
       v_item_short := btrim(coalesce(v_item->>'short', ''));
       v_item_price := greatest(0, coalesce((v_item->>'unit_price')::numeric, 0));
     end if;
 
-    v_item_sub := case when v_kind = 'new' and not v_is_exchange then v_item_price * v_item_qty else 0 end;
+    v_item_sub := v_item_price * v_item_qty;
 
     insert into public.order_items (
       order_id, kind, product_id, name, short, variant, size, qty, unit_price, subtotal
@@ -1097,6 +1095,8 @@ declare
   v_advance_amount numeric;
   v_advance_method text;
   v_payment_status text;
+  v_send_total numeric := 0;
+  v_return_total numeric := 0;
   v_product_total numeric := 0;
   v_total numeric := 0;
   v_effective_advance numeric := 0;
@@ -1169,24 +1169,16 @@ begin
   select delivery into v_delivery_cfg from public.settings where id = 1;
   v_courier_cost := coalesce((v_delivery_cfg->>v_location)::numeric, case when v_location = 'inside' then 80 else 120 end);
 
-  if v_is_exchange then
-    v_is_free_delivery := false;
-    v_discount := 0;
-    v_advance_amount := 0;
-    v_advance_method := '';
-    v_delivery_charge := greatest(0, coalesce((payload->>'delivery_charge')::numeric, v_courier_cost));
-  else
-    v_delivery_charge := case
-      when v_is_free_delivery then 0
-      else greatest(0, coalesce((payload->>'delivery_charge')::numeric, v_courier_cost))
-    end;
-    v_discount := greatest(0, coalesce((payload->>'discount')::numeric, 0));
-    v_advance_amount := greatest(0, coalesce((payload->>'advance_amount')::numeric, 0));
-    v_advance_method := case
-      when v_advance_amount > 0 then coalesce(nullif(btrim(payload->>'advance_method'), ''), '')
-      else coalesce(nullif(btrim(payload->>'advance_method'), ''), 'cod')
-    end;
-  end if;
+  v_delivery_charge := case
+    when v_is_free_delivery then 0
+    else greatest(0, coalesce((payload->>'delivery_charge')::numeric, v_courier_cost))
+  end;
+  v_discount := greatest(0, coalesce((payload->>'discount')::numeric, 0));
+  v_advance_amount := greatest(0, coalesce((payload->>'advance_amount')::numeric, 0));
+  v_advance_method := case
+    when v_advance_amount > 0 then coalesce(nullif(btrim(payload->>'advance_method'), ''), '')
+    else coalesce(nullif(btrim(payload->>'advance_method'), ''), 'cod')
+  end;
 
   for v_item in select * from jsonb_array_elements(v_items) loop
     v_kind := coalesce(nullif(btrim(v_item->>'kind'), ''), 'new');
@@ -1206,7 +1198,7 @@ begin
       if coalesce(array_length(v_prod_rec.variants, 1), 0) > 0 and v_item_variant = '' then
         raise exception 'VALIDATION_ERROR: Variant is required for product %', v_prod_rec.name;
       end if;
-      v_item_price := greatest(0, coalesce((v_item->>'unit_price')::numeric, v_prod_rec.price));
+      v_item_price := greatest(0, coalesce(nullif((v_item->>'unit_price')::numeric, 0), v_prod_rec.price));
       v_prod_cost := v_prod_rec.cost;
     else
       v_item_name := btrim(coalesce(v_item->>'name', ''));
@@ -1214,17 +1206,26 @@ begin
       v_item_price := greatest(0, coalesce((v_item->>'unit_price')::numeric, 0));
     end if;
 
+    v_item_sub := v_item_price * v_item_qty;
+
     if v_kind = 'new' then
       v_new_count := v_new_count + 1;
-      if not v_is_exchange then v_product_total := v_product_total + (v_item_price * v_item_qty); end if;
+      v_send_total := v_send_total + v_item_sub;
       v_cogs := v_cogs + (v_prod_cost * v_item_qty);
     else
       v_ret_count := v_ret_count + 1;
+      v_return_total := v_return_total + v_item_sub;
     end if;
   end loop;
 
   if v_new_count = 0 then raise exception 'VALIDATION_ERROR: At least one new item is required'; end if;
   if v_is_exchange and v_ret_count = 0 then raise exception 'VALIDATION_ERROR: Exchange order requires a returned item'; end if;
+
+  if v_is_exchange then
+    v_product_total := greatest(0, v_send_total - v_return_total);
+  else
+    v_product_total := v_send_total;
+  end if;
 
   v_total := greatest(0, (v_product_total + v_delivery_charge) - v_discount);
   v_effective_advance := least(v_advance_amount, v_total);
@@ -1270,14 +1271,14 @@ begin
       select p.name, p.short, p.price into v_prod_rec from public.products p where p.id = v_prod_id;
       v_item_name := coalesce(nullif(btrim(v_item->>'name'), ''), v_prod_rec.name);
       v_item_short := coalesce(nullif(btrim(v_item->>'short'), ''), v_prod_rec.short);
-      v_item_price := greatest(0, coalesce((v_item->>'unit_price')::numeric, v_prod_rec.price));
+      v_item_price := greatest(0, coalesce(nullif((v_item->>'unit_price')::numeric, 0), v_prod_rec.price));
     else
       v_item_name := btrim(coalesce(v_item->>'name', ''));
       v_item_short := btrim(coalesce(v_item->>'short', ''));
       v_item_price := greatest(0, coalesce((v_item->>'unit_price')::numeric, 0));
     end if;
 
-    v_item_sub := case when v_kind = 'new' and not v_is_exchange then v_item_price * v_item_qty else 0 end;
+    v_item_sub := v_item_price * v_item_qty;
 
     insert into public.order_items (
       order_id, kind, product_id, name, short, variant, size, qty, unit_price, subtotal

@@ -39,7 +39,7 @@ export const SyncStatusModal: React.FC<SyncStatusModalProps> = ({ open, onClose,
       onClick={onClose}
     >
       <div
-        className="w-full max-w-md glass-modal rounded-t-3xl sm:rounded-3xl p-5"
+        className="w-full max-w-md glass-modal rounded-t-3xl sm:rounded-3xl p-5 pb-[max(20px,env(safe-area-inset-bottom))]"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between mb-4">
@@ -61,7 +61,9 @@ export const SyncStatusModal: React.FC<SyncStatusModalProps> = ({ open, onClose,
             </span>
           </div>
           <div className="flex items-center justify-between py-2.5">
-            <span className="text-[var(--text-soft)]">Realtime</span>
+            <span className="text-[var(--text-soft)]">
+              {lang === 'bn' ? 'রিয়েলটাইম' : 'Realtime'}
+            </span>
             <span className="font-semibold text-[var(--text)]">
               {sync.realtimeConnected
                 ? lang === 'bn'

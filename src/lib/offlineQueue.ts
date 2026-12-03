@@ -78,7 +78,7 @@ export function pendingPayloadToOptimisticOrder(p: PendingOrderPayload): Order {
     updated_at: p._created_at,
     items: p.items.map((it) => ({
       ...it,
-      subtotal: it.kind === 'new' && !p.is_exchange ? it.unit_price * it.qty : 0,
+      subtotal: it.unit_price * it.qty,
     })),
     _optimistic: true,
     _offlinePending: true,

@@ -39,10 +39,18 @@ class AppErrorBoundary extends React.Component<
 
   render() {
     if (this.state.hasError) {
+      let isEn = false;
+      try {
+        isEn = typeof localStorage !== 'undefined' && localStorage.getItem('sheveils_lang') === 'en';
+      } catch {
+        isEn = false;
+      }
       return (
         <div className="min-h-full flex items-center justify-center p-4 text-[var(--text)]">
           <div className="w-full max-w-sm glass-panel rounded-3xl p-5 text-center space-y-3">
-            <h2 className="text-base font-bold text-[var(--danger)]">কিছু একটা সমস্যা হয়েছে</h2>
+            <h2 className="text-base font-bold text-[var(--danger)]">
+              {isEn ? 'Something went wrong' : 'কিছু একটা সমস্যা হয়েছে'}
+            </h2>
             <p className="text-xs text-[var(--text-soft)] break-words">{this.state.message}</p>
             <button
               type="button"
@@ -52,7 +60,7 @@ class AppErrorBoundary extends React.Component<
               }}
               className="w-full py-2.5 rounded-2xl bg-[var(--primary)] text-white text-xs font-bold cursor-pointer tactile"
             >
-              রিলোড করুন
+              {isEn ? 'Reload' : 'রিলোড করুন'}
             </button>
           </div>
         </div>

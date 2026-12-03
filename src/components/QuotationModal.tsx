@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Copy } from 'lucide-react';
 import { useI18n, type Lang } from '@/i18n';
 import type { DeliverySettings } from '@/types';
@@ -9,13 +9,14 @@ import { useToast } from '@/hooks/useToast';
 interface QuotationModalProps {
   open: boolean;
   onClose: () => void;
-  items: Array<{ name: string; qty: number; subtotal: number }>;
+  items: Array<{ name: string; qty: number; subtotal: number; kind?: 'new' | 'return' }>;
   location: 'inside' | 'outside';
   deliveryConfig: DeliverySettings;
   deliveryCharge: number;
   isFreeDelivery: boolean;
   discount: number;
   advance: number;
+  isExchange?: boolean;
 }
 
 export const QuotationModal: React.FC<QuotationModalProps> = ({
@@ -28,10 +29,15 @@ export const QuotationModal: React.FC<QuotationModalProps> = ({
   isFreeDelivery,
   discount,
   advance,
+  isExchange,
 }) => {
   const { lang, t } = useI18n();
   const { showToast } = useToast();
   const [quoteLang, setQuoteLang] = useState<Lang>(lang);
+
+  useEffect(() => {
+    if (open) setQuoteLang(lang);
+  }, [open, lang]);
 
   if (!open) return null;
 
@@ -43,6 +49,7 @@ export const QuotationModal: React.FC<QuotationModalProps> = ({
     isFreeDelivery,
     discount,
     advance,
+    isExchange,
     lang: quoteLang,
   });
 
@@ -60,7 +67,7 @@ export const QuotationModal: React.FC<QuotationModalProps> = ({
       onClick={onClose}
     >
       <div
-        className="w-full max-w-lg glass-modal rounded-t-3xl sm:rounded-3xl p-5 max-h-[90vh] overflow-y-auto"
+        className="w-full max-w-lg glass-modal rounded-t-3xl sm:rounded-3xl p-5 pb-[max(20px,env(safe-area-inset-bottom))] max-h-[90vh] overflow-y-auto"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="w-10 h-1 bg-[var(--border-strong)] rounded-full mx-auto mb-3 sm:hidden" />

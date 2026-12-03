@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { Suspense, lazy, useMemo, useState } from 'react';
 import {
   ChevronDown,
   ChevronUp,
@@ -11,7 +11,10 @@ import { useAuth } from '@/hooks/useAuth';
 import { useOwnerSettings, useProfitSummary, useSalesSummary } from '@/hooks/useAppData';
 import { filterExpensesByRange, fmtBDT, formatDateShort } from '@/lib/format';
 import { SourceIcon, getSourceLabel } from '@/components/SourceBadge';
-import { ExpenseManagerPanel } from '@/components/ExpenseManagerPanel';
+
+const ExpenseManagerPanel = lazy(() =>
+  import('@/components/ExpenseManagerPanel').then((m) => ({ default: m.ExpenseManagerPanel })),
+);
 
 type PeriodKind = 'today' | 'week' | 'month' | 'year' | 'all' | 'custom';
 
@@ -508,7 +511,9 @@ export const AnalyticsPage: React.FC = () => {
               </div>
 
               <div className="pt-3 border-t border-dashed border-[var(--border-subtle)]">
-                <ExpenseManagerPanel pFrom={pFrom} pTo={pTo} compact />
+                <Suspense fallback={null}>
+                  <ExpenseManagerPanel pFrom={pFrom} pTo={pTo} compact />
+                </Suspense>
               </div>
             </>
           )}

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   CheckCircle2,
@@ -52,8 +52,11 @@ import {
 } from '@/lib/appUpdater';
 import { isNativeApp } from '@/lib/native';
 import { PWAInstallButton } from '@/components/PWAInstallButton';
-import { ExpenseManagerPanel } from '@/components/ExpenseManagerPanel';
 import type { Product, WageItem } from '@/types';
+
+const ExpenseManagerPanel = lazy(() =>
+  import('@/components/ExpenseManagerPanel').then((m) => ({ default: m.ExpenseManagerPanel })),
+);
 
 function parseCommaList(raw: string): string[] {
   return Array.from(
@@ -1064,7 +1067,9 @@ export const SettingsPage: React.FC = () => {
             </div>
 
             <div className="pt-3 border-t border-dashed border-[var(--border-subtle)]">
-              <ExpenseManagerPanel compact />
+              <Suspense fallback={null}>
+                <ExpenseManagerPanel compact />
+              </Suspense>
             </div>
           </section>
 

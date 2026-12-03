@@ -62,9 +62,15 @@ export const PreSaveSummaryModal: React.FC<PreSaveSummaryModalProps> = ({
   const { lang, t } = useI18n();
   if (!open) return null;
 
-  const effectiveAdv = isExchange ? 0 : Math.min(advanceAmount, total);
+  const effectiveAdv = Math.min(advanceAmount, total);
   const due = Math.max(0, total - effectiveAdv);
   const hasRecentDuplicate = (lookup?.recent_7d_orders?.length || 0) > 0;
+  const sendTotal = items
+    .filter((i) => i.kind !== 'return')
+    .reduce((s, i) => s + i.unit_price * i.qty, 0);
+  const returnTotal = items
+    .filter((i) => i.kind === 'return')
+    .reduce((s, i) => s + i.unit_price * i.qty, 0);
 
   return (
     <div
@@ -72,7 +78,7 @@ export const PreSaveSummaryModal: React.FC<PreSaveSummaryModalProps> = ({
       onClick={onClose}
     >
       <div
-        className="w-full max-w-lg glass-modal rounded-t-3xl sm:rounded-3xl p-5 max-h-[92vh] overflow-y-auto"
+        className="w-full max-w-lg glass-modal rounded-t-3xl sm:rounded-3xl p-5 pb-[max(20px,env(safe-area-inset-bottom))] max-h-[92vh] overflow-y-auto"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="w-10 h-1 bg-[var(--border-strong)] rounded-full mx-auto mb-3 sm:hidden" />
@@ -135,9 +141,15 @@ export const PreSaveSummaryModal: React.FC<PreSaveSummaryModalProps> = ({
                     {t('size')} {it.size} × {it.qty}
                   </div>
                 </div>
-                <div className="font-bold tabular-nums text-[var(--text)] shrink-0">
-                  {it.kind === 'return' || isExchange
-                    ? '—'
+                <div
+                  className={`font-bold tabular-nums shrink-0 ${
+                    it.kind === 'return'
+                      ? 'text-amber-600 dark:text-amber-400'
+                      : 'text-[var(--text)]'
+                  }`}
+                >
+                  {it.kind === 'return'
+                    ? `− ${fmtBDT(it.unit_price * it.qty)}`
                     : fmtBDT(it.unit_price * it.qty)}
                 </div>
               </div>
@@ -146,12 +158,37 @@ export const PreSaveSummaryModal: React.FC<PreSaveSummaryModalProps> = ({
         </div>
 
         <div className="rounded-2xl glass-card p-3.5 text-sm space-y-1.5 mb-4">
-          <div className="flex justify-between text-xs text-[var(--text-soft)]">
-            <span>{t('product_total')}</span>
-            <span className="tabular-nums font-semibold text-[var(--text)]">
-              {fmtBDT(productTotal)}
-            </span>
-          </div>
+          {isExchange ? (
+            <>
+              <div className="flex justify-between text-xs text-[var(--text-soft)]">
+                <span>{lang === 'bn' ? 'নতুন পণ্যের মূল্য' : 'New Items Total'}</span>
+                <span className="tabular-nums font-semibold text-[var(--text)]">
+                  {fmtBDT(sendTotal)}
+                </span>
+              </div>
+              <div className="flex justify-between text-xs text-amber-700 dark:text-amber-400">
+                <span>{lang === 'bn' ? 'ফেরত পণ্যের মূল্য' : 'Returned Items Total'}</span>
+                <span className="tabular-nums font-semibold">− {fmtBDT(returnTotal)}</span>
+              </div>
+              <div className="flex justify-between text-xs text-[var(--text-soft)]">
+                <span>{lang === 'bn' ? 'মূল্যের পার্থক্য' : 'Price Difference'}</span>
+                <span className="tabular-nums font-bold text-[var(--primary)]">
+                  {productTotal > 0
+                    ? fmtBDT(productTotal)
+                    : lang === 'bn'
+                      ? '৳0 (সমান মূল্য)'
+                      : '৳0 (Equal Price)'}
+                </span>
+              </div>
+            </>
+          ) : (
+            <div className="flex justify-between text-xs text-[var(--text-soft)]">
+              <span>{t('product_total')}</span>
+              <span className="tabular-nums font-semibold text-[var(--text)]">
+                {fmtBDT(productTotal)}
+              </span>
+            </div>
+          )}
           <div className="flex justify-between text-xs text-[var(--text-soft)]">
             <span>
               {t('delivery_charge')} (

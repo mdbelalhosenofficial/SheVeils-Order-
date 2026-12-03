@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { CheckCircle2, Copy, WifiOff } from 'lucide-react';
 import type { Order } from '@/types';
 import { useI18n, type Lang } from '@/i18n';
@@ -21,6 +21,10 @@ export const SuccessModal: React.FC<SuccessModalProps> = ({
   const { showToast } = useToast();
   const [msgLang, setMsgLang] = useState<Lang>(lang);
 
+  useEffect(() => {
+    if (order) setMsgLang(lang);
+  }, [order?.id, lang]);
+
   if (!order) return null;
 
   const message = generateConfirmationMessage(order, msgLang);
@@ -36,7 +40,7 @@ export const SuccessModal: React.FC<SuccessModalProps> = ({
       onClick={onClose}
     >
       <div
-        className="w-full max-w-lg glass-modal rounded-t-3xl sm:rounded-3xl p-5 max-h-[90vh] overflow-y-auto"
+        className="w-full max-w-lg glass-modal rounded-t-3xl sm:rounded-3xl p-5 pb-[max(20px,env(safe-area-inset-bottom))] max-h-[90vh] overflow-y-auto"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="w-10 h-1 bg-[var(--border-strong)] rounded-full mx-auto mb-3 sm:hidden" />

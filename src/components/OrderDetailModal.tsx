@@ -21,6 +21,8 @@ import {
   formatCourierCopyText,
   formatDateTime,
   generateConfirmationMessage,
+  getExchangeBreakdown,
+  getItemSubtotal,
   getPaymentBreakdown,
 } from '@/lib/format';
 import { getTelHref } from '@/lib/phone';
@@ -74,6 +76,7 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
   useEffect(() => {
     if (order) {
       const bd = getPaymentBreakdown(order);
+      setMsgLang(lang);
       setAdvInput(String(bd.advancePaid));
       setAdvMethod(order.advance_method || (bd.advancePaid === 0 ? 'cod' : ''));
       setShowCancelPicker(false);
@@ -81,12 +84,13 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
       setPartialModeOpen(false);
       setCodInput(String(bd.codCollected > 0 ? bd.codCollected : ''));
     }
-  }, [order]);
+  }, [order, lang]);
 
   if (!order) return null;
 
   const breakdown = getPaymentBreakdown(order);
   const { advancePaid, codCollected, dueAmount } = breakdown;
+  const exchangeBreakdown = order.is_exchange ? getExchangeBreakdown(order.items) : null;
 
   const copy = async (text: string, customToast?: string) => {
     const ok = await copyTextNativeOrWeb(text);
@@ -317,7 +321,7 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
       onClick={onClose}
     >
       <div
-        className="w-full max-w-xl glass-modal rounded-t-3xl sm:rounded-3xl p-4 sm:p-5 max-h-[92vh] overflow-y-auto relative"
+        className="w-full max-w-xl glass-modal rounded-t-3xl sm:rounded-3xl p-4 sm:p-5 pb-[max(20px,env(safe-area-inset-bottom))] max-h-[92vh] overflow-y-auto relative"
         onClick={(e) => e.stopPropagation()}
       >
         <button
@@ -475,39 +479,80 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
         <div className="rounded-2xl glass-sub px-3.5 py-2 mb-3">
           <div className="text-xs font-bold text-[var(--text-soft)] mb-1">{t('order_items')}</div>
           <div className="divide-y divide-dashed divide-[var(--border-subtle)]">
-            {(order.items || []).map((it, idx) => (
-              <div key={idx} className="py-2 flex items-center justify-between gap-2">
-                <div>
-                  <div className="text-xs font-semibold text-[var(--text)]">
-                    {it.name}
-                    {it.variant ? ` (${it.variant})` : ''}
-                    {it.kind === 'return' ? (
-                      <span className="ml-1.5 text-amber-600 font-bold">
-                        [{lang === 'bn' ? 'ফেরত' : 'Return'}]
-                      </span>
-                    ) : null}
+            {(order.items || []).map((it, idx) => {
+              const itemSub = getItemSubtotal(it);
+              const unitVal = Number(it.unit_price) || (it.qty > 0 ? itemSub / it.qty : 0);
+              return (
+                <div key={idx} className="py-2 flex items-center justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-semibold text-[var(--text)]">
+                      {it.name}
+                      {it.variant ? ` (${it.variant})` : ''}
+                      {it.kind === 'return' ? (
+                        <span className="ml-1.5 text-amber-600 dark:text-amber-400 font-bold">
+                          [{lang === 'bn' ? 'ফেরত' : 'Return'}]
+                        </span>
+                      ) : null}
+                    </div>
+                    <div className="text-[11px] text-[var(--text-soft)] tabular-nums">
+                      {it.short ? `${it.short} · ` : ''}
+                      {t('size')} {it.size} · {it.qty} × {fmtBDT(unitVal)}
+                    </div>
                   </div>
-                  <div className="text-[11px] text-[var(--text-soft)] tabular-nums">
-                    {it.short ? `${it.short} · ` : ''}
-                    {t('size')} {it.size} · {it.qty} × {fmtBDT(it.unit_price)}
+                  <div
+                    className={`text-xs font-bold tabular-nums shrink-0 ${
+                      it.kind === 'return'
+                        ? 'text-amber-600 dark:text-amber-400'
+                        : 'text-[var(--primary)]'
+                    }`}
+                  >
+                    {it.kind === 'return' ? `− ${fmtBDT(itemSub)}` : fmtBDT(itemSub)}
                   </div>
                 </div>
-                <div className="text-xs font-bold text-[var(--primary)] tabular-nums">
-                  {fmtBDT(it.subtotal)}
-                </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </div>
 
         {/* Complete Real-Time Payment & COD Accounting Breakdown */}
         <div className="rounded-2xl glass-card p-3.5 space-y-1.5 text-sm mb-3">
-          <div className="flex justify-between text-xs text-[var(--text-soft)]">
-            <span>{t('product_total')}</span>
-            <span className="tabular-nums font-semibold text-[var(--text)]">
-              {fmtBDT(order.product_total)}
-            </span>
-          </div>
+          {order.is_exchange && exchangeBreakdown ? (
+            <>
+              {(exchangeBreakdown.sendTotal > 0 || exchangeBreakdown.returnTotal > 0) && (
+                <>
+                  <div className="flex justify-between text-xs text-[var(--text-soft)]">
+                    <span>{lang === 'bn' ? 'নতুন পণ্যের মূল্য' : 'New Items Total'}</span>
+                    <span className="tabular-nums font-semibold text-[var(--text)]">
+                      {fmtBDT(exchangeBreakdown.sendTotal)}
+                    </span>
+                  </div>
+                  <div className="flex justify-between text-xs text-amber-700 dark:text-amber-400">
+                    <span>{lang === 'bn' ? 'ফেরত পণ্যের মূল্য' : 'Returned Items Total'}</span>
+                    <span className="tabular-nums font-semibold">
+                      − {fmtBDT(exchangeBreakdown.returnTotal)}
+                    </span>
+                  </div>
+                </>
+              )}
+              <div className="flex justify-between text-xs text-[var(--text-soft)]">
+                <span>{lang === 'bn' ? 'মূল্যের পার্থক্য' : 'Price Difference'}</span>
+                <span className="tabular-nums font-bold text-[var(--primary)]">
+                  {order.product_total > 0
+                    ? fmtBDT(order.product_total)
+                    : lang === 'bn'
+                      ? '৳0 (সমান মূল্য)'
+                      : '৳0 (Equal Price)'}
+                </span>
+              </div>
+            </>
+          ) : (
+            <div className="flex justify-between text-xs text-[var(--text-soft)]">
+              <span>{t('product_total')}</span>
+              <span className="tabular-nums font-semibold text-[var(--text)]">
+                {fmtBDT(order.product_total)}
+              </span>
+            </div>
+          )}
           <div className="flex justify-between text-xs text-[var(--text-soft)]">
             <span>{t('delivery_charge')}</span>
             <span className="tabular-nums font-semibold text-[var(--text)]">
@@ -846,27 +891,53 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
                 {lang === 'bn' ? 'কোনো ইতিহাস নেই' : 'No history yet'}
               </div>
             ) : (
-              events.map((ev) => (
-                <div
-                  key={ev.id}
-                  className="flex items-start justify-between gap-2 py-1 border-t border-dashed border-[var(--border-subtle)]"
-                >
-                  <div>
-                    <span className="font-bold text-[var(--text)]">
-                      {ev.staff_name || 'System'}
-                    </span>{' '}
-                    <span className="text-[var(--text-soft)]">· {ev.action}</span>
-                    {ev.detail && Object.keys(ev.detail).length > 0 && (
-                      <div className="text-[10.5px] text-[var(--text-soft)]">
-                        {JSON.stringify(ev.detail)}
-                      </div>
-                    )}
+              events.map((ev) => {
+                const actionLabels: Record<string, string> =
+                  lang === 'bn'
+                    ? {
+                        created: 'অর্ডার তৈরি হয়েছে',
+                        updated: 'অর্ডার আপডেট হয়েছে',
+                        status_changed: 'স্ট্যাটাস পরিবর্তন হয়েছে',
+                        payment_settled: 'পেমেন্ট সেটেল হয়েছে',
+                        payment_changed: 'পেমেন্ট পরিবর্তন হয়েছে',
+                        soft_deleted: 'অর্ডার ডিলিট হয়েছে',
+                        restored: 'অর্ডার রিস্টোর হয়েছে',
+                      }
+                    : {
+                        created: 'Order created',
+                        updated: 'Order updated',
+                        status_changed: 'Status changed',
+                        payment_settled: 'Payment settled',
+                        payment_changed: 'Payment updated',
+                        soft_deleted: 'Order deleted',
+                        restored: 'Order restored',
+                      };
+                const actionLabel = actionLabels[ev.action] || ev.action;
+                const detailEntries = ev.detail ? Object.entries(ev.detail) : [];
+                return (
+                  <div
+                    key={ev.id}
+                    className="flex items-start justify-between gap-2 py-1 border-t border-dashed border-[var(--border-subtle)]"
+                  >
+                    <div>
+                      <span className="font-bold text-[var(--text)]">
+                        {ev.staff_name || (lang === 'bn' ? 'সিস্টেম' : 'System')}
+                      </span>{' '}
+                      <span className="text-[var(--text-soft)]">· {actionLabel}</span>
+                      {detailEntries.length > 0 && (
+                        <div className="text-[10.5px] text-[var(--text-soft)] break-words">
+                          {detailEntries
+                            .map(([k, v]) => `${k}: ${String(v)}`)
+                            .join(' · ')}
+                        </div>
+                      )}
+                    </div>
+                    <span className="text-[10.5px] text-[var(--text-soft)] tabular-nums shrink-0">
+                      {formatDateTime(ev.created_at, lang)}
+                    </span>
                   </div>
-                  <span className="text-[10.5px] text-[var(--text-soft)] tabular-nums shrink-0">
-                    {formatDateTime(ev.created_at, lang)}
-                  </span>
-                </div>
-              ))
+                );
+              })
             )}
           </div>
         </details>

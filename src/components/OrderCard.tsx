@@ -32,7 +32,7 @@ interface OrderCardProps {
   onRetryOffline?: (order: Order) => void;
 }
 
-export const OrderCard: React.FC<OrderCardProps> = ({
+export const OrderCard = React.memo<OrderCardProps>(({
   order,
   selectionMode,
   selected,
@@ -301,4 +301,4 @@ export const OrderCard: React.FC<OrderCardProps> = ({
       </div>
     </article>
   );
-};
+});

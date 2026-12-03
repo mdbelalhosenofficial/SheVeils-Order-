@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import { Outlet, NavLink } from 'react-router-dom';
 import {
   Home,
@@ -27,7 +27,10 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useToast } from '@/hooks/useToast';
 import { isNativeApp, subscribeNativeKeyboard } from '@/lib/native';
 import { triggerHaptic } from '@/lib/haptics';
-import { SyncStatusModal } from './SyncStatusModal';
+
+const SyncStatusModal = lazy(() =>
+  import('./SyncStatusModal').then((m) => ({ default: m.SyncStatusModal })),
+);
 
 function isTextInputElement(el: EventTarget | null): boolean {
   if (!(el instanceof HTMLElement)) return false;
@@ -330,11 +333,15 @@ export const Layout: React.FC = () => {
         </div>
       )}
 
-      <SyncStatusModal
-        open={syncModalOpen}
-        onClose={() => setSyncModalOpen(false)}
-        onSyncNow={syncNow}
-      />
+      {syncModalOpen && (
+        <Suspense fallback={null}>
+          <SyncStatusModal
+            open={syncModalOpen}
+            onClose={() => setSyncModalOpen(false)}
+            onSyncNow={syncNow}
+          />
+        </Suspense>
+      )}
     </div>
   );
 };

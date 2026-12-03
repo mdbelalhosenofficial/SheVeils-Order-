@@ -39,10 +39,12 @@ import {
   printOrdersTable,
 } from '@/lib/printOrders';
 import { triggerHaptic } from '@/lib/haptics';
-import { OrderDetailModal } from '@/components/OrderDetailModal';
 import { SourceIcon } from '@/components/SourceBadge';
 import type { Order } from '@/types';
 
+const OrderDetailModal = lazy(() =>
+  import('@/components/OrderDetailModal').then((m) => ({ default: m.OrderDetailModal })),
+);
 const NativePrintPreviewModal = lazy(() => import('@/components/NativePrintPreviewModal'));
 
 const DEFAULT_COMPANY = {
@@ -483,12 +485,16 @@ export const HomePage: React.FC = () => {
         )}
       </section>
 
-      <OrderDetailModal
-        order={activeDetailOrder}
-        onClose={() => setDetailOrder(null)}
-        onEdit={(o) => navigate('/new', { state: { editOrder: o } })}
-        onDelete={handleDeleteOrder}
-      />
+      {activeDetailOrder && (
+        <Suspense fallback={null}>
+          <OrderDetailModal
+            order={activeDetailOrder}
+            onClose={() => setDetailOrder(null)}
+            onEdit={(o) => navigate('/new', { state: { editOrder: o } })}
+            onDelete={handleDeleteOrder}
+          />
+        </Suspense>
+      )}
 
       {nativePrintHtml && (
         <Suspense fallback={null}>

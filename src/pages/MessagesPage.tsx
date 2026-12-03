@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -15,6 +15,7 @@ import { useSavedMessages } from '@/hooks/useAppData';
 import { writeLocalJson } from '@/lib/localCache';
 import { supabase } from '@/lib/supabase';
 import { copyTextNativeOrWeb } from '@/lib/native';
+import { triggerHaptic } from '@/lib/haptics';
 import type { SavedMessage } from '@/types';
 
 export const MessagesPage: React.FC = () => {
@@ -29,56 +30,85 @@ export const MessagesPage: React.FC = () => {
   const [editing, setEditing] = useState<SavedMessage | null>(null);
   const [editTitle, setEditTitle] = useState('');
   const [editBody, setEditBody] = useState('');
+  const [adding, setAdding] = useState(false);
+  const [savingEdit, setSavingEdit] = useState(false);
+  const swapVersionRef = useRef(0);
 
   const invalidate = () => qc.invalidateQueries({ queryKey: ['saved_messages'] });
 
   const handleAdd = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!title.trim() || !body.trim()) return;
+    if (adding || !title.trim() || !body.trim()) return;
+    setAdding(true);
     const cleanTitle = title.trim();
     const cleanBody = body.trim();
-    const nextSort = messages.length > 0 ? Math.max(...messages.map((m) => m.sort)) + 1 : 0;
+    const currentList = qc.getQueryData<SavedMessage[]>(['saved_messages']) || messages;
+    const nextSort =
+      currentList.length > 0 ? Math.max(...currentList.map((m) => Number(m.sort) || 0)) + 1 : 0;
 
     // 0ms optimistic update
     const tempId = `temp-${Date.now()}`;
-    const prevList = messages;
-    const optimisticList = [...messages, { id: tempId, title: cleanTitle, body: cleanBody, sort: nextSort }];
+    const prevList = currentList;
+    const optimisticList = [
+      ...currentList,
+      { id: tempId, title: cleanTitle, body: cleanBody, sort: nextSort },
+    ];
     qc.setQueryData<SavedMessage[]>(['saved_messages'], optimisticList);
     writeLocalJson('messages', optimisticList);
     setTitle('');
     setBody('');
+    triggerHaptic('success');
     showToast(t('added'));
 
     try {
-      const { error } = await supabase.from('saved_messages').insert({
-        title: cleanTitle,
-        body: cleanBody,
-        sort: nextSort,
-      });
+      const { data: inserted, error } = await supabase
+        .from('saved_messages')
+        .insert({
+          title: cleanTitle,
+          body: cleanBody,
+          sort: nextSort,
+        })
+        .select('id, title, body, sort')
+        .single();
       if (error) throw error;
+      if (inserted) {
+        const latest = qc.getQueryData<SavedMessage[]>(['saved_messages']) || optimisticList;
+        const synced = latest.map((m) => (m.id === tempId ? (inserted as SavedMessage) : m));
+        qc.setQueryData<SavedMessage[]>(['saved_messages'], synced);
+        writeLocalJson('messages', synced);
+      }
       await invalidate();
     } catch (err) {
       qc.setQueryData<SavedMessage[]>(['saved_messages'], prevList);
       writeLocalJson('messages', prevList);
       showToast((err as Error).message, { variant: 'error' });
+    } finally {
+      setAdding(false);
     }
   };
 
   const handleSaveEdit = async () => {
-    if (!editing || !editTitle.trim() || !editBody.trim()) return;
+    if (savingEdit || !editing || !editTitle.trim() || !editBody.trim()) return;
+    setSavingEdit(true);
     const cleanTitle = editTitle.trim();
     const cleanBody = editBody.trim();
     const targetId = editing.id;
-    const prevList = messages;
-    const nextList = messages.map((m) =>
+    const currentList = qc.getQueryData<SavedMessage[]>(['saved_messages']) || messages;
+    const prevList = currentList;
+    const nextList = currentList.map((m) =>
       m.id === targetId ? { ...m, title: cleanTitle, body: cleanBody } : m,
     );
     qc.setQueryData<SavedMessage[]>(['saved_messages'], nextList);
     writeLocalJson('messages', nextList);
     setEditing(null);
+    triggerHaptic('success');
     showToast(lang === 'bn' ? 'মেসেজ আপডেট হয়েছে' : 'Message updated');
 
     try {
+      if (targetId.startsWith('temp-')) {
+        await invalidate();
+        return;
+      }
       const { error } = await supabase
         .from('saved_messages')
         .update({ title: cleanTitle, body: cleanBody })
@@ -89,17 +119,24 @@ export const MessagesPage: React.FC = () => {
       qc.setQueryData<SavedMessage[]>(['saved_messages'], prevList);
       writeLocalJson('messages', prevList);
       showToast((err as Error).message, { variant: 'error' });
+    } finally {
+      setSavingEdit(false);
     }
   };
 
   const handleDelete = async (id: string) => {
-    const prevList = messages;
-    const nextList = messages.filter((m) => m.id !== id);
+    const currentList = qc.getQueryData<SavedMessage[]>(['saved_messages']) || messages;
+    const prevList = currentList;
+    const nextList = currentList
+      .filter((m) => m.id !== id)
+      .map((m, i) => ({ ...m, sort: i }));
     qc.setQueryData<SavedMessage[]>(['saved_messages'], nextList);
     writeLocalJson('messages', nextList);
+    triggerHaptic('warning');
     showToast(lang === 'bn' ? 'ডিলিট হয়েছে' : 'Deleted', { variant: 'info' });
 
     try {
+      if (id.startsWith('temp-')) return;
       const { error } = await supabase.from('saved_messages').delete().eq('id', id);
       if (error) throw error;
       await invalidate();
@@ -111,26 +148,43 @@ export const MessagesPage: React.FC = () => {
   };
 
   const handleSwap = async (idx: number, dir: -1 | 1) => {
+    const current = qc.getQueryData<SavedMessage[]>(['saved_messages']) || messages;
     const targetIdx = idx + dir;
-    if (targetIdx < 0 || targetIdx >= messages.length) return;
-    const a = messages[idx];
-    const b = messages[targetIdx];
-    const prevList = messages;
-    const swapped = [...messages];
-    swapped[idx] = { ...b, sort: a.sort };
-    swapped[targetIdx] = { ...a, sort: b.sort };
-    qc.setQueryData<SavedMessage[]>(['saved_messages'], swapped);
-    writeLocalJson('messages', swapped);
+    if (targetIdx < 0 || targetIdx >= current.length) return;
+
+    const prevList = current;
+    const swapped = [...current];
+    const tmp = swapped[idx];
+    swapped[idx] = swapped[targetIdx];
+    swapped[targetIdx] = tmp;
+
+    // Sequentially re-index ALL messages (0, 1, 2, ...) so duplicate/zero sort values never break swaps
+    const reindexed = swapped.map((m, i) => ({ ...m, sort: i }));
+    const version = ++swapVersionRef.current;
+
+    qc.setQueryData<SavedMessage[]>(['saved_messages'], reindexed);
+    writeLocalJson('messages', reindexed);
+    triggerHaptic('light');
+
+    const persistRows = reindexed.filter((m) => !m.id.startsWith('temp-'));
+    if (persistRows.length === 0) return;
 
     try {
-      await Promise.all([
-        supabase.from('saved_messages').update({ sort: b.sort }).eq('id', a.id),
-        supabase.from('saved_messages').update({ sort: a.sort }).eq('id', b.id),
-      ]);
-      await invalidate();
+      const results = await Promise.all(
+        persistRows.map((m) =>
+          supabase.from('saved_messages').update({ sort: m.sort }).eq('id', m.id),
+        ),
+      );
+      const firstErr = results.find((r) => r.error)?.error;
+      if (firstErr) throw firstErr;
+      if (swapVersionRef.current === version) {
+        await invalidate();
+      }
     } catch (err) {
-      qc.setQueryData<SavedMessage[]>(['saved_messages'], prevList);
-      writeLocalJson('messages', prevList);
+      if (swapVersionRef.current === version) {
+        qc.setQueryData<SavedMessage[]>(['saved_messages'], prevList);
+        writeLocalJson('messages', prevList);
+      }
       showToast((err as Error).message, { variant: 'error' });
     }
   };
@@ -165,7 +219,8 @@ export const MessagesPage: React.FC = () => {
         />
         <button
           type="submit"
-          className="w-full py-2.5 rounded-2xl bg-[var(--primary)] hover:bg-[var(--primary-dark)] text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer tactile shadow-sm"
+          disabled={adding}
+          className="w-full py-2.5 rounded-2xl bg-[var(--primary)] hover:bg-[var(--primary-dark)] text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer tactile shadow-sm disabled:opacity-60"
         >
           <Plus className="w-4 h-4" />
           <span>{t('add_message')}</span>
@@ -254,9 +309,10 @@ export const MessagesPage: React.FC = () => {
           onClick={() => setEditing(null)}
         >
           <div
-            className="w-full max-w-md glass-modal rounded-t-3xl sm:rounded-3xl p-5 space-y-3"
+            className="w-full max-w-md glass-modal rounded-t-3xl sm:rounded-3xl p-5 pb-[max(20px,env(safe-area-inset-bottom))] space-y-3"
             onClick={(e) => e.stopPropagation()}
           >
+            <div className="w-10 h-1 bg-[var(--border-strong)] rounded-full mx-auto mb-1 sm:hidden" />
             <div className="flex items-center justify-between">
               <h3 className="text-base font-bold text-[var(--text)]">{t('edit')}</h3>
               <button
@@ -282,8 +338,9 @@ export const MessagesPage: React.FC = () => {
             />
             <button
               type="button"
+              disabled={savingEdit}
               onClick={handleSaveEdit}
-              className="w-full py-3 rounded-2xl bg-[var(--primary)] text-white text-sm font-bold cursor-pointer tactile"
+              className="w-full py-3 rounded-2xl bg-[var(--primary)] text-white text-sm font-bold cursor-pointer tactile disabled:opacity-60"
             >
               {t('save')}
             </button>

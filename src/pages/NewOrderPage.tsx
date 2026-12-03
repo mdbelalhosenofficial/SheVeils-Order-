@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import {
   AlertTriangle,
@@ -43,10 +43,17 @@ import { pendingPayloadToOptimisticOrder } from '@/lib/offlineQueue';
 import { triggerHaptic } from '@/lib/haptics';
 import { ORDER_SOURCES, SourceIcon, getSourceLabel } from '@/components/SourceBadge';
 import { PortalSelect, type PortalSelectOption } from '@/components/PortalSelect';
-import { PreSaveSummaryModal } from '@/components/PreSaveSummaryModal';
-import { SuccessModal } from '@/components/SuccessModal';
-import { QuotationModal } from '@/components/QuotationModal';
 import type { Order, OrderLocation, OrderSource, PendingOrderPayload } from '@/types';
+
+const PreSaveSummaryModal = lazy(() =>
+  import('@/components/PreSaveSummaryModal').then((m) => ({ default: m.PreSaveSummaryModal })),
+);
+const SuccessModal = lazy(() =>
+  import('@/components/SuccessModal').then((m) => ({ default: m.SuccessModal })),
+);
+const QuotationModal = lazy(() =>
+  import('@/components/QuotationModal').then((m) => ({ default: m.QuotationModal })),
+);
 
 interface DraftItem {
   kind: 'new' | 'return';
@@ -110,12 +117,15 @@ export const NewOrderPage: React.FC = () => {
 
   const [showReview, setShowReview] = useState(false);
   const [showQuote, setShowQuote] = useState(false);
+  const [isConfirming, setIsConfirming] = useState(false);
+  const submittingLockRef = useRef(false);
   const [savedModal, setSavedModal] = useState<{
     order: Order;
     offlineQueued?: boolean;
   } | null>(null);
 
   const [autoFilledPhone, setAutoFilledPhone] = useState<string>('');
+  const backfilledEditOrderRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (!selectedProductId && activeProducts.length > 0) {
@@ -132,6 +142,7 @@ export const NewOrderPage: React.FC = () => {
 
   useEffect(() => {
     if (!editOrder) return;
+    backfilledEditOrderRef.current = null;
     setSource(editOrder.source || 'other');
     setSourceError(false);
     setPhone(editOrder.phone || '');
@@ -147,19 +158,44 @@ export const NewOrderPage: React.FC = () => {
     setAdvanceAmount(Number(editOrder.advance_amount) || 0);
     setAdvanceMethod(editOrder.advance_method || (Number(editOrder.advance_amount) > 0 ? '' : 'cod'));
     setCart(
-      (editOrder.items || []).map((it) => ({
-        kind: it.kind || 'new',
-        product_id: it.product_id ?? null,
-        name: it.name,
-        short: it.short,
-        variant: it.variant || '',
-        size: it.size || '',
-        qty: Number(it.qty) || 1,
-        unit_price: Number(it.unit_price) || 0,
-      })),
+      (editOrder.items || []).map((it) => {
+        const rawPrice = Number(it.unit_price) || 0;
+        const catalogPrice =
+          rawPrice > 0
+            ? rawPrice
+            : editOrder.is_exchange && it.product_id
+              ? Number(products.find((p) => p.id === it.product_id)?.price) || 0
+              : 0;
+        return {
+          kind: it.kind || 'new',
+          product_id: it.product_id ?? null,
+          name: it.name,
+          short: it.short,
+          variant: it.variant || '',
+          size: it.size || '',
+          qty: Number(it.qty) || 1,
+          unit_price: catalogPrice,
+        };
+      }),
     );
     setAutoFilledPhone(editOrder.phone || '');
+    if (products.length > 0) {
+      backfilledEditOrderRef.current = editOrder.id;
+    }
   }, [editOrder]);
+
+  useEffect(() => {
+    if (!editOrder?.is_exchange || products.length === 0) return;
+    if (backfilledEditOrderRef.current === editOrder.id) return;
+    backfilledEditOrderRef.current = editOrder.id;
+    setCart((prev) =>
+      prev.map((it) => {
+        if (it.unit_price > 0 || !it.product_id) return it;
+        const catalogPrice = Number(products.find((p) => p.id === it.product_id)?.price) || 0;
+        return catalogPrice > 0 ? { ...it, unit_price: catalogPrice } : it;
+      }),
+    );
+  }, [editOrder, products]);
 
   const lastWarnedPhoneRef = useRef<string>('');
   const { data: lookup } = useCustomerLookup(phone);
@@ -234,7 +270,7 @@ export const NewOrderPage: React.FC = () => {
     }
     const sizeVal = selectedSize || 'Free';
     const kind: 'new' | 'return' = isExchange ? exchangeKind : 'new';
-    const unitPrice = isExchange ? 0 : Number(selectedProduct.price) || 0;
+    const unitPrice = Number(selectedProduct.price) || 0;
 
     setCart((prev) => {
       const idx = prev.findIndex(
@@ -288,34 +324,46 @@ export const NewOrderPage: React.FC = () => {
     setCart((prev) => prev.filter((_, i) => i !== idx));
   };
 
-  const productTotal = useMemo(() => {
-    if (isExchange) return 0;
-    return cart
+  const { exchangeSendTotal, exchangeReturnTotal, productTotal } = useMemo(() => {
+    const sendSum = cart
       .filter((it) => it.kind !== 'return')
       .reduce((sum, it) => sum + it.unit_price * it.qty, 0);
+    const returnSum = cart
+      .filter((it) => it.kind === 'return')
+      .reduce((sum, it) => sum + it.unit_price * it.qty, 0);
+    return {
+      exchangeSendTotal: sendSum,
+      exchangeReturnTotal: returnSum,
+      productTotal: isExchange ? Math.max(0, sendSum - returnSum) : sendSum,
+    };
   }, [cart, isExchange]);
 
   const effectiveDelivery = isFreeDelivery ? 0 : Math.max(0, Number(deliveryCharge) || 0);
-  const effectiveDiscount = isExchange ? 0 : Math.max(0, Number(discount) || 0);
+  const effectiveDiscount = Math.max(0, Number(discount) || 0);
   const grandTotal = Math.max(0, productTotal + effectiveDelivery - effectiveDiscount);
-  const effectiveAdvance = isExchange ? 0 : Math.min(Math.max(0, Number(advanceAmount) || 0), grandTotal);
+  const effectiveAdvance = Math.min(Math.max(0, Number(advanceAmount) || 0), grandTotal);
   const dueAmount = Math.max(0, grandTotal - effectiveAdvance);
 
   // Real-Time Live Quick Quote data (updates instantly when Qty -/+ changes even before Add to Order)
   const liveQuote = useMemo(() => {
-    const cartNew = cart.filter((c) => c.kind !== 'return');
-    const items: Array<{ name: string; qty: number; unitPrice: number; subtotal: number }> = cartNew.map(
-      (c) => ({
-        name: `${c.name}${c.variant ? ` (${c.variant})` : ''}${c.size ? ` · S${c.size}` : ''}`,
-        qty: c.qty,
-        unitPrice: c.unit_price,
-        subtotal: c.unit_price * c.qty,
-      }),
-    );
+    const items: Array<{
+      name: string;
+      qty: number;
+      unitPrice: number;
+      subtotal: number;
+      kind: 'new' | 'return';
+    }> = (isExchange ? cart : cart.filter((c) => c.kind !== 'return')).map((c) => ({
+      name: `${c.name}${c.variant ? ` (${c.variant})` : ''}${c.size ? ` · S${c.size}` : ''}`,
+      qty: c.qty,
+      unitPrice: c.unit_price,
+      subtotal: c.unit_price * c.qty,
+      kind: c.kind,
+    }));
 
+    const pendingKind: 'new' | 'return' = isExchange ? exchangeKind : 'new';
     const hasPendingSelection =
       Boolean(selectedProduct) &&
-      (cartNew.length === 0 || itemQty > 1 || Boolean(selectedSize) || Boolean(selectedVariant));
+      (cart.length === 0 || itemQty > 1 || Boolean(selectedSize) || Boolean(selectedVariant));
 
     if (selectedProduct && hasPendingSelection) {
       const unit = Number(selectedProduct.price) || 0;
@@ -326,11 +374,19 @@ export const NewOrderPage: React.FC = () => {
         qty: itemQty,
         unitPrice: unit,
         subtotal: unit * itemQty,
+        kind: pendingKind,
       });
     }
 
     const totalQty = items.reduce((s, it) => s + it.qty, 0);
-    const itemsSubtotal = items.reduce((s, it) => s + it.subtotal, 0);
+    const sendTotal = items
+      .filter((it) => it.kind !== 'return')
+      .reduce((s, it) => s + it.subtotal, 0);
+    const returnTotal = items
+      .filter((it) => it.kind === 'return')
+      .reduce((s, it) => s + it.subtotal, 0);
+    const exchangeDiff = Math.max(0, sendTotal - returnTotal);
+    const itemsSubtotal = isExchange ? exchangeDiff : sendTotal;
     const freeApplied = isFreeDelivery;
     const baseDelivery = Math.max(0, Number(deliveryCharge) || 0);
     const appliedDelivery = freeApplied ? 0 : baseDelivery;
@@ -339,6 +395,9 @@ export const NewOrderPage: React.FC = () => {
     return {
       items,
       totalQty,
+      sendTotal,
+      returnTotal,
+      exchangeDiff,
       itemsSubtotal,
       baseDelivery,
       appliedDelivery,
@@ -349,6 +408,8 @@ export const NewOrderPage: React.FC = () => {
     cart,
     deliveryCharge,
     effectiveDiscount,
+    exchangeKind,
+    isExchange,
     isFreeDelivery,
     itemQty,
     selectedProduct,
@@ -363,6 +424,7 @@ export const NewOrderPage: React.FC = () => {
         name: it.name,
         qty: it.qty,
         subtotal: it.subtotal,
+        kind: it.kind,
       })),
       location: deliveryLoc,
       deliveryConfig: deliveryCfg,
@@ -370,6 +432,7 @@ export const NewOrderPage: React.FC = () => {
       isFreeDelivery: liveQuote.freeApplied,
       discount: effectiveDiscount,
       advance: effectiveAdvance,
+      isExchange,
       lang,
     });
     const ok = await copyTextNativeOrWeb(text);
@@ -467,12 +530,17 @@ export const NewOrderPage: React.FC = () => {
         return;
       }
     }
+    submittingLockRef.current = false;
+    setIsConfirming(false);
     triggerHaptic('light');
     setShowReview(true);
   };
 
   const handleFinalConfirm = () => {
-    if (!source) return;
+    if (!source || submittingLockRef.current) return;
+    submittingLockRef.current = true;
+    setIsConfirming(true);
+
     const itemsPayload = cart.map((it) => ({
       kind: it.kind,
       product_id: it.product_id,
@@ -481,7 +549,7 @@ export const NewOrderPage: React.FC = () => {
       variant: it.variant,
       size: it.size,
       qty: it.qty,
-      unit_price: isExchange ? 0 : it.unit_price,
+      unit_price: it.unit_price,
     }));
 
     // 0ms Optimistic Update Mode
@@ -505,11 +573,13 @@ export const NewOrderPage: React.FC = () => {
         payment_status: computePaymentStatus(grandTotal, effectiveAdvance),
         items: itemsPayload.map((it) => ({
           ...it,
-          subtotal: it.kind === 'return' ? 0 : it.unit_price * it.qty,
+          subtotal: it.unit_price * it.qty,
         })),
       };
 
       setShowReview(false);
+      submittingLockRef.current = false;
+      setIsConfirming(false);
       triggerHaptic('success');
       showToast(t('order_updated'));
       navigate('/orders', { replace: true });
@@ -589,6 +659,8 @@ export const NewOrderPage: React.FC = () => {
     triggerHaptic('success');
     setSavedModal({ order: instantOrder, offlineQueued: !navigator.onLine });
     resetForm();
+    submittingLockRef.current = false;
+    setIsConfirming(false);
 
     createOrder.mutate(payload, {
       onSuccess: (res) => {
@@ -892,7 +964,7 @@ export const NewOrderPage: React.FC = () => {
                     {p.name}
                   </div>
                   <div className="text-xs font-bold text-[var(--primary)] tabular-nums mt-0.5">
-                    {isExchange ? '৳0' : fmtBDT(p.price)}
+                    {fmtBDT(p.price)}
                     <span className="ml-1.5 text-[10.5px] font-semibold text-[var(--text-soft)]">
                       ({p.short})
                     </span>
@@ -1033,8 +1105,8 @@ export const NewOrderPage: React.FC = () => {
           </button>
         </div>
 
-        {/* Real-Time Live Quick Quote Box (updates instantaneously on Qty -/+) */}
-        {!isExchange && liveQuote.items.length > 0 && (
+        {/* Real-Time Live Quick Quote Box (updates instantaneously on Qty -/+ and supports Exchange Comparison) */}
+        {liveQuote.items.length > 0 && (
           <div className="rounded-2xl glass-sub border border-[var(--primary)]/20 p-3 space-y-2">
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <div className="flex items-center gap-1.5">
@@ -1081,17 +1153,53 @@ export const NewOrderPage: React.FC = () => {
             <div className="space-y-1 text-xs">
               {liveQuote.items.map((qItem, idx) => (
                 <div
-                  key={`${qItem.name}-${idx}`}
+                  key={`${qItem.kind}-${qItem.name}-${idx}`}
                   className="flex items-center justify-between gap-2 text-[var(--text)]"
                 >
                   <span className="truncate font-medium text-[11.5px]">
                     {qItem.qty}× {qItem.name}
+                    {qItem.kind === 'return' && (
+                      <span className="ml-1.5 text-amber-600 dark:text-amber-400 font-bold">
+                        [{lang === 'bn' ? 'ফেরত' : 'Return'}]
+                      </span>
+                    )}
                   </span>
-                  <span className="font-bold tabular-nums shrink-0">
-                    {fmtBDT(qItem.subtotal)}
+                  <span
+                    className={`font-bold tabular-nums shrink-0 ${
+                      qItem.kind === 'return' ? 'text-amber-600 dark:text-amber-400' : ''
+                    }`}
+                  >
+                    {qItem.kind === 'return' ? `− ${fmtBDT(qItem.subtotal)}` : fmtBDT(qItem.subtotal)}
                   </span>
                 </div>
               ))}
+
+              {isExchange && (
+                <div className="pt-1 border-t border-dashed border-[var(--border-subtle)] space-y-0.5 text-[11px]">
+                  <div className="flex justify-between text-[var(--text-soft)]">
+                    <span>{lang === 'bn' ? 'নতুন পণ্যের মূল্য' : 'New Items Value'}</span>
+                    <span className="font-bold tabular-nums text-[var(--text)]">
+                      {fmtBDT(liveQuote.sendTotal)}
+                    </span>
+                  </div>
+                  <div className="flex justify-between text-amber-700 dark:text-amber-400">
+                    <span>{lang === 'bn' ? 'ফেরত পণ্যের মূল্য' : 'Returned Items Value'}</span>
+                    <span className="font-bold tabular-nums">
+                      − {fmtBDT(liveQuote.returnTotal)}
+                    </span>
+                  </div>
+                  <div className="flex justify-between font-bold text-[var(--primary)]">
+                    <span>{lang === 'bn' ? 'মূল্যের পার্থক্য' : 'Price Difference'}</span>
+                    <span className="tabular-nums">
+                      {liveQuote.exchangeDiff > 0
+                        ? fmtBDT(liveQuote.exchangeDiff)
+                        : lang === 'bn'
+                          ? '৳0 (সমান মূল্য)'
+                          : '৳0 (Equal Price)'}
+                    </span>
+                  </div>
+                </div>
+              )}
 
               <div className="flex items-center justify-between gap-2 text-[11.5px] text-[var(--text-soft)] pt-1 border-t border-dashed border-[var(--border-subtle)]">
                 <span>
@@ -1205,9 +1313,10 @@ export const NewOrderPage: React.FC = () => {
                   </div>
                   <div className="text-[11px] text-[var(--text-soft)] tabular-nums">
                     {t('size')} {it.size} ·{' '}
-                    {isExchange || it.kind === 'return'
-                      ? '৳0'
-                      : `${fmtBDT(it.unit_price)} × ${it.qty} = ${fmtBDT(it.unit_price * it.qty)}`}
+                    <span className={it.kind === 'return' ? 'text-amber-600 dark:text-amber-400 font-semibold' : ''}>
+                      {fmtBDT(it.unit_price)} × {it.qty} ={' '}
+                      {it.kind === 'return' ? `− ${fmtBDT(it.unit_price * it.qty)}` : fmtBDT(it.unit_price * it.qty)}
+                    </span>
                   </div>
                 </div>
 
@@ -1237,6 +1346,31 @@ export const NewOrderPage: React.FC = () => {
                 </div>
               </div>
             ))}
+
+            {isExchange && (
+              <div className="p-2.5 rounded-2xl bg-indigo-500/8 border border-indigo-500/20 space-y-1 text-[11.5px]">
+                <div className="flex justify-between text-[var(--text-soft)]">
+                  <span>{lang === 'bn' ? 'নতুন পণ্যের মূল্য' : 'New Items Total'}</span>
+                  <span className="font-bold tabular-nums text-[var(--text)]">
+                    {fmtBDT(exchangeSendTotal)}
+                  </span>
+                </div>
+                <div className="flex justify-between text-amber-700 dark:text-amber-400">
+                  <span>{lang === 'bn' ? 'ফেরত পণ্যের মূল্য' : 'Returned Items Total'}</span>
+                  <span className="font-bold tabular-nums">− {fmtBDT(exchangeReturnTotal)}</span>
+                </div>
+                <div className="flex justify-between pt-1 border-t border-dashed border-indigo-500/25 font-extrabold text-[var(--primary)]">
+                  <span>{lang === 'bn' ? 'মূল্যের পার্থক্য' : 'Price Difference'}</span>
+                  <span className="tabular-nums">
+                    {productTotal > 0
+                      ? fmtBDT(productTotal)
+                      : lang === 'bn'
+                        ? '৳0 (সমান মূল্য)'
+                        : '৳0 (Equal Price)'}
+                  </span>
+                </div>
+              </div>
+            )}
           </div>
         )}
       </section>
@@ -1304,110 +1438,133 @@ export const NewOrderPage: React.FC = () => {
           </label>
         </div>
 
-        {!isExchange && (
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-            <div>
-              <label className="block text-xs font-semibold text-[var(--text-soft)] mb-1">
-                {t('discount')} (৳)
-              </label>
-              <input
-                type="number"
-                min={0}
-                value={discount || ''}
-                placeholder="0"
-                onChange={(e) => setDiscount(Math.max(0, Number(e.target.value) || 0))}
-                className="w-full px-3.5 py-2 rounded-2xl glass-input text-sm font-bold tabular-nums text-[var(--text)]"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-semibold text-[var(--text-soft)] mb-1">
-                {t('advance_payment')} (৳)
-              </label>
-              <input
-                type="number"
-                min={0}
-                value={advanceAmount || ''}
-                placeholder="0"
-                onChange={(e) => setAdvanceAmount(Math.max(0, Number(e.target.value) || 0))}
-                className="w-full px-3.5 py-2 rounded-2xl glass-input text-sm font-bold tabular-nums text-[var(--text)]"
-              />
-            </div>
-
-            <div className="col-span-2 sm:col-span-1">
-              <label className="block text-xs font-semibold text-[var(--text-soft)] mb-1">
-                {t('payment_method')}
-              </label>
-              <PortalSelect
-                value={advanceMethod}
-                ariaLabel={t('payment_method')}
-                onChange={(val) => {
-                  setAdvanceMethod(val);
-                  if (val === 'cod') {
-                    setAdvanceAmount(0);
-                  }
-                }}
-                options={[
-                  {
-                    value: 'cod',
-                    label: 'Cash on Delivery (COD)',
-                    dotClass: 'bg-amber-500',
-                    activeBgClass: 'bg-amber-50 dark:bg-amber-500/20',
-                    activeTextClass: 'text-amber-800 dark:text-amber-200',
-                    checkClass: 'text-amber-600 dark:text-amber-400',
-                  },
-                  {
-                    value: 'bkash',
-                    label: 'bKash',
-                    dotClass: 'bg-pink-600',
-                    activeBgClass: 'bg-pink-50 dark:bg-pink-500/20',
-                    activeTextClass: 'text-pink-800 dark:text-pink-200',
-                    checkClass: 'text-pink-600 dark:text-pink-400',
-                  },
-                  {
-                    value: 'nagad',
-                    label: 'Nagad',
-                    dotClass: 'bg-orange-500',
-                    activeBgClass: 'bg-orange-50 dark:bg-orange-500/20',
-                    activeTextClass: 'text-orange-800 dark:text-orange-200',
-                    checkClass: 'text-orange-600 dark:text-orange-400',
-                  },
-                  {
-                    value: 'rocket',
-                    label: 'Rocket',
-                    dotClass: 'bg-purple-600',
-                    activeBgClass: 'bg-purple-50 dark:bg-purple-500/20',
-                    activeTextClass: 'text-purple-800 dark:text-purple-200',
-                    checkClass: 'text-purple-600 dark:text-purple-400',
-                  },
-                  {
-                    value: 'bank',
-                    label: 'Bank Transfer',
-                    dotClass: 'bg-blue-600',
-                    activeBgClass: 'bg-blue-50 dark:bg-blue-500/20',
-                    activeTextClass: 'text-blue-800 dark:text-blue-200',
-                    checkClass: 'text-blue-600 dark:text-blue-400',
-                  },
-                  {
-                    value: 'cash',
-                    label: 'Cash',
-                    dotClass: 'bg-emerald-600',
-                    activeBgClass: 'bg-emerald-50 dark:bg-emerald-500/20',
-                    activeTextClass: 'text-emerald-800 dark:text-emerald-200',
-                    checkClass: 'text-emerald-600 dark:text-emerald-400',
-                  },
-                ] satisfies PortalSelectOption[]}
-              />
-            </div>
+        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+          <div>
+            <label className="block text-xs font-semibold text-[var(--text-soft)] mb-1">
+              {t('discount')} (৳)
+            </label>
+            <input
+              type="number"
+              min={0}
+              value={discount || ''}
+              placeholder="0"
+              onChange={(e) => setDiscount(Math.max(0, Number(e.target.value) || 0))}
+              className="w-full px-3.5 py-2 rounded-2xl glass-input text-sm font-bold tabular-nums text-[var(--text)]"
+            />
           </div>
-        )}
+
+          <div>
+            <label className="block text-xs font-semibold text-[var(--text-soft)] mb-1">
+              {t('advance_payment')} (৳)
+            </label>
+            <input
+              type="number"
+              min={0}
+              value={advanceAmount || ''}
+              placeholder="0"
+              onChange={(e) => setAdvanceAmount(Math.max(0, Number(e.target.value) || 0))}
+              className="w-full px-3.5 py-2 rounded-2xl glass-input text-sm font-bold tabular-nums text-[var(--text)]"
+            />
+          </div>
+
+          <div className="col-span-2 sm:col-span-1">
+            <label className="block text-xs font-semibold text-[var(--text-soft)] mb-1">
+              {t('payment_method')}
+            </label>
+            <PortalSelect
+              value={advanceMethod}
+              ariaLabel={t('payment_method')}
+              onChange={(val) => {
+                setAdvanceMethod(val);
+                if (val === 'cod') {
+                  setAdvanceAmount(0);
+                }
+              }}
+              options={[
+                {
+                  value: 'cod',
+                  label: 'Cash on Delivery (COD)',
+                  dotClass: 'bg-amber-500',
+                  activeBgClass: 'bg-amber-50 dark:bg-amber-500/20',
+                  activeTextClass: 'text-amber-800 dark:text-amber-200',
+                  checkClass: 'text-amber-600 dark:text-amber-400',
+                },
+                {
+                  value: 'bkash',
+                  label: 'bKash',
+                  dotClass: 'bg-pink-600',
+                  activeBgClass: 'bg-pink-50 dark:bg-pink-500/20',
+                  activeTextClass: 'text-pink-800 dark:text-pink-200',
+                  checkClass: 'text-pink-600 dark:text-pink-400',
+                },
+                {
+                  value: 'nagad',
+                  label: 'Nagad',
+                  dotClass: 'bg-orange-500',
+                  activeBgClass: 'bg-orange-50 dark:bg-orange-500/20',
+                  activeTextClass: 'text-orange-800 dark:text-orange-200',
+                  checkClass: 'text-orange-600 dark:text-orange-400',
+                },
+                {
+                  value: 'rocket',
+                  label: 'Rocket',
+                  dotClass: 'bg-purple-600',
+                  activeBgClass: 'bg-purple-50 dark:bg-purple-500/20',
+                  activeTextClass: 'text-purple-800 dark:text-purple-200',
+                  checkClass: 'text-purple-600 dark:text-purple-400',
+                },
+                {
+                  value: 'bank',
+                  label: 'Bank Transfer',
+                  dotClass: 'bg-blue-600',
+                  activeBgClass: 'bg-blue-50 dark:bg-blue-500/20',
+                  activeTextClass: 'text-blue-800 dark:text-blue-200',
+                  checkClass: 'text-blue-600 dark:text-blue-400',
+                },
+                {
+                  value: 'cash',
+                  label: 'Cash',
+                  dotClass: 'bg-emerald-600',
+                  activeBgClass: 'bg-emerald-50 dark:bg-emerald-500/20',
+                  activeTextClass: 'text-emerald-800 dark:text-emerald-200',
+                  checkClass: 'text-emerald-600 dark:text-emerald-400',
+                },
+              ] satisfies PortalSelectOption[]}
+            />
+          </div>
+        </div>
 
         {/* Total Box */}
         <div className="rounded-2xl glass-sub p-3 space-y-1 text-xs">
-          <div className="flex justify-between text-[var(--text-soft)]">
-            <span>{t('product_total')}</span>
-            <span className="font-bold tabular-nums text-[var(--text)]">{fmtBDT(productTotal)}</span>
-          </div>
+          {isExchange ? (
+            <>
+              <div className="flex justify-between text-[var(--text-soft)]">
+                <span>{lang === 'bn' ? 'নতুন পণ্যের মূল্য' : 'New Items Total'}</span>
+                <span className="font-bold tabular-nums text-[var(--text)]">
+                  {fmtBDT(exchangeSendTotal)}
+                </span>
+              </div>
+              <div className="flex justify-between text-amber-700 dark:text-amber-400">
+                <span>{lang === 'bn' ? 'ফেরত পণ্যের মূল্য' : 'Returned Items Total'}</span>
+                <span className="font-bold tabular-nums">− {fmtBDT(exchangeReturnTotal)}</span>
+              </div>
+              <div className="flex justify-between text-[var(--text-soft)]">
+                <span>{lang === 'bn' ? 'মূল্যের পার্থক্য' : 'Price Difference'}</span>
+                <span className="font-bold tabular-nums text-[var(--primary)]">
+                  {productTotal > 0
+                    ? fmtBDT(productTotal)
+                    : lang === 'bn'
+                      ? '৳0 (সমান মূল্য)'
+                      : '৳0 (Equal Price)'}
+                </span>
+              </div>
+            </>
+          ) : (
+            <div className="flex justify-between text-[var(--text-soft)]">
+              <span>{t('product_total')}</span>
+              <span className="font-bold tabular-nums text-[var(--text)]">{fmtBDT(productTotal)}</span>
+            </div>
+          )}
           <div className="flex justify-between text-[var(--text-soft)]">
             <span>{t('delivery_charge')}</span>
             <span className="font-bold tabular-nums text-[var(--text)]">
@@ -1441,16 +1598,14 @@ export const NewOrderPage: React.FC = () => {
 
         {/* Action Buttons */}
         <div className="flex gap-2 pt-1">
-          {!isExchange && (
-            <button
-              type="button"
-              onClick={() => setShowQuote(true)}
-              className="px-4 py-3 rounded-2xl glass-sub text-[var(--text)] text-xs font-bold flex items-center gap-1.5 cursor-pointer tactile shrink-0"
-            >
-              <FileText className="w-4 h-4 text-[var(--primary)]" />
-              <span>{t('quick_quote')}</span>
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={() => setShowQuote(true)}
+            className="px-4 py-3 rounded-2xl glass-sub text-[var(--text)] text-xs font-bold flex items-center gap-1.5 cursor-pointer tactile shrink-0"
+          >
+            <FileText className="w-4 h-4 text-[var(--primary)]" />
+            <span>{t('quick_quote')}</span>
+          </button>
           <button
             type="submit"
             className="flex-1 py-3 rounded-2xl bg-[var(--primary)] hover:bg-[var(--primary-dark)] text-white font-bold text-sm flex items-center justify-center gap-2 cursor-pointer tactile shadow-md"
@@ -1467,50 +1622,64 @@ export const NewOrderPage: React.FC = () => {
         </div>
       </section>
 
-      <PreSaveSummaryModal
-        open={showReview}
-        onClose={() => setShowReview(false)}
-        onConfirm={handleFinalConfirm}
-        submitting={false}
-        source={source || 'other'}
-        name={name.trim()}
-        phone={phone.trim()}
-        address={address.trim()}
-        notes={notes.trim()}
-        location={deliveryLoc}
-        isExchange={isExchange}
-        items={cart}
-        productTotal={productTotal}
-        deliveryCharge={effectiveDelivery}
-        isFreeDelivery={isFreeDelivery}
-        discount={effectiveDiscount}
-        total={grandTotal}
-        advanceAmount={effectiveAdvance}
-        advanceMethod={advanceMethod}
-        lookup={isEditMode ? null : lookup}
-      />
+      {showReview && (
+        <Suspense fallback={null}>
+          <PreSaveSummaryModal
+            open={showReview}
+            onClose={() => setShowReview(false)}
+            onConfirm={handleFinalConfirm}
+            submitting={isConfirming}
+            source={source || 'other'}
+            name={name.trim()}
+            phone={phone.trim()}
+            address={address.trim()}
+            notes={notes.trim()}
+            location={deliveryLoc}
+            isExchange={isExchange}
+            items={cart}
+            productTotal={productTotal}
+            deliveryCharge={effectiveDelivery}
+            isFreeDelivery={isFreeDelivery}
+            discount={effectiveDiscount}
+            total={grandTotal}
+            advanceAmount={effectiveAdvance}
+            advanceMethod={advanceMethod}
+            lookup={isEditMode ? null : lookup}
+          />
+        </Suspense>
+      )}
 
-      <QuotationModal
-        open={showQuote}
-        onClose={() => setShowQuote(false)}
-        items={liveQuote.items.map((it) => ({
-          name: it.name,
-          qty: it.qty,
-          subtotal: it.subtotal,
-        }))}
-        location={deliveryLoc}
-        deliveryConfig={deliveryCfg}
-        deliveryCharge={liveQuote.appliedDelivery}
-        isFreeDelivery={liveQuote.freeApplied}
-        discount={effectiveDiscount}
-        advance={effectiveAdvance}
-      />
+      {showQuote && (
+        <Suspense fallback={null}>
+          <QuotationModal
+            open={showQuote}
+            onClose={() => setShowQuote(false)}
+            items={liveQuote.items.map((it) => ({
+              name: it.name,
+              qty: it.qty,
+              subtotal: it.subtotal,
+              kind: it.kind,
+            }))}
+            location={deliveryLoc}
+            deliveryConfig={deliveryCfg}
+            deliveryCharge={liveQuote.appliedDelivery}
+            isFreeDelivery={liveQuote.freeApplied}
+            discount={effectiveDiscount}
+            advance={effectiveAdvance}
+            isExchange={isExchange}
+          />
+        </Suspense>
+      )}
 
-      <SuccessModal
-        order={savedModal?.order ?? null}
-        offlineQueued={savedModal?.offlineQueued}
-        onClose={() => setSavedModal(null)}
-      />
+      {savedModal && (
+        <Suspense fallback={null}>
+          <SuccessModal
+            order={savedModal.order}
+            offlineQueued={savedModal.offlineQueued}
+            onClose={() => setSavedModal(null)}
+          />
+        </Suspense>
+      )}
     </form>
   );
 };
