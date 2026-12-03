@@ -43,9 +43,7 @@ jobs:
           VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
         run: npm run build
 
-      - name: Add, sync, and patch Capacitor Android
-        env:
-          GITHUB_RUN_NUMBER: ${{ github.run_number }}
+      - name: Add and sync Capacitor Android
         run: |
           npm install @capacitor/core @capacitor/cli @capacitor/android @capacitor/filesystem @capacitor/share @capacitor/status-bar @capacitor/keyboard @capacitor/haptics @capacitor/assets --legacy-peer-deps
           if [ ! -d "android" ]; then
@@ -53,7 +51,15 @@ jobs:
           fi
           npx @capacitor/assets generate --android --iconBackgroundColor '#000000' --splashBackgroundColor '#000000'
           npx cap sync android
-          node scripts/patch-android-print.mjs
+
+      - name: Add Google Maven Central Mirror
+        run: |
+          find android -name "*.gradle" -exec sed -i 's|mavenCentral()|maven { url "https://maven-central.storage-download.googleapis.com/maven2/" }\n        mavenCentral()|g' {} +
+
+      - name: Patch Android native print, haptics, and updater
+        env:
+          GITHUB_RUN_NUMBER: ${{ github.run_number }}
+        run: node scripts/patch-android-print.mjs
 
       - name: Build & Sign Android APK
         working-directory: android
