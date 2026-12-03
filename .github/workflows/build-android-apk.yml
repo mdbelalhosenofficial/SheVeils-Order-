@@ -2,10 +2,15 @@ name: Build SheVeils Android APK
 
 on:
   workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
 
 jobs:
   build-apk:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
 
     steps:
       - name: Checkout repository
@@ -22,6 +27,13 @@ jobs:
           distribution: 'temurin'
           java-version: '21'
 
+      - name: Restore consistent Android debug keystore cache
+        if: env.ANDROID_KEYSTORE_BASE64 == ''
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: sheveils-android-debug-keystore-v1
+
       - name: Install dependencies
         run: npm install --legacy-peer-deps
 
@@ -31,7 +43,9 @@ jobs:
           VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
         run: npm run build
 
-      - name: Add and sync Capacitor Android
+      - name: Add, sync, and patch Capacitor Android
+        env:
+          GITHUB_RUN_NUMBER: ${{ github.run_number }}
         run: |
           npm install @capacitor/core @capacitor/cli @capacitor/android @capacitor/filesystem @capacitor/share @capacitor/status-bar @capacitor/keyboard @capacitor/haptics @capacitor/assets --legacy-peer-deps
           if [ ! -d "android" ]; then
@@ -74,3 +88,10 @@ jobs:
           name: SheVeils-Android-APK
           path: apk-out/*.apk
           retention-days: 30
+
+      - name: Attach APK to GitHub Release on Tag Push
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: apk-out/*.apk
+          generate_release_notes: true

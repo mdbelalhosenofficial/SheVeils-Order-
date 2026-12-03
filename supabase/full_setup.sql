@@ -518,11 +518,11 @@ create policy saved_messages_delete on public.saved_messages
   for delete to authenticated
   using (public.is_staff());
 
--- orders: staff & owner can read/insert/update (soft-delete sets deleted_at); ONLY owner can hard DELETE
+-- orders: owner can read/update all; staff can ONLY read/update own orders (created_by = auth.uid())
 drop policy if exists orders_select on public.orders;
 create policy orders_select on public.orders
   for select to authenticated
-  using (public.is_staff());
+  using (public.is_owner() or (public.is_staff() and created_by = auth.uid()));
 
 drop policy if exists orders_insert on public.orders;
 create policy orders_insert on public.orders
@@ -532,41 +532,95 @@ create policy orders_insert on public.orders
 drop policy if exists orders_update on public.orders;
 create policy orders_update on public.orders
   for update to authenticated
-  using (public.is_staff())
-  with check (public.is_staff());
+  using (public.is_owner() or (public.is_staff() and created_by = auth.uid()))
+  with check (public.is_owner() or (public.is_staff() and created_by = auth.uid()));
 
 drop policy if exists orders_owner_hard_delete on public.orders;
 create policy orders_owner_hard_delete on public.orders
   for delete to authenticated
   using (public.is_owner());
 
--- order_items: staff & owner can read/write
+-- order_items: scoped to accessible parent order
 drop policy if exists order_items_select on public.order_items;
 create policy order_items_select on public.order_items
   for select to authenticated
-  using (public.is_staff());
+  using (
+    public.is_owner()
+    or (
+      public.is_staff()
+      and exists (
+        select 1 from public.orders o
+        where o.id = order_id and o.created_by = auth.uid()
+      )
+    )
+  );
 
 drop policy if exists order_items_insert on public.order_items;
 create policy order_items_insert on public.order_items
   for insert to authenticated
-  with check (public.is_staff());
+  with check (
+    public.is_owner()
+    or (
+      public.is_staff()
+      and exists (
+        select 1 from public.orders o
+        where o.id = order_id and o.created_by = auth.uid()
+      )
+    )
+  );
 
 drop policy if exists order_items_update on public.order_items;
 create policy order_items_update on public.order_items
   for update to authenticated
-  using (public.is_staff())
-  with check (public.is_staff());
+  using (
+    public.is_owner()
+    or (
+      public.is_staff()
+      and exists (
+        select 1 from public.orders o
+        where o.id = order_id and o.created_by = auth.uid()
+      )
+    )
+  )
+  with check (
+    public.is_owner()
+    or (
+      public.is_staff()
+      and exists (
+        select 1 from public.orders o
+        where o.id = order_id and o.created_by = auth.uid()
+      )
+    )
+  );
 
 drop policy if exists order_items_delete on public.order_items;
 create policy order_items_delete on public.order_items
   for delete to authenticated
-  using (public.is_staff());
+  using (
+    public.is_owner()
+    or (
+      public.is_staff()
+      and exists (
+        select 1 from public.orders o
+        where o.id = order_id and o.created_by = auth.uid()
+      )
+    )
+  );
 
--- order_events: audit log — staff can read and insert own events, nobody edits/deletes (except owner cleanup)
+-- order_events: audit log — owner reads all; staff reads events for own orders only
 drop policy if exists order_events_select on public.order_events;
 create policy order_events_select on public.order_events
   for select to authenticated
-  using (public.is_staff());
+  using (
+    public.is_owner()
+    or (
+      public.is_staff()
+      and exists (
+        select 1 from public.orders o
+        where o.id = order_id and o.created_by = auth.uid()
+      )
+    )
+  );
 
 drop policy if exists order_events_insert on public.order_events;
 create policy order_events_insert on public.order_events
@@ -1074,6 +1128,10 @@ begin
     raise exception 'NOT_FOUND: Order not found';
   end if;
 
+  if not public.is_owner() and v_cur.created_by is distinct from v_uid then
+    raise exception 'UNAUTHORIZED: You can only edit your own orders';
+  end if;
+
   if p_expected_updated_at is not null and v_cur.updated_at <> p_expected_updated_at then
     raise exception 'CONFLICT: This order was modified by another team member. Please refresh and try again.';
   end if;
@@ -1288,6 +1346,10 @@ begin
     raise exception 'NOT_FOUND: Order not found';
   end if;
 
+  if not public.is_owner() and v_cur.created_by is distinct from v_uid then
+    raise exception 'UNAUTHORIZED: You can only update your own orders';
+  end if;
+
   if p_expected_updated_at is not null and v_cur.updated_at <> p_expected_updated_at then
     raise exception 'CONFLICT: This order was modified by another team member.';
   end if;
@@ -1339,6 +1401,10 @@ begin
   select * into v_cur from public.orders where id = p_order_id for update;
   if not found then
     raise exception 'NOT_FOUND: Order not found';
+  end if;
+
+  if not public.is_owner() and v_cur.created_by is distinct from v_uid then
+    raise exception 'UNAUTHORIZED: You can only update your own orders';
   end if;
 
   v_adv := least(greatest(0, coalesce(p_advance_amount, 0)), v_cur.total);
@@ -1393,18 +1459,24 @@ set search_path = public, auth
 as $$
 declare
   v_uid uuid := auth.uid();
+  v_cur record;
 begin
   if not public.is_staff() then
     raise exception 'UNAUTHORIZED: Staff access required';
   end if;
 
+  select id, created_by, deleted_at into v_cur from public.orders where id = p_order_id for update;
+  if not found or v_cur.deleted_at is not null then
+    raise exception 'NOT_FOUND: Active order not found';
+  end if;
+
+  if not public.is_owner() and v_cur.created_by is distinct from v_uid then
+    raise exception 'UNAUTHORIZED: You can only delete your own orders';
+  end if;
+
   update public.orders
   set deleted_at = now(), updated_by = v_uid
   where id = p_order_id and deleted_at is null;
-
-  if not found then
-    raise exception 'NOT_FOUND: Active order not found';
-  end if;
 
   insert into public.order_events (order_id, staff_id, action, detail)
   values (p_order_id, v_uid, 'soft_deleted', '{}'::jsonb);
@@ -1421,18 +1493,22 @@ set search_path = public, auth
 as $$
 declare
   v_uid uuid := auth.uid();
-  v_deleted_at timestamptz;
+  v_cur record;
 begin
   if not public.is_staff() then
     raise exception 'UNAUTHORIZED: Staff access required';
   end if;
 
-  select deleted_at into v_deleted_at from public.orders where id = p_order_id;
+  select id, created_by, deleted_at into v_cur from public.orders where id = p_order_id for update;
   if not found then
     raise exception 'NOT_FOUND: Order not found';
   end if;
 
-  if v_deleted_at is not null and v_deleted_at < now() - interval '30 days' and not public.is_owner() then
+  if not public.is_owner() and v_cur.created_by is distinct from v_uid then
+    raise exception 'UNAUTHORIZED: You can only restore your own orders';
+  end if;
+
+  if v_cur.deleted_at is not null and v_cur.deleted_at < now() - interval '30 days' and not public.is_owner() then
     raise exception 'EXPIRED: Only owner can restore orders deleted over 30 days ago';
   end if;
 
@@ -1462,6 +1538,8 @@ security definer
 set search_path = public, auth
 as $$
 declare
+  v_uid uuid := auth.uid();
+  v_is_owner boolean := public.is_owner();
   v_norm text;
   v_latest record;
   v_total int := 0;
@@ -1489,7 +1567,8 @@ begin
   into v_total, v_cancelled
   from public.orders
   where phone_norm = v_norm
-    and deleted_at is null;
+    and deleted_at is null
+    and (v_is_owner or created_by = v_uid);
 
   if v_total = 0 then
     return jsonb_build_object(
@@ -1506,6 +1585,7 @@ begin
   from public.orders
   where phone_norm = v_norm
     and deleted_at is null
+    and (v_is_owner or created_by = v_uid)
   order by created_at desc
   limit 1;
 
@@ -1526,6 +1606,7 @@ begin
   left join public.staff s on s.id = o.created_by
   where o.phone_norm = v_norm
     and o.deleted_at is null
+    and (v_is_owner or o.created_by = v_uid)
     and o.created_at >= now() - interval '7 days';
 
   return jsonb_build_object(
@@ -1544,7 +1625,7 @@ $$;
 -- ----------------------------------------------------------------------------
 -- 5. RPC: sales_summary(p_from timestamptz, p_to timestamptz)
 --    - Staff & Owner accessible (ZERO cost/profit/expense data)
---    - Enforces team_sales_visible setting on staff accounts
+--    - Strictly limits non-owners (`staff`) to ONLY their own orders (`created_by = auth.uid()`)
 -- ----------------------------------------------------------------------------
 
 create or replace function public.sales_summary(
@@ -1574,7 +1655,7 @@ begin
   v_is_owner := public.is_owner();
   select coalesce(team_sales_visible, false) into v_team_visible from public.settings where id = 1;
 
-  -- Overall sales totals (cancelled excluded from revenue, counted separately)
+  -- Overall sales totals (staff sees own orders only; owner sees all)
   select jsonb_build_object(
     'total_orders', count(*) filter (where status <> 'cancelled'),
     'pending_orders', count(*) filter (where status = 'pending'),
@@ -1600,10 +1681,11 @@ begin
   into v_totals
   from public.orders o
   where o.deleted_at is null
+    and (v_is_owner or o.created_by = v_uid)
     and (p_from is null or o.created_at >= p_from)
     and (p_to is null or o.created_at <= p_to);
 
-  -- Staff-wise sales (restricted to self if staff & team_sales_visible = false)
+  -- Staff-wise sales (restricted strictly to self for non-owners)
   select coalesce(jsonb_agg(row_to_json(t) order by t.revenue desc), '[]'::jsonb)
   into v_by_staff
   from (
@@ -1618,9 +1700,9 @@ begin
     from public.orders o
     left join public.staff s on s.id = o.created_by
     where o.deleted_at is null
+      and (v_is_owner or o.created_by = v_uid)
       and (p_from is null or o.created_at >= p_from)
       and (p_to is null or o.created_at <= p_to)
-      and (v_is_owner or v_team_visible or o.created_by = v_uid)
     group by o.created_by, s.name
   ) t;
 
@@ -1653,6 +1735,7 @@ begin
       where o.deleted_at is null
         and o.status <> 'cancelled'
         and oi.kind = 'new'
+        and (v_is_owner or o.created_by = v_uid)
         and (p_from is null or o.created_at >= p_from)
         and (p_to is null or o.created_at <= p_to)
       group by oi.name, coalesce(oi.variant, ''), coalesce(oi.size, '')
@@ -1671,6 +1754,7 @@ begin
       coalesce(sum(o.total) filter (where o.status <> 'cancelled'), 0) as revenue
     from public.orders o
     where o.deleted_at is null
+      and (v_is_owner or o.created_by = v_uid)
       and (p_from is null or o.created_at >= p_from)
       and (p_to is null or o.created_at <= p_to)
     group by o.source
@@ -1689,13 +1773,14 @@ begin
       count(*) filter (where o.status <> 'cancelled' and o.location = 'outside')::int as outside_count
     from public.orders o
     where o.deleted_at is null
+      and (v_is_owner or o.created_by = v_uid)
       and (p_from is null or o.created_at >= p_from)
       and (p_to is null or o.created_at <= p_to)
     group by (o.created_at at time zone 'Asia/Dhaka')::date
   ) d;
 
   return jsonb_build_object(
-    'team_sales_visible', v_team_visible,
+    'team_sales_visible', case when v_is_owner then v_team_visible else false end,
     'is_owner', v_is_owner,
     'totals', v_totals,
     'by_staff', v_by_staff,

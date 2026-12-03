@@ -1,6 +1,21 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
+const pkgPath = path.resolve(process.cwd(), 'package.json');
+let appVersion = '3.0.3';
+try {
+  const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+  if (pkg && typeof pkg.version === 'string' && pkg.version !== '0.0.0') {
+    appVersion = pkg.version;
+  }
+} catch {
+  // fallback to default
+}
+
+const runNumber = Number.parseInt(process.env.GITHUB_RUN_NUMBER || '', 10);
+const computedVersionCode = Number.isFinite(runNumber) && runNumber > 0 ? 3000 + runNumber : 3003;
+
+// 1. Patch AndroidManifest.xml with VIBRATE, INTERNET, REQUEST_INSTALL_PACKAGES, and FileProvider
 const manifestPath = path.resolve(
   process.cwd(),
   'android/app/src/main/AndroidManifest.xml',
@@ -8,30 +23,83 @@ const manifestPath = path.resolve(
 
 if (fs.existsSync(manifestPath)) {
   let manifest = fs.readFileSync(manifestPath, 'utf8');
-  if (!manifest.includes('android.permission.VIBRATE')) {
-    manifest = manifest.replace(
-      '<application',
-      '    <uses-permission android:name="android.permission.VIBRATE" />\n\n    <application',
-    );
-    fs.writeFileSync(manifestPath, manifest, 'utf8');
-    console.log('[patch-android-print] Added VIBRATE permission to AndroidManifest.xml.');
+  const permissionsToEnsure = [
+    'android.permission.INTERNET',
+    'android.permission.VIBRATE',
+    'android.permission.REQUEST_INSTALL_PACKAGES',
+  ];
+
+  const missingPermissions = permissionsToEnsure.filter((perm) => !manifest.includes(perm));
+  if (missingPermissions.length > 0) {
+    const tags = missingPermissions
+      .map((perm) => `    <uses-permission android:name="${perm}" />`)
+      .join('\n');
+    manifest = manifest.replace('<application', `${tags}\n\n    <application`);
   }
+
+  if (!manifest.includes('androidx.core.content.FileProvider')) {
+    const providerTag = `
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="\${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/sheveils_file_paths" />
+        </provider>`;
+    manifest = manifest.replace('</application>', `${providerTag}\n    </application>`);
+  }
+
+  fs.writeFileSync(manifestPath, manifest, 'utf8');
+  console.log('[patch-android] Ensured permissions and FileProvider in AndroidManifest.xml.');
 }
 
+// 2. Write res/xml/sheveils_file_paths.xml for APK FileProvider installs
+const filePathsDir = path.resolve(process.cwd(), 'android/app/src/main/res/xml');
+if (fs.existsSync(path.resolve(process.cwd(), 'android/app/src/main/res'))) {
+  fs.mkdirSync(filePathsDir, { recursive: true });
+  const filePathsXml = `<?xml version="1.0" encoding="utf-8"?>
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <cache-path name="apk_updates" path="." />
+    <files-path name="apk_files" path="." />
+    <external-cache-path name="apk_ext_cache" path="." />
+</paths>
+`;
+  fs.writeFileSync(path.join(filePathsDir, 'sheveils_file_paths.xml'), filePathsXml, 'utf8');
+  console.log('[patch-android] Wrote res/xml/sheveils_file_paths.xml.');
+}
+
+// 3. Patch android/app/build.gradle versionCode & versionName so APK upgrades always succeed in-place
+const appGradlePath = path.resolve(process.cwd(), 'android/app/build.gradle');
+if (fs.existsSync(appGradlePath)) {
+  let gradle = fs.readFileSync(appGradlePath, 'utf8');
+  gradle = gradle
+    .replace(/versionCode\s+\d+/, `versionCode ${computedVersionCode}`)
+    .replace(/versionName\s+"[^"]*"/, `versionName "${appVersion}"`);
+  fs.writeFileSync(appGradlePath, gradle, 'utf8');
+  console.log(
+    `[patch-android] Patched build.gradle versionCode=${computedVersionCode}, versionName="${appVersion}".`,
+  );
+}
+
+// 4. Patch MainActivity.java with AndroidPrint, AndroidHaptics, and AndroidUpdater bridges
 const mainActivityPath = path.resolve(
   process.cwd(),
   'android/app/src/main/java/com/sheveils/orders/MainActivity.java',
 );
 
 if (!fs.existsSync(mainActivityPath)) {
-  console.warn('[patch-android-print] MainActivity.java not found, skipping:', mainActivityPath);
+  console.warn('[patch-android] MainActivity.java not found, skipping:', mainActivityPath);
   process.exit(0);
 }
 
 const javaSource = `package com.sheveils.orders;
 
 import android.content.Context;
+import android.content.Intent;
 import android.media.AudioAttributes;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.VibrationEffect;
@@ -39,14 +107,23 @@ import android.os.Vibrator;
 import android.print.PrintAttributes;
 import android.print.PrintDocumentAdapter;
 import android.print.PrintManager;
+import android.provider.Settings;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import androidx.core.content.FileProvider;
 import com.getcapacitor.BridgeActivity;
+import java.io.BufferedInputStream;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
 
 public class MainActivity extends BridgeActivity {
     private boolean bridgesAttached = false;
     private WebView activePrintWebView = null;
+    private File pendingInstallApk = null;
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
@@ -60,6 +137,18 @@ public class MainActivity extends BridgeActivity {
         attachNativeBridges();
     }
 
+    @Override
+    public void onResume() {
+        super.onResume();
+        if (pendingInstallApk != null && pendingInstallApk.exists()) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || getPackageManager().canRequestPackageInstalls()) {
+                File apkToInstall = pendingInstallApk;
+                pendingInstallApk = null;
+                launchApkInstaller(apkToInstall);
+            }
+        }
+    }
+
     private void attachNativeBridges() {
         if (bridgesAttached) return;
         if (this.getBridge() == null) return;
@@ -69,6 +158,137 @@ public class MainActivity extends BridgeActivity {
         webView.setHapticFeedbackEnabled(true);
         webView.addJavascriptInterface(new AndroidPrintBridge(), "AndroidPrint");
         webView.addJavascriptInterface(new AndroidHapticsBridge(), "AndroidHaptics");
+        webView.addJavascriptInterface(new AndroidUpdaterBridge(), "AndroidUpdater");
+    }
+
+    private void emitUpdateState(final String state, final int progress, final String message) {
+        runOnUiThread(() -> {
+            try {
+                if (getBridge() == null) return;
+                WebView webView = getBridge().getWebView();
+                if (webView == null) return;
+                String safeMsg = message == null
+                        ? ""
+                        : message.replace("\\\\", "\\\\\\\\").replace("'", "\\\\'").replace("\\n", " ");
+                String js = "window.__onSheVeilsUpdateState && window.__onSheVeilsUpdateState({"
+                        + "state:'" + state + "',"
+                        + "progress:" + progress + ","
+                        + "message:'" + safeMsg + "'"
+                        + "});";
+                webView.evaluateJavascript(js, null);
+            } catch (Exception ignored) {
+            }
+        });
+    }
+
+    private void launchApkInstaller(final File apkFile) {
+        runOnUiThread(() -> {
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !getPackageManager().canRequestPackageInstalls()) {
+                    pendingInstallApk = apkFile;
+                    emitUpdateState("permission_required", 100, "Allow installing unknown apps to continue");
+                    Intent permIntent = new Intent(
+                            Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                            Uri.parse("package:" + getPackageName())
+                    );
+                    permIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(permIntent);
+                    return;
+                }
+
+                Uri contentUri = FileProvider.getUriForFile(
+                        MainActivity.this,
+                        getPackageName() + ".fileprovider",
+                        apkFile
+                );
+
+                Intent installIntent = new Intent(Intent.ACTION_VIEW);
+                installIntent.setDataAndType(contentUri, "application/vnd.android.package-archive");
+                installIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+                emitUpdateState("installing", 100, "");
+                startActivity(installIntent);
+            } catch (Exception ex) {
+                emitUpdateState("error", 0, ex.getMessage());
+            }
+        });
+    }
+
+    private class AndroidUpdaterBridge {
+        @JavascriptInterface
+        public void downloadAndInstall(final String apkUrl, final String fileName) {
+            if (apkUrl == null || apkUrl.trim().isEmpty()) {
+                emitUpdateState("error", 0, "Invalid APK URL");
+                return;
+            }
+            new Thread(() -> {
+                HttpURLConnection conn = null;
+                try {
+                    emitUpdateState("downloading", 0, "");
+                    String currentUrl = apkUrl.trim();
+                    for (int redirects = 0; redirects < 6; redirects++) {
+                        URL url = new URL(currentUrl);
+                        conn = (HttpURLConnection) url.openConnection();
+                        conn.setInstanceFollowRedirects(false);
+                        conn.setConnectTimeout(15000);
+                        conn.setReadTimeout(30000);
+                        conn.setRequestProperty("User-Agent", "SheVeils-Android-Updater");
+                        int code = conn.getResponseCode();
+                        if (code == HttpURLConnection.HTTP_MOVED_TEMP
+                                || code == HttpURLConnection.HTTP_MOVED_PERM
+                                || code == HttpURLConnection.HTTP_SEE_OTHER
+                                || code == 307
+                                || code == 308) {
+                            String nextLoc = conn.getHeaderField("Location");
+                            conn.disconnect();
+                            if (nextLoc == null || nextLoc.isEmpty()) break;
+                            currentUrl = nextLoc;
+                            continue;
+                        }
+                        break;
+                    }
+
+                    if (conn == null || conn.getResponseCode() >= 400) {
+                        int errCode = conn != null ? conn.getResponseCode() : 0;
+                        emitUpdateState("error", 0, "Download failed (" + errCode + ")");
+                        return;
+                    }
+
+                    long totalLen = conn.getContentLengthLong();
+                    File updatesDir = new File(getCacheDir(), "updates");
+                    if (!updatesDir.exists()) updatesDir.mkdirs();
+                    String safeName = (fileName != null && !fileName.trim().isEmpty())
+                            ? fileName.trim().replaceAll("[^a-zA-Z0-9._-]", "_")
+                            : "SheVeils-update.apk";
+                    File outFile = new File(updatesDir, safeName);
+
+                    try (InputStream in = new BufferedInputStream(conn.getInputStream());
+                         FileOutputStream out = new FileOutputStream(outFile)) {
+                        byte[] buf = new byte[16384];
+                        long downloaded = 0;
+                        int lastPct = -1;
+                        int read;
+                        while ((read = in.read(buf)) != -1) {
+                            out.write(buf, 0, read);
+                            downloaded += read;
+                            if (totalLen > 0) {
+                                int pct = (int) Math.min(99, (downloaded * 100L) / totalLen);
+                                if (pct != lastPct && (pct % 5 == 0 || pct == 99)) {
+                                    lastPct = pct;
+                                    emitUpdateState("downloading", pct, "");
+                                }
+                            }
+                        }
+                        out.flush();
+                    }
+
+                    launchApkInstaller(outFile);
+                } catch (Exception ex) {
+                    emitUpdateState("error", 0, ex.getMessage());
+                } finally {
+                    if (conn != null) conn.disconnect();
+                }
+            }).start();
+        }
     }
 
     private class AndroidHapticsBridge {
@@ -150,4 +370,4 @@ public class MainActivity extends BridgeActivity {
 `;
 
 fs.writeFileSync(mainActivityPath, javaSource, 'utf8');
-console.log('[patch-android-print] Patched MainActivity.java with native PrintManager and Vibrator Haptics bridges.');
+console.log('[patch-android] Patched MainActivity.java with Print, Haptics, and In-App Updater bridges.');

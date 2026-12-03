@@ -56,6 +56,7 @@ export function pendingPayloadToOptimisticOrder(p: PendingOrderPayload): Order {
     client_id: p.client_id,
     order_no: 0,
     source: p.source,
+    created_by: p._created_by ?? null,
     created_by_name: p._created_by_name,
     name: p.name,
     phone: p.phone,

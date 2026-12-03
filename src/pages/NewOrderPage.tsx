@@ -4,11 +4,13 @@ import {
   AlertTriangle,
   ArrowLeftRight,
   CheckCircle2,
+  Copy,
   FileText,
   History,
   Minus,
   Plus,
   ShoppingBag,
+  Sparkles,
   Trash2,
   X,
 } from 'lucide-react';
@@ -28,8 +30,15 @@ import {
   formatBdPhoneInput,
   isValidBdPhone,
 } from '@/lib/phone';
-import { computePaymentStatus, fmtBDT, formatDateShort, getProductSizes } from '@/lib/format';
+import {
+  buildQuotationText,
+  computePaymentStatus,
+  fmtBDT,
+  formatDateShort,
+  getProductSizes,
+} from '@/lib/format';
 import { getMediaUrl } from '@/lib/supabase';
+import { copyTextNativeOrWeb } from '@/lib/native';
 import { pendingPayloadToOptimisticOrder } from '@/lib/offlineQueue';
 import { triggerHaptic } from '@/lib/haptics';
 import { ORDER_SOURCES, SourceIcon, getSourceLabel } from '@/components/SourceBadge';
@@ -53,7 +62,7 @@ const DEFAULT_DELIVERY = { inside: 80, outside: 120 };
 
 export const NewOrderPage: React.FC = () => {
   const { lang, t } = useI18n();
-  const { staff } = useAuth();
+  const { user, staff } = useAuth();
   const { showToast } = useToast();
   const location = useLocation();
   const navigate = useNavigate();
@@ -85,8 +94,12 @@ export const NewOrderPage: React.FC = () => {
   const [selectedProductId, setSelectedProductId] = useState<string>('');
   const [selectedVariant, setSelectedVariant] = useState<string>('');
   const [selectedSize, setSelectedSize] = useState<string>('');
+  const [sizeError, setSizeError] = useState(false);
+  const [sizeShake, setSizeShake] = useState(false);
+  const sizeSectionRef = useRef<HTMLDivElement | null>(null);
   const [itemQty, setItemQty] = useState<number>(1);
   const [cart, setCart] = useState<DraftItem[]>([]);
+  const autoFreeByQtyRef = useRef(false);
 
   const [deliveryLoc, setDeliveryLoc] = useState<OrderLocation>('inside');
   const [deliveryCharge, setDeliveryCharge] = useState<number>(deliveryCfg.inside);
@@ -110,12 +123,6 @@ export const NewOrderPage: React.FC = () => {
       setSelectedVariant('');
     }
   }, [activeProducts, selectedProductId]);
-
-  useEffect(() => {
-    if (!selectedSize && sizes.length > 0) {
-      setSelectedSize(sizes[0].name);
-    }
-  }, [sizes, selectedSize]);
 
   useEffect(() => {
     if (!isEditMode) {
@@ -183,32 +190,66 @@ export const NewOrderPage: React.FC = () => {
     [selectedProduct, settings, sizes],
   );
 
+  // Keep size unselected if product changes and current size is not in new product's sizes
   useEffect(() => {
-    if (productSizes.length > 0 && !productSizes.includes(selectedSize)) {
-      setSelectedSize(productSizes[0]);
+    if (selectedSize && productSizes.length > 0 && !productSizes.includes(selectedSize)) {
+      setSelectedSize('');
     }
   }, [productSizes, selectedSize]);
+
+  // Auto-apply 3+ pcs Free Delivery when cart reaches 3+ pcs (for non-exchange orders)
+  const cartNewQty = useMemo(
+    () => cart.filter((it) => it.kind !== 'return').reduce((sum, it) => sum + it.qty, 0),
+    [cart],
+  );
+
+  useEffect(() => {
+    if (isEditMode || isExchange) return;
+    if (cartNewQty >= 3 && !isFreeDelivery) {
+      autoFreeByQtyRef.current = true;
+      setIsFreeDelivery(true);
+    } else if (cartNewQty < 3 && autoFreeByQtyRef.current && isFreeDelivery) {
+      autoFreeByQtyRef.current = false;
+      setIsFreeDelivery(false);
+    }
+  }, [cartNewQty, isEditMode, isExchange, isFreeDelivery]);
 
   const handleSelectProduct = (prodId: string) => {
     triggerHaptic('light');
     setSelectedProductId(prodId);
     setSelectedVariant('');
+    setSelectedSize('');
+    setSizeError(false);
+    setSizeShake(false);
     setItemQty(1);
-    const nextProd = activeProducts.find((p) => p.id === prodId);
-    const nextSizes = getProductSizes(nextProd, settings, sizes);
-    if (nextSizes.length > 0 && !nextSizes.includes(selectedSize)) {
-      setSelectedSize(nextSizes[0]);
-    }
+  };
+
+  const triggerSizeValidationError = () => {
+    setSizeError(true);
+    setSizeShake(false);
+    window.requestAnimationFrame(() => setSizeShake(true));
+    window.setTimeout(() => setSizeShake(false), 650);
+    triggerHaptic('warning');
+    sizeSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    showToast(
+      lang === 'bn' ? 'দয়া করে সাইজ সিলেক্ট করুন!' : 'Please select a size!',
+      { variant: 'error' },
+    );
   };
 
   const handleAddToCart = () => {
     if (!selectedProduct) return;
     const variants = selectedProduct.variants || [];
     if (variants.length > 0 && !selectedVariant) {
+      triggerHaptic('warning');
       showToast(t('variant_required'), { variant: 'error' });
       return;
     }
-    const sizeVal = selectedSize || (productSizes[0] ?? 'Free');
+    if (productSizes.length > 0 && !selectedSize) {
+      triggerSizeValidationError();
+      return;
+    }
+    const sizeVal = selectedSize || 'Free';
     const kind: 'new' | 'return' = isExchange ? exchangeKind : 'new';
     const unitPrice = isExchange ? 0 : Number(selectedProduct.price) || 0;
 
@@ -239,7 +280,11 @@ export const NewOrderPage: React.FC = () => {
         },
       ];
     });
+    setSelectedSize('');
+    setSelectedVariant('');
+    setSizeError(false);
     setItemQty(1);
+    triggerHaptic('success');
     showToast(t('added'), { durationMs: 1400 });
   };
 
@@ -273,6 +318,90 @@ export const NewOrderPage: React.FC = () => {
   const effectiveAdvance = isExchange ? 0 : Math.min(Math.max(0, Number(advanceAmount) || 0), grandTotal);
   const dueAmount = Math.max(0, grandTotal - effectiveAdvance);
 
+  // Real-Time Live Quick Quote data (updates instantly when Qty -/+ changes even before Add to Order)
+  const liveQuote = useMemo(() => {
+    const cartNew = cart.filter((c) => c.kind !== 'return');
+    const items: Array<{ name: string; qty: number; unitPrice: number; subtotal: number }> = cartNew.map(
+      (c) => ({
+        name: `${c.name}${c.variant ? ` (${c.variant})` : ''}${c.size ? ` · S${c.size}` : ''}`,
+        qty: c.qty,
+        unitPrice: c.unit_price,
+        subtotal: c.unit_price * c.qty,
+      }),
+    );
+
+    const hasPendingSelection =
+      Boolean(selectedProduct) &&
+      (cartNew.length === 0 || itemQty > 1 || Boolean(selectedSize) || Boolean(selectedVariant));
+
+    if (selectedProduct && hasPendingSelection) {
+      const unit = Number(selectedProduct.price) || 0;
+      const vr = selectedVariant ? ` (${selectedVariant})` : '';
+      const sz = selectedSize ? ` · S${selectedSize}` : '';
+      items.push({
+        name: `${selectedProduct.name}${vr}${sz}`,
+        qty: itemQty,
+        unitPrice: unit,
+        subtotal: unit * itemQty,
+      });
+    }
+
+    const totalQty = items.reduce((s, it) => s + it.qty, 0);
+    const itemsSubtotal = items.reduce((s, it) => s + it.subtotal, 0);
+    const freeByOffer = totalQty >= 3;
+    const freeApplied = isFreeDelivery || freeByOffer;
+    const baseDelivery = Math.max(0, Number(deliveryCharge) || deliveryCfg[deliveryLoc] || 0);
+    const appliedDelivery = freeApplied ? 0 : baseDelivery;
+    const finalTotal = Math.max(0, itemsSubtotal + appliedDelivery - effectiveDiscount);
+
+    return {
+      items,
+      totalQty,
+      itemsSubtotal,
+      baseDelivery,
+      appliedDelivery,
+      freeByOffer,
+      freeApplied,
+      finalTotal,
+    };
+  }, [
+    cart,
+    deliveryCfg,
+    deliveryCharge,
+    deliveryLoc,
+    effectiveDiscount,
+    isFreeDelivery,
+    itemQty,
+    selectedProduct,
+    selectedSize,
+    selectedVariant,
+  ]);
+
+  const handleCopyLiveQuote = async () => {
+    if (liveQuote.items.length === 0) return;
+    const text = buildQuotationText({
+      items: liveQuote.items.map((it) => ({
+        name: it.name,
+        qty: it.qty,
+        subtotal: it.subtotal,
+      })),
+      location: deliveryLoc,
+      deliveryConfig: deliveryCfg,
+      deliveryCharge: liveQuote.appliedDelivery,
+      isFreeDelivery: liveQuote.freeApplied,
+      discount: effectiveDiscount,
+      advance: effectiveAdvance,
+      lang,
+    });
+    const ok = await copyTextNativeOrWeb(text);
+    if (ok) {
+      triggerHaptic('success');
+      showToast(
+        lang === 'bn' ? 'কুইক কোটেশন কপি হয়েছে!' : 'Quick quotation copied!',
+      );
+    }
+  };
+
   const phoneTrimmed = phone.trim();
   const phoneInvalid = phoneTrimmed.length > 0 && !isValidBdPhone(phoneTrimmed);
   const addrQuality = checkAddressQuality(address);
@@ -292,11 +421,15 @@ export const NewOrderPage: React.FC = () => {
     setDeliveryLoc('inside');
     setDeliveryCharge(deliveryCfg.inside);
     setIsFreeDelivery(false);
+    autoFreeByQtyRef.current = false;
     setDiscount(0);
     setAdvanceAmount(0);
     setAdvanceMethod('cod');
     setAutoFilledPhone('');
     setSelectedVariant('');
+    setSelectedSize('');
+    setSizeError(false);
+    setSizeShake(false);
     setItemQty(1);
   };
 
@@ -469,6 +602,7 @@ export const NewOrderPage: React.FC = () => {
       _preview_total: grandTotal,
       _preview_product_total: productTotal,
       _created_at: new Date().toISOString(),
+      _created_by: user?.id ?? null,
       _created_by_name: staff?.name || '',
     };
 
@@ -824,9 +958,33 @@ export const NewOrderPage: React.FC = () => {
           </div>
         )}
 
-        {/* Size Pills & Qty — Dynamic per-product sizes */}
-        <div>
-          <div className="text-xs font-semibold text-[var(--text-soft)] mb-1.5">{t('size')}</div>
+        {/* Size Pills — Unselected by default with mandatory validation */}
+        <div
+          ref={sizeSectionRef}
+          className={`rounded-2xl p-2.5 -mx-1 transition-all duration-200 ${
+            sizeError && !selectedSize
+              ? 'ring-2 ring-red-500/80 bg-red-500/[0.06] shadow-[0_0_20px_-4px_rgba(239,68,68,0.28)]'
+              : ''
+          } ${sizeShake ? 'animate-shake' : ''}`}
+        >
+          <div className="flex items-center justify-between gap-2 mb-1.5">
+            <span className="text-xs font-semibold text-[var(--text-soft)]">
+              {t('size')} *
+            </span>
+            {selectedSize ? (
+              <span className="text-[11px] font-bold text-[var(--primary)]">
+                {selectedSize}
+              </span>
+            ) : (
+              <span
+                className={`text-[11px] font-bold ${
+                  sizeError ? 'text-[var(--danger)]' : 'text-rose-600 dark:text-rose-400'
+                }`}
+              >
+                {lang === 'bn' ? 'সাইজ সিলেক্ট করুন *' : 'Select Size *'}
+              </span>
+            )}
+          </div>
           <div className="flex flex-wrap gap-1.5">
             {productSizes.map((szName) => (
               <button
@@ -835,11 +993,16 @@ export const NewOrderPage: React.FC = () => {
                 onClick={() => {
                   triggerHaptic('light');
                   setSelectedSize(szName);
+                  setSizeError(false);
+                  setSizeShake(false);
                 }}
+                aria-pressed={selectedSize === szName}
                 className={`min-w-[44px] min-h-[38px] px-3.5 rounded-full text-xs font-bold tabular-nums cursor-pointer tactile ${
                   selectedSize === szName
                     ? 'bg-[var(--primary)] text-white shadow-sm'
-                    : 'glass-sub text-[var(--text)]'
+                    : sizeError
+                      ? 'glass-sub border border-red-400/50 text-[var(--text)]'
+                      : 'glass-sub text-[var(--text)]'
                 }`}
               >
                 {szName}
@@ -848,11 +1011,16 @@ export const NewOrderPage: React.FC = () => {
           </div>
         </div>
 
+        {/* Qty (- / +) & Add to Order */}
         <div className="flex items-center gap-2.5 pt-1">
           <div className="inline-flex items-center rounded-full glass-sub p-0.5">
             <button
               type="button"
-              onClick={() => setItemQty((q) => Math.max(1, q - 1))}
+              onClick={() => {
+                triggerHaptic('light');
+                setItemQty((q) => Math.max(1, q - 1));
+              }}
+              aria-label="Decrease quantity"
               className="w-9 h-9 rounded-full flex items-center justify-center text-[var(--text)] cursor-pointer tactile"
             >
               <Minus className="w-4 h-4" />
@@ -860,7 +1028,11 @@ export const NewOrderPage: React.FC = () => {
             <span className="w-8 text-center text-sm font-extrabold tabular-nums">{itemQty}</span>
             <button
               type="button"
-              onClick={() => setItemQty((q) => q + 1)}
+              onClick={() => {
+                triggerHaptic('light');
+                setItemQty((q) => q + 1);
+              }}
+              aria-label="Increase quantity"
               className="w-9 h-9 rounded-full flex items-center justify-center text-[var(--text)] cursor-pointer tactile"
             >
               <Plus className="w-4 h-4" />
@@ -882,6 +1054,125 @@ export const NewOrderPage: React.FC = () => {
             </span>
           </button>
         </div>
+
+        {/* Real-Time Live Quick Quote Box (updates instantaneously on Qty -/+) */}
+        {!isExchange && liveQuote.items.length > 0 && (
+          <div className="rounded-2xl glass-sub border border-[var(--primary)]/20 p-3 space-y-2">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-1.5">
+                <Sparkles className="w-3.5 h-3.5 text-[var(--primary)]" />
+                <span className="text-[11px] font-extrabold text-[var(--primary)] uppercase tracking-wider">
+                  {lang === 'bn' ? 'লাইভ কুইক কোট' : 'Live Quick Quote'}
+                </span>
+              </div>
+
+              <div className="flex items-center gap-1 p-0.5 rounded-full glass-card text-[10.5px] font-bold">
+                <button
+                  type="button"
+                  onClick={() => {
+                    triggerHaptic('light');
+                    setDeliveryLoc('inside');
+                    setDeliveryCharge(deliveryCfg.inside);
+                  }}
+                  className={`px-2 py-0.5 rounded-full cursor-pointer tactile ${
+                    deliveryLoc === 'inside'
+                      ? 'bg-[var(--primary)] text-white'
+                      : 'text-[var(--text-soft)]'
+                  }`}
+                >
+                  {t('inside_short')} ৳{deliveryCfg.inside}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    triggerHaptic('light');
+                    setDeliveryLoc('outside');
+                    setDeliveryCharge(deliveryCfg.outside);
+                  }}
+                  className={`px-2 py-0.5 rounded-full cursor-pointer tactile ${
+                    deliveryLoc === 'outside'
+                      ? 'bg-[var(--primary)] text-white'
+                      : 'text-[var(--text-soft)]'
+                  }`}
+                >
+                  {t('outside_short')} ৳{deliveryCfg.outside}
+                </button>
+              </div>
+            </div>
+
+            <div className="space-y-1 text-xs">
+              {liveQuote.items.map((qItem, idx) => (
+                <div
+                  key={`${qItem.name}-${idx}`}
+                  className="flex items-center justify-between gap-2 text-[var(--text)]"
+                >
+                  <span className="truncate font-medium text-[11.5px]">
+                    {qItem.qty}× {qItem.name}
+                  </span>
+                  <span className="font-bold tabular-nums shrink-0">
+                    {fmtBDT(qItem.subtotal)}
+                  </span>
+                </div>
+              ))}
+
+              <div className="flex items-center justify-between gap-2 text-[11.5px] text-[var(--text-soft)] pt-1 border-t border-dashed border-[var(--border-subtle)]">
+                <span>
+                  {t('delivery_charge')} (
+                  {deliveryLoc === 'inside' ? t('inside_short') : t('outside_short')})
+                </span>
+                <span className="font-bold tabular-nums">
+                  {liveQuote.freeApplied ? (
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="line-through opacity-60">{fmtBDT(liveQuote.baseDelivery)}</span>
+                      <span className="text-emerald-600 dark:text-emerald-400 font-extrabold">
+                        {lang === 'bn' ? 'ফ্রি' : 'FREE'}
+                      </span>
+                    </span>
+                  ) : (
+                    fmtBDT(liveQuote.appliedDelivery)
+                  )}
+                </span>
+              </div>
+
+              {liveQuote.freeByOffer && (
+                <div className="px-2.5 py-1 rounded-xl bg-emerald-500/12 border border-emerald-500/30 text-[11px] font-bold text-emerald-700 dark:text-emerald-300 flex items-center justify-between">
+                  <span>
+                    {lang === 'bn'
+                      ? `🎉 ${liveQuote.totalQty} পিস অর্ডারে ফ্রি ডেলিভারি অফার!`
+                      : `🎉 ${liveQuote.totalQty}+ pcs Free Delivery Offer Applied!`}
+                  </span>
+                </div>
+              )}
+
+              {effectiveDiscount > 0 && (
+                <div className="flex items-center justify-between text-[11.5px] text-emerald-600 dark:text-emerald-400 font-semibold">
+                  <span>{t('discount')}</span>
+                  <span className="tabular-nums">− {fmtBDT(effectiveDiscount)}</span>
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-dashed border-[var(--border-strong)]">
+              <div>
+                <div className="text-[10.5px] font-semibold text-[var(--text-soft)]">
+                  {t('grand_total')} ({liveQuote.totalQty} {t('pcs_unit')})
+                </div>
+                <div className="text-base font-extrabold text-[var(--primary)] tabular-nums leading-tight">
+                  {fmtBDT(liveQuote.finalTotal)}
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleCopyLiveQuote}
+                className="h-9 px-3.5 rounded-full bg-[var(--primary)]/14 hover:bg-[var(--primary)]/20 border border-[var(--primary)]/30 text-[var(--primary)] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer tactile shrink-0"
+              >
+                <Copy className="w-3.5 h-3.5" />
+                <span>{lang === 'bn' ? 'কোটেশন কপি' : 'Copy Quote'}</span>
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Cart List */}
         {cart.length > 0 && (
@@ -1152,17 +1443,15 @@ export const NewOrderPage: React.FC = () => {
       <QuotationModal
         open={showQuote}
         onClose={() => setShowQuote(false)}
-        items={cart
-          .filter((c) => c.kind !== 'return')
-          .map((c) => ({
-            name: `${c.name}${c.variant ? ` (${c.variant})` : ''} S${c.size}`,
-            qty: c.qty,
-            subtotal: c.unit_price * c.qty,
-          }))}
+        items={liveQuote.items.map((it) => ({
+          name: it.name,
+          qty: it.qty,
+          subtotal: it.subtotal,
+        }))}
         location={deliveryLoc}
         deliveryConfig={deliveryCfg}
-        deliveryCharge={effectiveDelivery}
-        isFreeDelivery={isFreeDelivery}
+        deliveryCharge={liveQuote.appliedDelivery}
+        isFreeDelivery={liveQuote.freeApplied}
         discount={effectiveDiscount}
         advance={effectiveAdvance}
       />

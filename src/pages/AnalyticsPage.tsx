@@ -81,6 +81,17 @@ export const AnalyticsPage: React.FC = () => {
 
   return (
     <div className="space-y-3 pb-4">
+      {!isOwner && (
+        <div className="glass-panel rounded-2xl px-3.5 py-2.5 flex items-center gap-2 text-xs font-semibold text-[var(--text-soft)]">
+          <Lock className="w-3.5 h-3.5 text-[var(--primary)] shrink-0" />
+          <span>
+            {lang === 'bn'
+              ? 'পার্সোনাল অ্যানালিটিক্স — শুধু আপনার নিজের তৈরি অর্ডার ও বিক্রির হিসাব দেখানো হচ্ছে'
+              : 'Personal Analytics — showing orders and sales created by you only'}
+          </span>
+        </div>
+      )}
+
       {/* Period Selector */}
       <div className="glass-panel rounded-3xl p-3 space-y-2.5">
         <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
@@ -219,7 +230,7 @@ export const AnalyticsPage: React.FC = () => {
               {t('staff_sales')}
             </h2>
 
-            {!sales.is_owner && !sales.team_sales_visible && (
+            {!isOwner && (
               <div className="text-[11px] text-[var(--text-soft)] glass-sub rounded-xl px-3 py-1.5">
                 {lang === 'bn'
                   ? 'শুধু আপনার নিজের বিক্রির হিসাব দেখানো হচ্ছে'

@@ -7,13 +7,16 @@ import {
   RotateCcw,
   Search,
   Trash2,
+  Users,
   X,
 } from 'lucide-react';
 import { useI18n } from '@/i18n';
+import { useAuth } from '@/hooks/useAuth';
 import { useToast } from '@/hooks/useToast';
 import {
   type DateFilterKind,
   filterOrdersLocally,
+  getDefaultOrdersQueryKey,
   triggerSyncNow,
   useDeletedOrders,
   useOrdersInfinite,
@@ -21,6 +24,7 @@ import {
   useRestoreOrder,
   useSettings,
   useSoftDeleteOrder,
+  useStaffList,
 } from '@/hooks/useAppData';
 import { readCachedOrdersSnapshot } from '@/lib/localCache';
 import { ORDER_SOURCES, SourceIcon, getSourceLabel } from '@/components/SourceBadge';
@@ -49,6 +53,7 @@ const DEFAULT_COMPANY = {
 
 export const OrdersPage: React.FC = () => {
   const { lang, t } = useI18n();
+  const { user, isOwner } = useAuth();
   const { showToast } = useToast();
   const navigate = useNavigate();
   const qc = useQueryClient();
@@ -58,6 +63,7 @@ export const OrdersPage: React.FC = () => {
   const [dateFilter, setDateFilter] = useState<DateFilterKind>('all');
   const [statusFilter, setStatusFilter] = useState<OrderStatus | 'all'>('all');
   const [sourceFilter, setSourceFilter] = useState<OrderSource | 'all'>('all');
+  const [staffFilter, setStaffFilter] = useState<string>('all');
 
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const selectionMode = selectedIds.size > 0;
@@ -73,6 +79,7 @@ export const OrdersPage: React.FC = () => {
 
   const { data: settings } = useSettings();
   const company = settings?.company || DEFAULT_COMPANY;
+  const { data: staffList = [] } = useStaffList();
 
   const { queueOrders } = usePendingQueueOrders();
 
@@ -90,6 +97,7 @@ export const OrdersPage: React.FC = () => {
     dateFilter,
     statusFilter,
     sourceFilter,
+    staffFilter: isOwner ? staffFilter : undefined,
   });
 
   const { data: deletedOrders = [], isLoading: deletedLoading } = useDeletedOrders(trashModalOpen);
@@ -98,30 +106,38 @@ export const OrdersPage: React.FC = () => {
 
   // Instant 0ms client-side filtered fallback from cached orders while server query updates
   const orders = useMemo(() => {
+    const userId = user?.id || '';
     const serverItems = (data?.pages || []).flatMap((p) => p.items);
     if (data && searchInput === debouncedSearch) {
+      if (!isOwner) {
+        return userId ? serverItems.filter((o) => o.created_by === userId) : [];
+      }
+      if (staffFilter !== 'all') {
+        return serverItems.filter((o) => o.created_by === staffFilter);
+      }
       return serverItems;
     }
 
-    const defaultCached = qc.getQueryData<InfiniteData<{ items: Order[] }>>([
-      'orders',
-      '',
-      'all',
-      'all',
-      'all',
-    ]);
+    const defaultCached = userId
+      ? qc.getQueryData<InfiniteData<{ items: Order[] }>>([...getDefaultOrdersQueryKey(userId, isOwner)])
+      : undefined;
     const pool =
       serverItems.length > 0
         ? serverItems
-        : defaultCached?.pages.flatMap((p) => p.items) || readCachedOrdersSnapshot() || [];
+        : defaultCached?.pages.flatMap((p) => p.items) || readCachedOrdersSnapshot(userId) || [];
 
-    return filterOrdersLocally(pool, {
-      search: searchInput,
-      dateFilter,
-      statusFilter,
-      sourceFilter,
-    });
-  }, [data, dateFilter, debouncedSearch, qc, searchInput, sourceFilter, statusFilter]);
+    return filterOrdersLocally(
+      pool,
+      {
+        search: searchInput,
+        dateFilter,
+        statusFilter,
+        sourceFilter,
+        staffFilter: isOwner ? staffFilter : 'all',
+      },
+      { userId, isOwner },
+    );
+  }, [data, dateFilter, debouncedSearch, isOwner, qc, searchInput, sourceFilter, staffFilter, statusFilter, user?.id]);
 
   // Keep detail modal synchronized immediately on 0ms optimistic updates
   const activeDetailOrder = useMemo(() => {
@@ -445,6 +461,43 @@ export const OrdersPage: React.FC = () => {
             );
           })}
         </div>
+
+        {/* Owner-Only Staff Filter Strip */}
+        {isOwner && staffList.length > 0 && (
+          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+            <span className="inline-flex items-center gap-1 text-[11px] font-bold text-[var(--text-soft)] shrink-0 pl-0.5">
+              <Users className="w-3.5 h-3.5 text-[var(--primary)]" />
+            </span>
+            <button
+              type="button"
+              onClick={() => setStaffFilter('all')}
+              className={`h-7 px-2.5 rounded-full text-[11px] font-bold cursor-pointer whitespace-nowrap tactile shrink-0 ${
+                staffFilter === 'all'
+                  ? 'bg-[var(--primary)] text-white shadow-sm'
+                  : 'glass-card text-[var(--text-soft)]'
+              }`}
+            >
+              {lang === 'bn' ? 'সব স্টাফ' : 'All Staff'}
+            </button>
+            {staffList.map((member) => {
+              const active = staffFilter === member.id;
+              return (
+                <button
+                  key={member.id}
+                  type="button"
+                  onClick={() => setStaffFilter(active ? 'all' : member.id)}
+                  className={`h-7 px-2.5 rounded-full text-[11px] font-bold cursor-pointer whitespace-nowrap tactile shrink-0 ${
+                    active
+                      ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900 shadow-sm'
+                      : 'glass-card text-[var(--text-soft)]'
+                  }`}
+                >
+                  {member.name}
+                </button>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       {/* Offline Queue Items */}
@@ -459,8 +512,6 @@ export const OrdersPage: React.FC = () => {
               onToggleSelect={() => {}}
               onLongPressSelect={() => {}}
               onOpenDetail={() => {}}
-              onEdit={() => {}}
-              onDelete={() => {}}
               onRetryOffline={() => triggerSyncNow()}
             />
           ))}
@@ -507,8 +558,6 @@ export const OrdersPage: React.FC = () => {
                 onToggleSelect={toggleSelect}
                 onLongPressSelect={handleLongPressSelect}
                 onOpenDetail={setDetailOrder}
-                onEdit={handleEditOrder}
-                onDelete={handleDeleteOrder}
               />
             ))}
           </div>

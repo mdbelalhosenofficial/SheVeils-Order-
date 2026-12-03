@@ -64,7 +64,7 @@ function getTodayRangeIso() {
 
 export const HomePage: React.FC = () => {
   const { lang, t } = useI18n();
-  const { staff } = useAuth();
+  const { user, staff, isOwner } = useAuth();
   const { showToast } = useToast();
   const navigate = useNavigate();
 
@@ -100,15 +100,20 @@ export const HomePage: React.FC = () => {
   const [nativePrintHtml, setNativePrintHtml] = useState<string | null>(null);
 
   const orders = useMemo(() => {
+    const userId = user?.id || '';
     const serverItems = (data?.pages || []).flatMap((p) => p.items);
-    const pool = serverItems.length > 0 ? serverItems : readCachedOrdersSnapshot() || [];
-    return filterOrdersLocally(pool, {
-      search: '',
-      dateFilter: 'all',
-      statusFilter: 'all',
-      sourceFilter: 'all',
-    });
-  }, [data]);
+    const pool = serverItems.length > 0 ? serverItems : readCachedOrdersSnapshot(userId) || [];
+    return filterOrdersLocally(
+      pool,
+      {
+        search: '',
+        dateFilter: 'all',
+        statusFilter: 'all',
+        sourceFilter: 'all',
+      },
+      { userId, isOwner },
+    );
+  }, [data, isOwner, user?.id]);
 
   const activeDetailOrder = useMemo(() => {
     if (!detailOrder) return null;

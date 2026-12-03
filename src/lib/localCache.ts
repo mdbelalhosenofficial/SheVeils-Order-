@@ -11,7 +11,8 @@ import type {
 } from '@/types';
 
 const KEYS = {
-  orders: 'sheveils_cache_orders_v2',
+  orders: 'sheveils_cache_orders_v3',
+  legacyOrders: 'sheveils_cache_orders_v2',
   products: 'sheveils_cache_products_v2',
   sizes: 'sheveils_cache_sizes_v2',
   settings: 'sheveils_cache_settings_v2',
@@ -21,6 +22,11 @@ const KEYS = {
   owner_settings: 'sheveils_cache_owner_settings_v2',
   today_sales: 'sheveils_cache_today_sales_v2',
 };
+
+interface ScopedOrdersSnapshot {
+  userId: string;
+  items: Order[];
+}
 
 export function readLocalJson<T>(key: keyof typeof KEYS): T | undefined {
   try {
@@ -60,11 +66,31 @@ export type LocalCachePayloadMap = {
   today_sales: SalesSummary;
 };
 
-export function readCachedOrdersSnapshot(): Order[] | undefined {
-  return readLocalJson<Order[]>('orders');
+export function readCachedOrdersSnapshot(userId?: string | null): Order[] | undefined {
+  if (!userId) return undefined;
+  try {
+    const raw = localStorage.getItem(KEYS.orders);
+    if (!raw) return undefined;
+    const parsed = JSON.parse(raw) as ScopedOrdersSnapshot;
+    if (!parsed || parsed.userId !== userId || !Array.isArray(parsed.items)) {
+      return undefined;
+    }
+    return parsed.items;
+  } catch {
+    return undefined;
+  }
 }
 
-export function writeCachedOrdersSnapshot(orders: Order[]): void {
-  // Keep latest 90 orders in localStorage for instant 0ms startup & client search
-  writeLocalJson('orders', orders.slice(0, 90));
+export function writeCachedOrdersSnapshot(orders: Order[], userId?: string | null): void {
+  if (!userId) return;
+  try {
+    localStorage.removeItem(KEYS.legacyOrders);
+    const payload: ScopedOrdersSnapshot = {
+      userId,
+      items: orders.slice(0, 90),
+    };
+    localStorage.setItem(KEYS.orders, JSON.stringify(payload));
+  } catch {
+    // ignore storage quota errors
+  }
 }

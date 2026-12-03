@@ -1,13 +1,10 @@
 import React, { useRef } from 'react';
 import {
   Check,
-  ChevronRight,
   Copy,
   MapPin,
-  Pencil,
   Phone,
   RefreshCw,
-  Trash2,
 } from 'lucide-react';
 import type { Order } from '@/types';
 import { useI18n } from '@/i18n';
@@ -32,8 +29,6 @@ interface OrderCardProps {
   onToggleSelect: (id: string) => void;
   onLongPressSelect: (id: string) => void;
   onOpenDetail: (order: Order) => void;
-  onEdit: (order: Order) => void;
-  onDelete: (order: Order) => void;
   onRetryOffline?: (order: Order) => void;
 }
 
@@ -44,8 +39,6 @@ export const OrderCard: React.FC<OrderCardProps> = ({
   onToggleSelect,
   onLongPressSelect,
   onOpenDetail,
-  onEdit,
-  onDelete,
   onRetryOffline,
 }) => {
   const { lang, t } = useI18n();
@@ -293,55 +286,18 @@ export const OrderCard: React.FC<OrderCardProps> = ({
         </button>
       </div>
 
-      {/* Line 4: Compact Product Code Pill + Date/Time | Edit, Delete, Details > */}
-      <div className="flex items-center justify-between gap-2 pt-0.5">
-        <div className="flex items-center gap-1.5 min-w-0 flex-1">
-          {productSummaryLine && (
-            <span className="glass-sub rounded-full px-2.5 py-0.5 text-[11px] font-bold text-[var(--card-navy)] truncate max-w-[58%] tabular-nums">
-              {productSummaryLine}
-            </span>
-          )}
-          <span className="text-[10.5px] font-medium text-[var(--text-soft)] tabular-nums truncate">
-            {formatDateShort(order.created_at, lang)} · {formatTimeShort(order.created_at)}
+      {/* Line 4: Compact Product Code Pill + Date/Time */}
+      <div className="flex items-center justify-between gap-2 pt-0.5 min-w-0">
+        {productSummaryLine ? (
+          <span className="glass-sub rounded-full px-2.5 py-0.5 text-[11px] font-bold text-[var(--card-navy)] truncate max-w-[66%] tabular-nums">
+            {productSummaryLine}
           </span>
-        </div>
-
-        <div className="flex items-center gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
-          {!order._offlinePending && (
-            <>
-              <button
-                type="button"
-                title={t('edit')}
-                aria-label={t('edit')}
-                onClick={() => onEdit(order)}
-                className="w-7 h-7 rounded-xl glass-sub text-[var(--primary)] flex items-center justify-center cursor-pointer tactile"
-              >
-                <Pencil className="w-3.5 h-3.5" />
-              </button>
-              <button
-                type="button"
-                title={t('delete')}
-                aria-label={t('delete')}
-                onClick={() => {
-                  triggerHaptic('warning');
-                  onDelete(order);
-                }}
-                className="w-7 h-7 rounded-xl bg-red-500/12 border border-red-500/20 text-[var(--danger)] flex items-center justify-center cursor-pointer tactile"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-              </button>
-            </>
-          )}
-
-          <button
-            type="button"
-            onClick={() => onOpenDetail(order)}
-            className="h-7 px-2.5 rounded-full bg-[var(--primary)] text-white text-[11px] font-bold inline-flex items-center gap-0.5 cursor-pointer tactile shadow-xs"
-          >
-            <span>{lang === 'bn' ? 'বিস্তারিত' : 'Details'}</span>
-            <ChevronRight className="w-3.5 h-3.5" />
-          </button>
-        </div>
+        ) : (
+          <span />
+        )}
+        <span className="text-[10.5px] font-medium text-[var(--text-soft)] tabular-nums truncate shrink-0">
+          {formatDateShort(order.created_at, lang)} · {formatTimeShort(order.created_at)}
+        </span>
       </div>
     </article>
   );

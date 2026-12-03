@@ -295,6 +295,7 @@ export interface PendingOrderPayload {
   _preview_total: number;
   _preview_product_total: number;
   _created_at: string;
+  _created_by?: string | null;
   _created_by_name: string;
   _failed?: boolean;
   _error?: string;

@@ -465,6 +465,12 @@ export interface OrdersQueryParams {
   dateFilter: DateFilterKind;
   statusFilter: OrderStatus | 'all';
   sourceFilter: OrderSource | 'all';
+  staffFilter?: string | 'all';
+}
+
+export interface OrdersAuthScope {
+  userId?: string | null;
+  isOwner: boolean;
 }
 
 export function getDateRangeIso(kind: DateFilterKind): { from?: string; to?: string } {
@@ -484,13 +490,24 @@ export function getDateRangeIso(kind: DateFilterKind): { from?: string; to?: str
   return {};
 }
 
-export function filterOrdersLocally(orders: Order[], params: OrdersQueryParams): Order[] {
+export function filterOrdersLocally(
+  orders: Order[],
+  params: OrdersQueryParams,
+  authScope?: OrdersAuthScope,
+): Order[] {
   const q = params.search.trim().toLowerCase();
   const { from } = getDateRangeIso(params.dateFilter);
   const fromMs = from ? new Date(from).getTime() : 0;
 
   return orders.filter((o) => {
     if (o.deleted_at) return false;
+    if (authScope) {
+      if (!authScope.isOwner) {
+        if (!authScope.userId || o.created_by !== authScope.userId) return false;
+      } else if (params.staffFilter && params.staffFilter !== 'all') {
+        if (o.created_by !== params.staffFilter) return false;
+      }
+    }
     if (params.statusFilter !== 'all' && o.status !== params.statusFilter) return false;
     if (params.sourceFilter !== 'all' && o.source !== params.sourceFilter) return false;
     if (fromMs > 0 && new Date(o.created_at).getTime() < fromMs) return false;
@@ -510,6 +527,7 @@ const PAGE_SIZE = 30;
 async function fetchOrdersPage(
   params: OrdersQueryParams,
   pageParam: number,
+  authScope: OrdersAuthScope,
 ): Promise<{ items: Order[]; nextPage?: number }> {
   const normalizedSearch = params.search.trim().toLowerCase();
   const fromIdx = pageParam * PAGE_SIZE;
@@ -522,6 +540,12 @@ async function fetchOrdersPage(
     .is('deleted_at', null)
     .order('created_at', { ascending: false })
     .range(fromIdx, toIdx);
+
+  if (!authScope.isOwner && authScope.userId) {
+    query = query.eq('created_by', authScope.userId);
+  } else if (authScope.isOwner && params.staffFilter && params.staffFilter !== 'all') {
+    query = query.eq('created_by', params.staffFilter);
+  }
 
   if (from) query = query.gte('created_at', from);
   if (params.statusFilter !== 'all') query = query.eq('status', params.statusFilter);
@@ -544,9 +568,10 @@ async function fetchOrdersPage(
     !normalizedSearch &&
     params.dateFilter === 'all' &&
     params.statusFilter === 'all' &&
-    params.sourceFilter === 'all';
-  if (isDefaultFirstPage) {
-    writeCachedOrdersSnapshot(items);
+    params.sourceFilter === 'all' &&
+    (!authScope.isOwner || !params.staffFilter || params.staffFilter === 'all');
+  if (isDefaultFirstPage && authScope.userId) {
+    writeCachedOrdersSnapshot(items, authScope.userId);
   }
 
   return {
@@ -555,31 +580,59 @@ async function fetchOrdersPage(
   };
 }
 
+export function getDefaultOrdersQueryKey(userId: string, isOwner: boolean) {
+  return [
+    'orders',
+    userId,
+    isOwner ? 'owner' : 'staff',
+    '',
+    'all',
+    'all',
+    'all',
+    isOwner ? 'all' : userId,
+  ] as const;
+}
+
 export function useOrdersInfinite(params: OrdersQueryParams) {
-  const { user, staff } = useAuth();
+  const { user, staff, isOwner } = useAuth();
+  const userId = user?.id || '';
   const normalizedSearch = params.search.trim().toLowerCase();
+  const effectiveStaffFilter = isOwner ? params.staffFilter || 'all' : userId;
   const isDefault =
     !normalizedSearch &&
     params.dateFilter === 'all' &&
     params.statusFilter === 'all' &&
-    params.sourceFilter === 'all';
+    params.sourceFilter === 'all' &&
+    (!isOwner || effectiveStaffFilter === 'all');
 
   return useInfiniteQuery({
-    queryKey: ['orders', normalizedSearch, params.dateFilter, params.statusFilter, params.sourceFilter],
+    queryKey: [
+      'orders',
+      userId,
+      isOwner ? 'owner' : 'staff',
+      normalizedSearch,
+      params.dateFilter,
+      params.statusFilter,
+      params.sourceFilter,
+      effectiveStaffFilter,
+    ],
     enabled: Boolean(user && staff) && isSupabaseConfigured,
     initialPageParam: 0,
     staleTime: 30_000,
     initialData: () => {
-      if (!isDefault) return undefined;
-      const snap = readCachedOrdersSnapshot();
+      if (!isDefault || !userId) return undefined;
+      const snap = readCachedOrdersSnapshot(userId);
       if (!snap || snap.length === 0) return undefined;
+      const filteredSnap = isOwner ? snap : snap.filter((o) => o.created_by === userId);
+      if (filteredSnap.length === 0) return undefined;
       return {
-        pages: [{ items: snap, nextPage: snap.length >= PAGE_SIZE ? 1 : undefined }],
+        pages: [{ items: filteredSnap, nextPage: filteredSnap.length >= PAGE_SIZE ? 1 : undefined }],
         pageParams: [0],
       };
     },
     initialDataUpdatedAt: 0,
-    queryFn: ({ pageParam = 0 }) => fetchOrdersPage(params, pageParam),
+    queryFn: ({ pageParam = 0 }) =>
+      fetchOrdersPage(params, pageParam, { userId, isOwner }),
     getNextPageParam: (lastPage) => lastPage.nextPage,
   });
 }
@@ -587,14 +640,16 @@ export function useOrdersInfinite(params: OrdersQueryParams) {
 // Prefetch core catalog, default orders, and analytics in parallel immediately on login/app open
 let prefetchedForUid: string | null = null;
 export function prefetchCriticalData(qc: QueryClient, userId: string, isOwner: boolean): void {
-  if (!isSupabaseConfigured || !userId || prefetchedForUid === userId) return;
-  prefetchedForUid = userId;
+  const scopeKey = `${userId}:${isOwner ? 'owner' : 'staff'}`;
+  if (!isSupabaseConfigured || !userId || prefetchedForUid === scopeKey) return;
+  prefetchedForUid = scopeKey;
 
   const defaultParams: OrdersQueryParams = {
     search: '',
     dateFilter: 'all',
     statusFilter: 'all',
     sourceFilter: 'all',
+    staffFilter: 'all',
   };
 
   const now = new Date();
@@ -608,14 +663,15 @@ export function prefetchCriticalData(qc: QueryClient, userId: string, isOwner: b
     qc.prefetchQuery({ queryKey: ['saved_messages'], queryFn: fetchSavedMessagesQuery, staleTime: CATALOG_STALE_MS }),
     qc.prefetchQuery({ queryKey: ['staff_list'], queryFn: fetchStaffListQuery, staleTime: CATALOG_STALE_MS }),
     qc.prefetchInfiniteQuery({
-      queryKey: ['orders', '', 'all', 'all', 'all'],
+      queryKey: [...getDefaultOrdersQueryKey(userId, isOwner)],
       initialPageParam: 0,
-      queryFn: ({ pageParam = 0 }) => fetchOrdersPage(defaultParams, Number(pageParam) || 0),
+      queryFn: ({ pageParam = 0 }) =>
+        fetchOrdersPage(defaultParams, Number(pageParam) || 0, { userId, isOwner }),
       getNextPageParam: (lastPage: { nextPage?: number }) => lastPage.nextPage,
       staleTime: 30_000,
     }),
     qc.prefetchQuery({
-      queryKey: ['sales_summary', monthStart, nowIso],
+      queryKey: ['sales_summary', userId, isOwner ? 'owner' : 'staff', monthStart, nowIso],
       queryFn: async () => {
         const { data, error } = await supabase.rpc('sales_summary', {
           p_from: monthStart,
@@ -669,28 +725,38 @@ export function resetPrefetchMarker() {
   prefetchedForUid = null;
 }
 
-// Non-looping reader of pending queue orders from syncSnapshot
+// Non-looping reader of pending queue orders from syncSnapshot (role-scoped)
 export function usePendingQueueOrders() {
+  const { user, isOwner } = useAuth();
   const sync = useSyncStore();
+  const all = sync.pendingOrders.map(pendingPayloadToOptimisticOrder);
+  const scoped = isOwner
+    ? all
+    : all.filter((o) => !o.created_by || (user?.id ? o.created_by === user.id : false));
   return {
-    queueOrders: sync.pendingOrders.map(pendingPayloadToOptimisticOrder),
+    queueOrders: scoped,
   };
 }
 
 export function useDeletedOrders(enabled: boolean) {
-  const { user, staff } = useAuth();
+  const { user, staff, isOwner } = useAuth();
+  const userId = user?.id || '';
   return useQuery({
-    queryKey: ['deleted_orders'],
+    queryKey: ['deleted_orders', userId, isOwner ? 'owner' : 'staff'],
     enabled: Boolean(user && staff) && enabled && isSupabaseConfigured,
     queryFn: async () => {
       const cutoff = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
-      const { data, error } = await supabase
+      let query = supabase
         .from('orders')
         .select(ORDER_SELECT)
         .not('deleted_at', 'is', null)
         .gte('deleted_at', cutoff)
         .order('deleted_at', { ascending: false })
         .limit(50);
+      if (!isOwner && userId) {
+        query = query.eq('created_by', userId);
+      }
+      const { data, error } = await query;
       if (error) throw error;
       return (data || []).map((r) => mapOrderRow(r as unknown as Record<string, unknown>));
     },
@@ -727,17 +793,23 @@ export function useOrderEvents(orderId?: string) {
 // Customer Lookup & Analytics RPC Hooks
 // ============================================================================
 
-function buildLocalCustomerLookup(phone: string): CustomerLookupResult | undefined {
+function buildLocalCustomerLookup(
+  phone: string,
+  userId?: string | null,
+  isOwner?: boolean,
+): CustomerLookupResult | undefined {
   const norm = normalizeBdPhone(phone);
-  if (norm.length < 10) return undefined;
+  if (norm.length < 10 || !userId) return undefined;
+  const defaultKey = [...getDefaultOrdersQueryKey(userId, Boolean(isOwner))];
   const cachedOrders =
-    globalQueryClient
-      .getQueryData<OrdersInfinite>(['orders', '', 'all', 'all', 'all'])
-      ?.pages.flatMap((p) => p.items) ||
-    readCachedOrdersSnapshot() ||
+    globalQueryClient.getQueryData<OrdersInfinite>(defaultKey)?.pages.flatMap((p) => p.items) ||
+    readCachedOrdersSnapshot(userId) ||
     [];
   const matched = cachedOrders.filter(
-    (o) => !o.deleted_at && (o.phone_norm === norm || normalizeBdPhone(o.phone) === norm),
+    (o) =>
+      !o.deleted_at &&
+      (isOwner || o.created_by === userId) &&
+      (o.phone_norm === norm || normalizeBdPhone(o.phone) === norm),
   );
   if (matched.length === 0) return undefined;
 
@@ -771,14 +843,14 @@ function buildLocalCustomerLookup(phone: string): CustomerLookupResult | undefin
 }
 
 export function useCustomerLookup(phone: string) {
-  const { user, staff } = useAuth();
+  const { user, staff, isOwner } = useAuth();
   const norm = normalizeBdPhone(phone);
   const digits = phone.replace(/\D/g, '');
   const enabled = Boolean(user && staff) && (digits.length >= 10 || norm.length >= 10) && isSupabaseConfigured;
-  const localSnap = buildLocalCustomerLookup(phone);
+  const localSnap = buildLocalCustomerLookup(phone, user?.id, isOwner);
 
   return useQuery({
-    queryKey: ['customer_lookup', norm || digits],
+    queryKey: ['customer_lookup', user?.id || '', isOwner ? 'owner' : 'staff', norm || digits],
     enabled,
     staleTime: 30_000,
     placeholderData: localSnap,
@@ -791,9 +863,9 @@ export function useCustomerLookup(phone: string) {
 }
 
 export function useSalesSummary(pFrom: string | null, pTo: string | null) {
-  const { user, staff } = useAuth();
+  const { user, staff, isOwner } = useAuth();
   return useQuery({
-    queryKey: ['sales_summary', pFrom, pTo],
+    queryKey: ['sales_summary', user?.id || '', isOwner ? 'owner' : 'staff', pFrom, pTo],
     enabled: Boolean(user && staff) && isSupabaseConfigured,
     queryFn: async () => {
       const { data, error } = await supabase.rpc('sales_summary', {
@@ -829,10 +901,23 @@ export function useProfitSummary(pFrom: string | null, pTo: string | null) {
 type OrdersInfinite = InfiniteData<{ items: Order[]; nextPage?: number }>;
 
 function syncDefaultOrdersSnapshot(qc: QueryClient) {
-  const defaultData = qc.getQueryData<OrdersInfinite>(['orders', '', 'all', 'all', 'all']);
-  if (defaultData?.pages) {
-    const flattened = defaultData.pages.flatMap((p) => p.items);
-    writeCachedOrdersSnapshot(flattened);
+  const queries = qc.getQueriesData<OrdersInfinite>({ queryKey: ['orders'] });
+  for (const [key, data] of queries) {
+    // key = ['orders', userId, role, search, date, status, source, staffFilter]
+    if (
+      Array.isArray(key) &&
+      typeof key[1] === 'string' &&
+      key[1] &&
+      key[3] === '' &&
+      key[4] === 'all' &&
+      key[5] === 'all' &&
+      key[6] === 'all' &&
+      (key[2] === 'staff' || key[7] === 'all') &&
+      data?.pages
+    ) {
+      const flattened = data.pages.flatMap((p) => p.items);
+      writeCachedOrdersSnapshot(flattened, key[1]);
+    }
   }
 }
 
@@ -1360,17 +1445,20 @@ export function useSoftDeleteOrder() {
 
 export function useRestoreOrder() {
   const qc = useQueryClient();
+  const { user, isOwner } = useAuth();
+  const deletedKey = ['deleted_orders', user?.id || '', isOwner ? 'owner' : 'staff'] as const;
+
   return useMutation({
     onMutate: async (orderId: string) => {
       await qc.cancelQueries({ queryKey: ['orders'] });
       await qc.cancelQueries({ queryKey: ['deleted_orders'] });
-      const deletedSnapshot = qc.getQueryData<Order[]>(['deleted_orders']);
+      const deletedSnapshot = qc.getQueryData<Order[]>(deletedKey);
       const targetOrder = deletedSnapshot?.find((o) => o.id === orderId);
       const ordersSnapshots = qc.getQueriesData<OrdersInfinite>({ queryKey: ['orders'] });
 
       if (targetOrder) {
         prependOrderToDefaultCache(qc, { ...targetOrder, deleted_at: null });
-        qc.setQueryData<Order[]>(['deleted_orders'], (old) =>
+        qc.setQueryData<Order[]>(deletedKey, (old) =>
           (old || []).filter((o) => o.id !== orderId),
         );
       }
@@ -1383,7 +1471,7 @@ export function useRestoreOrder() {
     },
     onError: (_err, _vars, ctx) => {
       if (ctx?.ordersSnapshots) rollbackOrdersQueries(qc, ctx.ordersSnapshots);
-      if (ctx?.deletedSnapshot) qc.setQueryData(['deleted_orders'], ctx.deletedSnapshot);
+      if (ctx?.deletedSnapshot) qc.setQueryData(deletedKey, ctx.deletedSnapshot);
     },
     onSuccess: (restored) => {
       prependOrderToDefaultCache(qc, restored);
@@ -1476,15 +1564,22 @@ export function useRealtimeAndOfflineSync() {
         { event: '*', schema: 'public', table: 'orders' },
         (payload) => {
           const newRow = payload.new as Record<string, unknown> | undefined;
+          const oldRow = payload.old as Record<string, unknown> | undefined;
+          const createdBy = (newRow?.created_by || oldRow?.created_by) as string | undefined;
           const actorId = (newRow?.updated_by || newRow?.created_by) as string | undefined;
           const orderNo = (newRow?.order_no as number | undefined) || 0;
+
+          // Staff members only react to their own orders
+          if (!isOwner && createdBy && createdBy !== user.id) {
+            return;
+          }
 
           qc.invalidateQueries({ queryKey: ['orders'] });
           qc.invalidateQueries({ queryKey: ['sales_summary'] });
           qc.invalidateQueries({ queryKey: ['profit_summary'] });
           updateSyncSnapshot({ lastSyncedAt: new Date().toISOString() });
 
-          if (actorId && actorId !== user.id && orderNo > 0) {
+          if (isOwner && actorId && actorId !== user.id && orderNo > 0) {
             const staffMap = getCachedStaffMap();
             const staffName = staffMap.get(actorId) || 'Teammate';
             if (payload.eventType === 'INSERT') {
@@ -1504,7 +1599,7 @@ export function useRealtimeAndOfflineSync() {
     return () => {
       supabase.removeChannel(channel);
     };
-  }, [qc, showToast, staff, t, user]);
+  }, [isOwner, qc, showToast, staff, t, user]);
 
   return { syncNow };
 }
