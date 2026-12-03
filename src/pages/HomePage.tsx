@@ -1,13 +1,18 @@
 import React, { Suspense, lazy, useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
+  BellRing,
+  Check,
   ChevronRight,
   Clock,
+  Copy,
   FileSpreadsheet,
   ListOrdered,
+  Phone,
   Printer,
   ShoppingBag,
   Sparkles,
+  Star,
   TrendingUp,
   Wallet,
 } from 'lucide-react';
@@ -16,6 +21,8 @@ import { useI18n } from '@/i18n';
 import { useToast } from '@/hooks/useToast';
 import {
   filterOrdersLocally,
+  useFollowupOrders,
+  useMarkReviewRequested,
   useOrdersInfinite,
   usePendingQueueOrders,
   useRestoreOrder,
@@ -31,8 +38,9 @@ import {
   formatTimeShort,
   getPaymentBreakdown,
 } from '@/lib/format';
+import { getTelHref } from '@/lib/phone';
 import { exportOrdersCSV } from '@/lib/exportData';
-import { isNativeApp } from '@/lib/native';
+import { copyTextNativeOrWeb, isNativeApp } from '@/lib/native';
 import {
   buildOrdersPrintHtml,
   hasNativePrintBridge,
@@ -62,6 +70,44 @@ function getTodayRangeIso() {
     endIso: now.toISOString(),
     startMs: start.getTime(),
   };
+}
+
+const THREE_DAYS_MS = 3 * 24 * 60 * 60 * 1000;
+const TWENTY_FOUR_HOURS_MS = 24 * 60 * 60 * 1000;
+
+function getOrderProductLabel(order: Order, lang: 'bn' | 'en'): string {
+  const sendItems = (order.items || []).filter((i) => i.kind !== 'return');
+  const target = sendItems.length > 0 ? sendItems : order.items || [];
+  const names = Array.from(new Set(target.map((i) => i.name).filter(Boolean)));
+  if (names.length === 0) return lang === 'bn' ? 'আপনার পণ্য' : 'your item';
+  return names.join(', ');
+}
+
+function buildReviewRequestMessage(order: Order, companyName: string, lang: 'bn' | 'en'): string {
+  const prod = getOrderProductLabel(order, lang);
+  const brand = companyName || 'SheVeils';
+  if (lang === 'bn') {
+    return `আসসালামু আলাইকুম ${order.name}, আশা করি ${brand} থেকে নেওয়া আপনার "${prod}" পার্সেলটি হাতে পেয়েছেন এবং পছন্দ হয়েছে! 💖 আপনার মূল্যবান মতামত ও একটি সুন্দর রিভিউ আমাদের পেজে শেয়ার করলে আমরা ভীষণ খুশি হব। 🌸`;
+  }
+  return `Assalamu Alaikum ${order.name}, hope you received your "${prod}" from ${brand} and loved it! 💖 We would truly appreciate it if you could share a quick review or feedback with us. 🌸`;
+}
+
+function buildPendingFollowupMessage(order: Order, companyName: string, lang: 'bn' | 'en'): string {
+  const prod = getOrderProductLabel(order, lang);
+  const brand = companyName || 'SheVeils';
+  if (lang === 'bn') {
+    return `আসসালামু আলাইকুম ${order.name}, ${brand}-এ আপনার #${order.order_no} অর্ডারটি (${prod} — মোট ${fmtBDT(order.total)}) পেন্ডিং রয়েছে। অর্ডারটি ডেলিভারিতে পাঠানোর জন্য অনুগ্রহ করে কনফার্ম করবেন কি? 🌸`;
+  }
+  return `Assalamu Alaikum ${order.name}, your ${brand} order #${order.order_no} (${prod} — Total ${fmtBDT(order.total)}) is currently pending. Would you like us to confirm and dispatch it? 🌸`;
+}
+
+function formatAgeBadge(ms: number, lang: 'bn' | 'en'): string {
+  const hours = Math.max(1, Math.floor(ms / (60 * 60 * 1000)));
+  if (hours < 48) {
+    return lang === 'bn' ? `${hours} ঘণ্টা` : `${hours}h`;
+  }
+  const days = Math.floor(hours / 24);
+  return lang === 'bn' ? `${days} দিন` : `${days}d`;
 }
 
 export const HomePage: React.FC = () => {
@@ -95,11 +141,15 @@ export const HomePage: React.FC = () => {
   }, []);
 
   const { data: todaySales } = useSalesSummary(todayRange.startIso, todayRange.endIso);
+  const { data: followupOrders = [] } = useFollowupOrders();
+  const markReviewRequested = useMarkReviewRequested();
   const softDeleteOrder = useSoftDeleteOrder();
   const restoreOrder = useRestoreOrder();
 
   const [detailOrder, setDetailOrder] = useState<Order | null>(null);
   const [nativePrintHtml, setNativePrintHtml] = useState<string | null>(null);
+  const [radarTab, setRadarTab] = useState<'review' | 'pending' | null>(null);
+  const [radarExpanded, setRadarExpanded] = useState(false);
 
   const orders = useMemo(() => {
     const userId = user?.id || '';
@@ -117,10 +167,59 @@ export const HomePage: React.FC = () => {
     );
   }, [data, isOwner, user?.id]);
 
+  // Merge orders & dedicated follow-up pool with strict role-based isolation
+  const { reviewQueue, pendingQueue } = useMemo(() => {
+    const userId = user?.id || '';
+    const byId = new Map<string, Order>();
+    for (const o of followupOrders) {
+      if (o && o.id && !o.deleted_at) byId.set(o.id, o);
+    }
+    for (const o of orders) {
+      if (o && o.id && !o.deleted_at) byId.set(o.id, o);
+    }
+
+    const nowMs = Date.now();
+    const reviews: Array<{ order: Order; ageMs: number }> = [];
+    const pendings: Array<{ order: Order; ageMs: number }> = [];
+
+    for (const o of byId.values()) {
+      if (!isOwner && (!userId || o.created_by !== userId)) continue;
+      if (o.status === 'delivered' && !o.review_requested) {
+        const refIso = o.delivered_at || o.updated_at || o.created_at;
+        const refMs = new Date(refIso).getTime();
+        if (!Number.isNaN(refMs)) {
+          const ageMs = nowMs - refMs;
+          if (ageMs >= THREE_DAYS_MS) {
+            reviews.push({ order: o, ageMs });
+          }
+        }
+      } else if (o.status === 'pending') {
+        const createdMs = new Date(o.created_at).getTime();
+        if (!Number.isNaN(createdMs)) {
+          const ageMs = nowMs - createdMs;
+          if (ageMs >= TWENTY_FOUR_HOURS_MS) {
+            pendings.push({ order: o, ageMs });
+          }
+        }
+      }
+    }
+
+    reviews.sort((a, b) => b.ageMs - a.ageMs);
+    pendings.sort((a, b) => b.ageMs - a.ageMs);
+    return { reviewQueue: reviews, pendingQueue: pendings };
+  }, [followupOrders, isOwner, orders, user?.id]);
+
+  const effectiveRadarTab: 'review' | 'pending' =
+    radarTab ?? (reviewQueue.length === 0 && pendingQueue.length > 0 ? 'pending' : 'review');
+
   const activeDetailOrder = useMemo(() => {
     if (!detailOrder) return null;
-    return orders.find((o) => o.id === detailOrder.id) || detailOrder;
-  }, [detailOrder, orders]);
+    return (
+      orders.find((o) => o.id === detailOrder.id) ||
+      followupOrders.find((o) => o.id === detailOrder.id) ||
+      detailOrder
+    );
+  }, [detailOrder, followupOrders, orders]);
 
   // Compute 0ms local stats + seamlessly blend with server todaySales RPC
   const stats = useMemo(() => {
@@ -212,6 +311,44 @@ export const HomePage: React.FC = () => {
       );
     } catch (err) {
       showToast((err as Error).message || t('error_generic'), { variant: 'error' });
+    }
+  };
+
+  const handleCopyReviewMsg = async (order: Order) => {
+    const msg = buildReviewRequestMessage(order, company.name, lang);
+    const ok = await copyTextNativeOrWeb(msg);
+    if (ok) {
+      triggerHaptic('success');
+      showToast(
+        lang === 'bn'
+          ? `#${order.order_no} রিভিউ মেসেজ কপি হয়েছে`
+          : `Copied review message for #${order.order_no}`,
+      );
+    }
+  };
+
+  const handleMarkReviewAsked = (order: Order) => {
+    triggerHaptic('success');
+    markReviewRequested.mutate(order.id, {
+      onError: (err) => showToast((err as Error).message, { variant: 'error' }),
+    });
+    showToast(
+      lang === 'bn'
+        ? `#${order.order_no} রিভিউ ফলো-আপ সম্পন্ন`
+        : `#${order.order_no} marked as review requested`,
+    );
+  };
+
+  const handleCopyPendingNudge = async (order: Order) => {
+    const msg = buildPendingFollowupMessage(order, company.name, lang);
+    const ok = await copyTextNativeOrWeb(msg);
+    if (ok) {
+      triggerHaptic('success');
+      showToast(
+        lang === 'bn'
+          ? `#${order.order_no} ফলো-আপ মেসেজ কপি হয়েছে`
+          : `Copied follow-up message for #${order.order_no}`,
+      );
     }
   };
 
@@ -400,6 +537,286 @@ export const HomePage: React.FC = () => {
             {lang === 'bn' ? 'এক্সেল এক্সপোর্ট' : 'Export Excel'}
           </span>
         </button>
+      </section>
+
+      {/* Follow-up Radar (3+ Days Delivered Review Queue + 24h+ Pending Follow-up Queue) */}
+      <section className="glass-panel rounded-3xl p-3.5 space-y-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5">
+            <span className="w-6 h-6 rounded-xl bg-indigo-500/14 text-indigo-600 dark:text-indigo-400 flex items-center justify-center">
+              <BellRing className="w-3.5 h-3.5" />
+            </span>
+            <h2 className="text-xs font-extrabold text-[var(--text)] uppercase tracking-wider">
+              {lang === 'bn' ? 'ফলো-আপ রাডার' : 'Follow-up Radar'}
+            </h2>
+          </div>
+          {(reviewQueue.length > 0 || pendingQueue.length > 0) && (
+            <span className="px-2 py-0.5 rounded-full bg-[var(--primary)]/12 text-[var(--primary)] text-[10.5px] font-extrabold tabular-nums">
+              {reviewQueue.length + pendingQueue.length}
+            </span>
+          )}
+        </div>
+
+        {/* Two Radar Queue Tabs */}
+        <div className="grid grid-cols-2 gap-1.5 p-1 rounded-2xl glass-sub">
+          <button
+            type="button"
+            onClick={() => {
+              triggerHaptic('light');
+              setRadarTab('review');
+              setRadarExpanded(false);
+            }}
+            className={`py-1.5 px-2 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1.5 cursor-pointer tactile ${
+              effectiveRadarTab === 'review'
+                ? 'bg-[var(--primary)] text-white shadow-sm'
+                : 'text-[var(--text-soft)]'
+            }`}
+          >
+            <Star className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">
+              {lang === 'bn' ? 'রিভিউ ফলো-আপ' : 'Review Queue'}
+            </span>
+            <span
+              className={`px-1.5 py-0.2 rounded-full text-[10px] font-extrabold tabular-nums ${
+                effectiveRadarTab === 'review'
+                  ? 'bg-white/25 text-white'
+                  : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+              }`}
+            >
+              {reviewQueue.length}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              triggerHaptic('light');
+              setRadarTab('pending');
+              setRadarExpanded(false);
+            }}
+            className={`py-1.5 px-2 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1.5 cursor-pointer tactile ${
+              effectiveRadarTab === 'pending'
+                ? 'bg-amber-600 text-white shadow-sm'
+                : 'text-[var(--text-soft)]'
+            }`}
+          >
+            <Clock className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">
+              {lang === 'bn' ? 'পেন্ডিং ফলো-আপ' : 'Pending Queue'}
+            </span>
+            <span
+              className={`px-1.5 py-0.2 rounded-full text-[10px] font-extrabold tabular-nums ${
+                effectiveRadarTab === 'pending'
+                  ? 'bg-white/25 text-white'
+                  : 'bg-amber-500/18 text-amber-700 dark:text-amber-300'
+              }`}
+            >
+              {pendingQueue.length}
+            </span>
+          </button>
+        </div>
+
+        {/* Queue List */}
+        {effectiveRadarTab === 'review' ? (
+          reviewQueue.length === 0 ? (
+            <div className="py-4 text-center text-xs text-[var(--text-soft)]">
+              {lang === 'bn'
+                ? '৩ দিন+ ডেলিভারড কোনো রিভিউ বাকি নেই ✨'
+                : 'No 3+ day delivered orders awaiting review ✨'}
+            </div>
+          ) : (
+            <div className="space-y-2">
+              {(radarExpanded ? reviewQueue : reviewQueue.slice(0, 4)).map(({ order: ord, ageMs }) => {
+                const firstItems = (ord.items || []).filter((i) => i.kind !== 'return');
+                const summary = (firstItems.length > 0 ? firstItems : ord.items || [])
+                  .map((it) => formatCardItemSummary(it))
+                  .join(' · ');
+
+                return (
+                  <div
+                    key={ord.id}
+                    className="p-2.5 rounded-2xl glass-sub space-y-2"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          triggerHaptic('light');
+                          setDetailOrder(ord);
+                        }}
+                        className="min-w-0 flex-1 text-left cursor-pointer"
+                      >
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="text-xs font-extrabold text-[var(--text)] tabular-nums">
+                            #{ord.order_no}
+                          </span>
+                          <span className="px-1.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold tabular-nums">
+                            {formatAgeBadge(ageMs, lang)}
+                          </span>
+                          <span className="text-xs font-bold text-[var(--text)] truncate">
+                            {ord.name}
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-[var(--text-soft)] truncate mt-0.5">
+                          {summary || getOrderProductLabel(ord, lang)}
+                        </div>
+                      </button>
+
+                      {ord.phone && (
+                        <a
+                          href={getTelHref(ord.phone)}
+                          onClick={() => triggerHaptic('light')}
+                          aria-label={`Call ${ord.name}`}
+                          className="w-7 h-7 rounded-xl glass-card text-[var(--primary)] flex items-center justify-center shrink-0 tactile"
+                        >
+                          <Phone className="w-3.5 h-3.5" />
+                        </a>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => handleCopyReviewMsg(ord)}
+                        className="flex-1 h-8 px-2.5 rounded-xl bg-[var(--primary)]/14 hover:bg-[var(--primary)]/20 text-[var(--primary)] text-[11px] font-extrabold inline-flex items-center justify-center gap-1 cursor-pointer tactile"
+                      >
+                        <Copy className="w-3 h-3 shrink-0" />
+                        <span className="truncate">
+                          {lang === 'bn' ? 'রিভিউ মেসেজ কপি' : 'Copy Review Msg'}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => handleMarkReviewAsked(ord)}
+                        className="h-8 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-extrabold inline-flex items-center justify-center gap-1 cursor-pointer tactile shrink-0 shadow-sm"
+                      >
+                        <Check className="w-3.5 h-3.5 shrink-0" />
+                        <span>{lang === 'bn' ? 'Asked / সম্পন্ন' : 'Asked'}</span>
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+
+              {reviewQueue.length > 4 && (
+                <button
+                  type="button"
+                  onClick={() => setRadarExpanded((v) => !v)}
+                  className="w-full py-1.5 rounded-xl glass-sub text-[11px] font-bold text-[var(--primary)] cursor-pointer"
+                >
+                  {radarExpanded
+                    ? lang === 'bn'
+                      ? 'কম দেখুন'
+                      : 'Show Less'
+                    : lang === 'bn'
+                      ? `আরো ${reviewQueue.length - 4}টি দেখুন`
+                      : `Show ${reviewQueue.length - 4} more`}
+                </button>
+              )}
+            </div>
+          )
+        ) : pendingQueue.length === 0 ? (
+          <div className="py-4 text-center text-xs text-[var(--text-soft)]">
+            {lang === 'bn'
+              ? '২৪ ঘণ্টার বেশি পুরোনো পেন্ডিং অর্ডার নেই ✨'
+              : 'No pending orders over 24 hours ✨'}
+          </div>
+        ) : (
+          <div className="space-y-2">
+            {(radarExpanded ? pendingQueue : pendingQueue.slice(0, 4)).map(({ order: ord, ageMs }) => {
+              const firstItems = (ord.items || []).filter((i) => i.kind !== 'return');
+              const summary = (firstItems.length > 0 ? firstItems : ord.items || [])
+                .map((it) => formatCardItemSummary(it))
+                .join(' · ');
+
+              return (
+                <div
+                  key={ord.id}
+                  className="p-2.5 rounded-2xl glass-sub space-y-2"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        triggerHaptic('light');
+                        setDetailOrder(ord);
+                      }}
+                      className="min-w-0 flex-1 text-left cursor-pointer"
+                    >
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="text-xs font-extrabold text-[var(--text)] tabular-nums">
+                          #{ord.order_no}
+                        </span>
+                        <span className="px-1.5 py-0.5 rounded-full bg-amber-500/18 text-amber-700 dark:text-amber-300 text-[10px] font-bold tabular-nums">
+                          {formatAgeBadge(ageMs, lang)}
+                        </span>
+                        <span className="text-xs font-bold text-[var(--text)] truncate">
+                          {ord.name}
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-[var(--text-soft)] truncate mt-0.5 tabular-nums">
+                        {summary ? `${summary} · ` : ''}
+                        {fmtBDT(ord.total)}
+                      </div>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        triggerHaptic('light');
+                        setDetailOrder(ord);
+                      }}
+                      className="px-2.5 py-1 rounded-xl glass-card text-[10.5px] font-bold text-[var(--primary)] cursor-pointer tactile shrink-0"
+                    >
+                      {lang === 'bn' ? 'খুলুন' : 'Open'}
+                    </button>
+                  </div>
+
+                  <div className="flex items-center gap-1.5">
+                    {ord.phone && (
+                      <a
+                        href={getTelHref(ord.phone)}
+                        onClick={() => triggerHaptic('light')}
+                        className="h-8 px-3 rounded-xl bg-amber-500/16 text-amber-800 dark:text-amber-200 text-[11px] font-extrabold inline-flex items-center justify-center gap-1 tactile shrink-0"
+                      >
+                        <Phone className="w-3 h-3 shrink-0" />
+                        <span>{lang === 'bn' ? 'কল' : 'Call'}</span>
+                      </a>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => handleCopyPendingNudge(ord)}
+                      className="flex-1 h-8 px-2.5 rounded-xl bg-[var(--primary)]/14 hover:bg-[var(--primary)]/20 text-[var(--primary)] text-[11px] font-extrabold inline-flex items-center justify-center gap-1 cursor-pointer tactile"
+                    >
+                      <Copy className="w-3 h-3 shrink-0" />
+                      <span className="truncate">
+                        {lang === 'bn' ? 'ফলো-আপ মেসেজ কপি' : 'Copy Follow-up Msg'}
+                      </span>
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+
+            {pendingQueue.length > 4 && (
+              <button
+                type="button"
+                onClick={() => setRadarExpanded((v) => !v)}
+                className="w-full py-1.5 rounded-xl glass-sub text-[11px] font-bold text-[var(--primary)] cursor-pointer"
+              >
+                {radarExpanded
+                  ? lang === 'bn'
+                    ? 'কম দেখুন'
+                    : 'Show Less'
+                  : lang === 'bn'
+                    ? `আরো ${pendingQueue.length - 4}টি দেখুন`
+                    : `Show ${pendingQueue.length - 4} more`}
+              </button>
+            )}
+          </div>
+        )}
       </section>
 
       {/* Recent Orders (Latest 3-4 orders) */}

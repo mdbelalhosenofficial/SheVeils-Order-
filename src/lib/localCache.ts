@@ -94,3 +94,29 @@ export function writeCachedOrdersSnapshot(orders: Order[], userId?: string | nul
     // ignore storage quota errors
   }
 }
+
+const REVIEW_ASKED_KEY = 'sheveils_review_asked_ids_v1';
+
+export function readReviewAskedSet(): Set<string> {
+  try {
+    const raw = localStorage.getItem(REVIEW_ASKED_KEY);
+    if (!raw) return new Set();
+    const arr = JSON.parse(raw);
+    return Array.isArray(arr) ? new Set(arr.map(String)) : new Set();
+  } catch {
+    return new Set();
+  }
+}
+
+export function markReviewAskedLocal(orderId: string): void {
+  if (!orderId) return;
+  try {
+    const cur = readReviewAskedSet();
+    cur.add(orderId);
+    const trimmed = Array.from(cur).slice(-500);
+    localStorage.setItem(REVIEW_ASKED_KEY, JSON.stringify(trimmed));
+  } catch {
+    // ignore storage errors
+  }
+}
+

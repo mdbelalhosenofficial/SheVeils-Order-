@@ -90,6 +90,9 @@ export interface Order {
   original_advance?: number;
   status: OrderStatus;
   cancel_reason?: string | null;
+  review_requested?: boolean;
+  review_requested_at?: string | null;
+  delivered_at?: string | null;
   created_at: string;
   updated_at: string;
   deleted_at?: string | null;

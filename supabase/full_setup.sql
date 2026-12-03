@@ -128,6 +128,9 @@ create table if not exists public.orders (
   payment_status text not null default 'unpaid' check (payment_status in ('unpaid', 'partial', 'paid')),
   status text not null default 'pending' check (status in ('pending', 'confirmed', 'delivered', 'cancelled')),
   cancel_reason text,
+  review_requested boolean not null default false,
+  review_requested_at timestamptz,
+  delivered_at timestamptz,
   search_text text not null default '',
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
@@ -225,6 +228,9 @@ create index if not exists idx_orders_deleted_at
 
 create index if not exists idx_orders_order_no
   on public.orders (order_no desc);
+
+create index if not exists idx_orders_followup_review
+  on public.orders (status, review_requested, delivered_at desc) where deleted_at is null;
 
 create index if not exists idx_orders_search_trgm
   on public.orders using gin (search_text gin_trgm_ops);
@@ -329,6 +335,23 @@ drop trigger if exists trg_orders_before_write on public.orders;
 create trigger trg_orders_before_write
   before insert or update of name, phone, address, order_no on public.orders
   for each row execute function public.orders_before_write();
+
+create or replace function public.orders_sync_delivered_at()
+returns trigger
+language plpgsql
+as $$
+begin
+  if new.status = 'delivered' and (old.status is distinct from 'delivered' or new.delivered_at is null) then
+    new.delivered_at := coalesce(new.delivered_at, now());
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists trg_orders_delivered_at on public.orders;
+create trigger trg_orders_delivered_at
+  before insert or update of status on public.orders
+  for each row execute function public.orders_sync_delivered_at();
 
 create or replace function public.order_items_sync_search_text()
 returns trigger
@@ -750,6 +773,9 @@ as $$
     'payment_status', o.payment_status,
     'status', o.status,
     'cancel_reason', o.cancel_reason,
+    'review_requested', o.review_requested,
+    'review_requested_at', o.review_requested_at,
+    'delivered_at', o.delivered_at,
     'created_at', o.created_at,
     'updated_at', o.updated_at,
     'deleted_at', o.deleted_at,
@@ -1947,6 +1973,47 @@ begin
 end;
 $$;
 
+create or replace function public.mark_order_review_requested(p_order_id uuid)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, auth
+as $$
+declare
+  v_uid uuid := auth.uid();
+  v_cur record;
+begin
+  if not public.is_staff() then
+    raise exception 'UNAUTHORIZED: Staff access required';
+  end if;
+
+  select id, created_by, deleted_at
+  into v_cur
+  from public.orders
+  where id = p_order_id
+  for update;
+
+  if not found or v_cur.deleted_at is not null then
+    raise exception 'NOT_FOUND: Order not found';
+  end if;
+
+  if not public.is_owner() and v_cur.created_by is distinct from v_uid then
+    raise exception 'UNAUTHORIZED: You can only update your own orders';
+  end if;
+
+  update public.orders
+  set review_requested = true,
+      review_requested_at = coalesce(review_requested_at, now()),
+      updated_by = v_uid
+  where id = p_order_id;
+
+  insert into public.order_events (order_id, staff_id, action, detail)
+  values (p_order_id, v_uid, 'review_requested', '{}'::jsonb);
+
+  return public._order_with_items_json(p_order_id);
+end;
+$$;
+
 -- Grant RPC execution to authenticated users (internal checks enforce staff/owner roles)
 revoke all on function public.create_order(jsonb) from public;
 revoke all on function public.update_order(uuid, timestamptz, jsonb) from public;
@@ -1954,6 +2021,7 @@ revoke all on function public.update_order_status(uuid, text, text, timestamptz)
 revoke all on function public.update_order_payment(uuid, numeric, text, text) from public;
 revoke all on function public.soft_delete_order(uuid) from public;
 revoke all on function public.restore_order(uuid) from public;
+revoke all on function public.mark_order_review_requested(uuid) from public;
 revoke all on function public.customer_lookup(text) from public;
 revoke all on function public.sales_summary(timestamptz, timestamptz) from public;
 revoke all on function public.profit_summary(timestamptz, timestamptz) from public;
@@ -1964,6 +2032,7 @@ grant execute on function public.update_order_status(uuid, text, text, timestamp
 grant execute on function public.update_order_payment(uuid, numeric, text, text) to authenticated;
 grant execute on function public.soft_delete_order(uuid) to authenticated;
 grant execute on function public.restore_order(uuid) to authenticated;
+grant execute on function public.mark_order_review_requested(uuid) to authenticated;
 grant execute on function public.customer_lookup(text) to authenticated;
 grant execute on function public.sales_summary(timestamptz, timestamptz) to authenticated;
 grant execute on function public.profit_summary(timestamptz, timestamptz) to authenticated;

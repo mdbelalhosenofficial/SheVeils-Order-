@@ -31,6 +31,11 @@ import {
   isValidBdPhone,
 } from '@/lib/phone';
 import {
+  analyzeAddressCompleteness,
+  buildMissingAddressMessage,
+  parseCustomerOrderMessage,
+} from '@/lib/smartParser';
+import {
   buildQuotationText,
   computePaymentStatus,
   fmtBDT,
@@ -126,6 +131,13 @@ export const NewOrderPage: React.FC = () => {
 
   const [autoFilledPhone, setAutoFilledPhone] = useState<string>('');
   const backfilledEditOrderRef = useRef<string | null>(null);
+
+  const [smartPasteText, setSmartPasteText] = useState('');
+  const [smartPhoneHint, setSmartPhoneHint] = useState<{
+    kind: 'missing' | 'invalid_length';
+    digits: number;
+  } | null>(null);
+  const [smartResultSummary, setSmartResultSummary] = useState<string | null>(null);
 
   useEffect(() => {
     if (!selectedProductId && activeProducts.length > 0) {
@@ -447,6 +459,127 @@ export const NewOrderPage: React.FC = () => {
   const phoneTrimmed = phone.trim();
   const phoneInvalid = phoneTrimmed.length > 0 && !isValidBdPhone(phoneTrimmed);
   const addrQuality = checkAddressQuality(address);
+  const addrAnalysis = useMemo(() => analyzeAddressCompleteness(address), [address]);
+
+  const handleSmartAutoFill = () => {
+    const raw = smartPasteText.trim();
+    if (!raw) {
+      triggerHaptic('warning');
+      showToast(
+        lang === 'bn'
+          ? 'প্রথমে কাস্টমারের মেসেজটি পেস্ট করুন'
+          : 'Please paste a customer message first',
+        { variant: 'info' },
+      );
+      return;
+    }
+
+    const parsed = parseCustomerOrderMessage(raw, activeProducts, sizes, settings);
+
+    if (parsed.phone) {
+      setPhone(parsed.phone);
+      setSmartPhoneHint(null);
+    } else if (parsed.phoneWarning === 'invalid_length') {
+      const cleanedCand = parsed.rawPhoneCandidate.replace(/[^\d]/g, '');
+      if (cleanedCand) setPhone(cleanedCand);
+      setSmartPhoneHint({ kind: 'invalid_length', digits: parsed.phoneDigitCount });
+    } else {
+      setSmartPhoneHint({ kind: 'missing', digits: 0 });
+    }
+
+    if (parsed.name) {
+      setName(parsed.name);
+    }
+    if (parsed.address) {
+      setAddress(parsed.address);
+    }
+    if (parsed.suggestedLocation && !isEditMode) {
+      setDeliveryLoc(parsed.suggestedLocation);
+      setDeliveryCharge(
+        parsed.suggestedLocation === 'inside' ? deliveryCfg.inside : deliveryCfg.outside,
+      );
+    }
+    if (parsed.matchedProduct) {
+      setSelectedProductId(parsed.matchedProduct.id);
+      setSelectedVariant(parsed.matchedVariant || '');
+      if (parsed.matchedSize) {
+        setSelectedSize(parsed.matchedSize);
+        setSizeError(false);
+        setSizeShake(false);
+      } else {
+        setSelectedSize('');
+      }
+      setItemQty(parsed.matchedQty || 1);
+    } else if (parsed.matchedSize) {
+      setSelectedSize(parsed.matchedSize);
+      setSizeError(false);
+      setSizeShake(false);
+      setItemQty(parsed.matchedQty || 1);
+    }
+
+    const filledCount = parsed.filledFields.length;
+    if (parsed.phoneWarning === 'invalid_length') {
+      triggerHaptic('warning');
+      showToast(
+        lang === 'bn'
+          ? `নম্বরটি অসম্পূর্ণ (${parsed.phoneDigitCount} ডিজিট) — ১১ ডিজিটের মোবাইল দিন`
+          : `Incomplete phone (${parsed.phoneDigitCount} digits) — needs 11 digits`,
+        { variant: 'error', durationMs: 4000 },
+      );
+    } else if (filledCount > 0) {
+      triggerHaptic('success');
+      showToast(
+        lang === 'bn'
+          ? `স্মার্ট অটো-ফিল সম্পন্ন (${filledCount}টি তথ্য পাওয়া গেছে)`
+          : `Smart auto-fill complete (${filledCount} fields matched)`,
+      );
+    } else {
+      triggerHaptic('light');
+      showToast(
+        lang === 'bn'
+          ? 'মেসেজ থেকে পরিষ্কার অর্ডার তথ্য পাওয়া যায়নি'
+          : 'Could not extract order fields from text',
+        { variant: 'info' },
+      );
+    }
+
+    const parts: string[] = [];
+    if (parsed.phone) parts.push(lang === 'bn' ? 'মোবাইল' : 'Phone');
+    if (parsed.name) parts.push(lang === 'bn' ? 'নাম' : 'Name');
+    if (parsed.address) parts.push(lang === 'bn' ? 'ঠিকানা' : 'Address');
+    if (parsed.suggestedLocation) {
+      parts.push(
+        parsed.suggestedLocation === 'inside'
+          ? lang === 'bn'
+            ? 'ঢাকার ভিতরে'
+            : 'Inside Dhaka'
+          : lang === 'bn'
+            ? 'ঢাকার বাইরে'
+            : 'Outside Dhaka',
+      );
+    }
+    if (parsed.matchedProduct) parts.push(parsed.matchedProduct.short || parsed.matchedProduct.name);
+    if (parsed.matchedSize) parts.push(`S${parsed.matchedSize}`);
+    setSmartResultSummary(parts.length > 0 ? parts.join(' · ') : null);
+  };
+
+  const handleCopyMissingAddressMsg = async () => {
+    const msg = buildMissingAddressMessage({
+      missingThana: addrAnalysis.missingThana,
+      missingDistrict: addrAnalysis.missingDistrict,
+      customerName: name,
+      lang,
+    });
+    const ok = await copyTextNativeOrWeb(msg);
+    if (ok) {
+      triggerHaptic('success');
+      showToast(
+        lang === 'bn'
+          ? 'থানা/জেলা চাওয়ার মেসেজ কপি হয়েছে!'
+          : 'Missing address request message copied!',
+      );
+    }
+  };
 
   const resetForm = () => {
     setSource(null);
@@ -472,6 +605,9 @@ export const NewOrderPage: React.FC = () => {
     setSizeError(false);
     setSizeShake(false);
     setItemQty(1);
+    setSmartPasteText('');
+    setSmartPhoneHint(null);
+    setSmartResultSummary(null);
   };
 
   const handleOpenReview = (e: React.FormEvent) => {
@@ -699,6 +835,68 @@ export const NewOrderPage: React.FC = () => {
         </div>
       )}
 
+      {/* Smart Paste (One-Paste Auto-Fill Order) */}
+      {!isEditMode && (
+        <section className="glass-panel rounded-3xl p-3.5 space-y-2 border border-[var(--primary)]/20 bg-gradient-to-br from-blue-500/[0.06] via-transparent to-indigo-500/[0.06]">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5">
+              <span className="w-6 h-6 rounded-xl bg-[var(--primary)]/14 text-[var(--primary)] flex items-center justify-center">
+                <Sparkles className="w-3.5 h-3.5" />
+              </span>
+              <span className="text-xs font-extrabold text-[var(--text)]">
+                {lang === 'bn' ? 'স্মার্ট পেস্ট (Smart Paste)' : 'Smart Paste Auto-Fill'}
+              </span>
+            </div>
+            {smartPasteText && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSmartPasteText('');
+                  setSmartResultSummary(null);
+                }}
+                className="text-[11px] font-bold text-[var(--text-soft)] hover:text-[var(--text)] px-2 py-0.5 rounded-full glass-sub cursor-pointer"
+              >
+                {lang === 'bn' ? 'ক্লিয়ার' : 'Clear'}
+              </button>
+            )}
+          </div>
+
+          <textarea
+            rows={2}
+            value={smartPasteText}
+            onChange={(e) => setSmartPasteText(e.target.value)}
+            placeholder={
+              lang === 'bn'
+                ? 'মেসেঞ্জার/হোয়াটসঅ্যাপ থেকে কাস্টমারের নাম, নম্বর, ঠিকানা ও প্রোডাক্ট এখানে পেস্ট করুন...'
+                : 'Paste messy Messenger/WhatsApp order message here (name, phone, address, product)...'
+            }
+            className="w-full px-3 py-2 rounded-2xl glass-input text-xs text-[var(--text)] resize-none leading-relaxed"
+          />
+
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            {smartResultSummary ? (
+              <span className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300 truncate max-w-[60%]">
+                ✓ {smartResultSummary}
+              </span>
+            ) : (
+              <span className="text-[10.5px] font-medium text-[var(--text-soft)]">
+                {lang === 'bn'
+                  ? 'বাংলা/ইংরেজি নম্বর, ৬৪ জেলা ও প্রোডাক্ট অটো শনাক্ত হবে'
+                  : 'Auto-detects BD phone, 64 districts/thanas & DB products'}
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={handleSmartAutoFill}
+              className="h-8 px-3.5 rounded-full bg-gradient-to-r from-blue-600 to-indigo-600 text-white text-[11.5px] font-extrabold inline-flex items-center gap-1.5 shadow-sm cursor-pointer tactile shrink-0 ml-auto"
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              <span>{lang === 'bn' ? 'অটো-ফিল করুন' : 'Auto-Fill'}</span>
+            </button>
+          </div>
+        </section>
+      )}
+
       {/* Order Source — Mandatory Icon-Only Glass Pills (No Default Selected) */}
       <section
         ref={sourceSectionRef}
@@ -802,17 +1000,33 @@ export const NewOrderPage: React.FC = () => {
               type="tel"
               inputMode="tel"
               value={phone}
-              onChange={(e) => setPhone(formatBdPhoneInput(e.target.value))}
+              onChange={(e) => {
+                const next = formatBdPhoneInput(e.target.value);
+                setPhone(next);
+                if (smartPhoneHint && isValidBdPhone(next)) {
+                  setSmartPhoneHint(null);
+                }
+              }}
               placeholder={t('mobile_placeholder')}
               className={`w-full px-3.5 py-2.5 rounded-2xl glass-input text-sm font-semibold tabular-nums text-[var(--text)] ${
-                phoneInvalid ? '!border-[var(--danger)]' : ''
+                phoneInvalid || smartPhoneHint ? '!border-[var(--danger)]' : ''
               }`}
             />
-            {phoneInvalid && (
+            {phoneInvalid ? (
               <p className="text-[11px] font-semibold text-[var(--danger)] mt-1">
-                {t('phone_invalid')}
+                {smartPhoneHint?.kind === 'invalid_length'
+                  ? lang === 'bn'
+                    ? `নম্বরটি ${smartPhoneHint.digits} ডিজিটের — সঠিক ১১ ডিজিটের নম্বর দিন`
+                    : `Phone has ${smartPhoneHint.digits} digits — must be 11 digits`
+                  : t('phone_invalid')}
               </p>
-            )}
+            ) : smartPhoneHint?.kind === 'missing' && !phoneTrimmed ? (
+              <p className="text-[11px] font-semibold text-amber-600 dark:text-amber-400 mt-1">
+                {lang === 'bn'
+                  ? 'মেসেজে মোবাইল নম্বর পাওয়া যায়নি'
+                  : 'No mobile number detected in message'}
+              </p>
+            ) : null}
           </div>
 
           <div>
@@ -844,6 +1058,62 @@ export const NewOrderPage: React.FC = () => {
             <p className="text-[11px] font-medium text-amber-600 dark:text-amber-400 mt-1">
               {t('address_short_warn')}
             </p>
+          )}
+
+          {/* Incomplete Thana / District Alert + Auto-Detected Zone Badge */}
+          {address.trim().length > 0 && (
+            <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+              {addrAnalysis.suggestedLocation && (
+                <span
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-bold ${
+                    addrAnalysis.suggestedLocation === 'inside'
+                      ? 'bg-emerald-500/14 text-emerald-700 dark:text-emerald-300'
+                      : 'bg-blue-500/14 text-blue-700 dark:text-blue-300'
+                  }`}
+                >
+                  {addrAnalysis.suggestedLocation === 'inside'
+                    ? lang === 'bn'
+                      ? 'ঢাকার ভিতরে'
+                      : 'Inside Dhaka'
+                    : lang === 'bn'
+                      ? 'ঢাকার বাইরে'
+                      : 'Outside Dhaka'}
+                  {(addrAnalysis.matchedArea || addrAnalysis.matchedDistrict) &&
+                    ` (${
+                      lang === 'bn'
+                        ? addrAnalysis.matchedArea?.bn || addrAnalysis.matchedDistrict?.bn
+                        : addrAnalysis.matchedArea?.en || addrAnalysis.matchedDistrict?.en
+                    })`}
+                </span>
+              )}
+
+              {addrAnalysis.missingThana && (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-500/16 border border-amber-500/35 text-amber-800 dark:text-amber-200 text-[10.5px] font-bold">
+                  <AlertTriangle className="w-3 h-3 shrink-0" />
+                  <span>{lang === 'bn' ? 'থানা পাওয়া যায়নি' : 'Thana missing'}</span>
+                </span>
+              )}
+
+              {addrAnalysis.missingDistrict && (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-rose-500/16 border border-rose-500/35 text-rose-800 dark:text-rose-200 text-[10.5px] font-bold">
+                  <AlertTriangle className="w-3 h-3 shrink-0" />
+                  <span>{lang === 'bn' ? 'জেলা উল্লেখ নেই' : 'District missing'}</span>
+                </span>
+              )}
+
+              {(addrAnalysis.missingThana || addrAnalysis.missingDistrict) && (
+                <button
+                  type="button"
+                  onClick={handleCopyMissingAddressMsg}
+                  className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[var(--primary)]/14 hover:bg-[var(--primary)]/22 border border-[var(--primary)]/30 text-[var(--primary)] text-[10.5px] font-extrabold cursor-pointer tactile"
+                >
+                  <Copy className="w-3 h-3" />
+                  <span>
+                    {lang === 'bn' ? 'তথ্য চাওয়ার মেসেজ কপি' : 'Copy Ask Msg'}
+                  </span>
+                </button>
+              )}
+            </div>
           )}
         </div>
 

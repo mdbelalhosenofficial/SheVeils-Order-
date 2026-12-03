@@ -20,8 +20,10 @@ import {
   removePendingOrder,
 } from '@/lib/offlineQueue';
 import {
+  markReviewAskedLocal,
   readCachedOrdersSnapshot,
   readLocalJson,
+  readReviewAskedSet,
   writeCachedOrdersSnapshot,
   writeLocalJson,
 } from '@/lib/localCache';
@@ -267,6 +269,10 @@ function mapOrderRow(row: Record<string, unknown>): Order {
     original_advance: originalAdvance,
     status: (row.status as OrderStatus) || 'pending',
     cancel_reason: (row.cancel_reason as string | null) ?? null,
+    review_requested:
+      Boolean(row.review_requested) || readReviewAskedSet().has(String(row.id)),
+    review_requested_at: (row.review_requested_at as string | null) ?? null,
+    delivered_at: (row.delivered_at as string | null) ?? null,
     created_at: String(row.created_at || ''),
     updated_at: String(row.updated_at || ''),
     deleted_at: (row.deleted_at as string | null) ?? null,
@@ -274,8 +280,24 @@ function mapOrderRow(row: Record<string, unknown>): Order {
   };
 }
 
-const ORDER_SELECT =
+const ORDER_SELECT_BASE =
   'id, client_id, order_no, legacy_id, source, created_by, updated_by, name, phone, phone_norm, address, notes, receipt_link, location, is_exchange, product_total, delivery_charge, is_free_delivery, discount, total, advance_amount, advance_method, payment_status, status, cancel_reason, created_at, updated_at, deleted_at, order_items(id, order_id, kind, product_id, name, short, variant, size, qty, unit_price, subtotal), order_events(action, detail, created_at)';
+
+const ORDER_SELECT_EXTENDED =
+  'id, client_id, order_no, legacy_id, source, created_by, updated_by, name, phone, phone_norm, address, notes, receipt_link, location, is_exchange, product_total, delivery_charge, is_free_delivery, discount, total, advance_amount, advance_method, payment_status, status, cancel_reason, review_requested, review_requested_at, delivered_at, created_at, updated_at, deleted_at, order_items(id, order_id, kind, product_id, name, short, variant, size, qty, unit_price, subtotal), order_events(action, detail, created_at)';
+
+let supportsReviewColumns = true;
+
+function getOrderSelectColumns(): string {
+  return supportsReviewColumns ? ORDER_SELECT_EXTENDED : ORDER_SELECT_BASE;
+}
+
+function isMissingReviewColumnError(err: { code?: string; message?: string } | null | undefined): boolean {
+  if (!err) return false;
+  if (err.code === '42703') return true;
+  const msg = String(err.message || '');
+  return /review_requested|delivered_at|review_requested_at|42703/i.test(msg);
+}
 
 // ============================================================================
 // Core Catalog & Settings Queries (Instant localStorage hydration + silent sync)
@@ -534,27 +556,37 @@ async function fetchOrdersPage(
   const toIdx = fromIdx + PAGE_SIZE - 1;
   const { from } = getDateRangeIso(params.dateFilter);
 
-  let query = supabase
-    .from('orders')
-    .select(ORDER_SELECT)
-    .is('deleted_at', null)
-    .order('created_at', { ascending: false })
-    .range(fromIdx, toIdx);
+  const buildQuery = (selectCols: string) => {
+    let q = supabase
+      .from('orders')
+      .select(selectCols)
+      .is('deleted_at', null)
+      .order('created_at', { ascending: false })
+      .range(fromIdx, toIdx);
 
-  if (!authScope.isOwner && authScope.userId) {
-    query = query.eq('created_by', authScope.userId);
-  } else if (authScope.isOwner && params.staffFilter && params.staffFilter !== 'all') {
-    query = query.eq('created_by', params.staffFilter);
+    if (!authScope.isOwner && authScope.userId) {
+      q = q.eq('created_by', authScope.userId);
+    } else if (authScope.isOwner && params.staffFilter && params.staffFilter !== 'all') {
+      q = q.eq('created_by', params.staffFilter);
+    }
+
+    if (from) q = q.gte('created_at', from);
+    if (params.statusFilter !== 'all') q = q.eq('status', params.statusFilter);
+    if (params.sourceFilter !== 'all') q = q.eq('source', params.sourceFilter);
+    if (normalizedSearch) {
+      q = q.ilike('search_text', `%${normalizedSearch}%`);
+    }
+    return q;
+  };
+
+  let { data, error } = await buildQuery(getOrderSelectColumns());
+  if (error && supportsReviewColumns && isMissingReviewColumnError(error)) {
+    supportsReviewColumns = false;
+    const retry = await buildQuery(ORDER_SELECT_BASE);
+    data = retry.data;
+    error = retry.error;
   }
 
-  if (from) query = query.gte('created_at', from);
-  if (params.statusFilter !== 'all') query = query.eq('status', params.statusFilter);
-  if (params.sourceFilter !== 'all') query = query.eq('source', params.sourceFilter);
-  if (normalizedSearch) {
-    query = query.ilike('search_text', `%${normalizedSearch}%`);
-  }
-
-  const { data, error } = await query;
   if (error) {
     updateSyncSnapshot({ lastError: error.message });
     throw error;
@@ -738,6 +770,56 @@ export function usePendingQueueOrders() {
   };
 }
 
+export function useFollowupOrders() {
+  const { user, staff, isOwner } = useAuth();
+  const userId = user?.id || '';
+
+  return useQuery({
+    queryKey: ['followup_orders', userId, isOwner ? 'owner' : 'staff'],
+    enabled: Boolean(user && staff) && isSupabaseConfigured,
+    staleTime: 60_000,
+    initialData: () => {
+      if (!userId) return undefined;
+      const snap = readCachedOrdersSnapshot(userId);
+      if (!snap || snap.length === 0) return undefined;
+      return snap.filter(
+        (o) =>
+          !o.deleted_at &&
+          (o.status === 'pending' || o.status === 'delivered') &&
+          (isOwner || o.created_by === userId),
+      );
+    },
+    initialDataUpdatedAt: 0,
+    queryFn: async () => {
+      const cutoff = new Date(Date.now() - 45 * 24 * 60 * 60 * 1000).toISOString();
+      const buildQuery = (selectCols: string) => {
+        let q = supabase
+          .from('orders')
+          .select(selectCols)
+          .is('deleted_at', null)
+          .in('status', ['pending', 'delivered'])
+          .gte('created_at', cutoff)
+          .order('created_at', { ascending: false })
+          .limit(150);
+        if (!isOwner && userId) {
+          q = q.eq('created_by', userId);
+        }
+        return q;
+      };
+
+      let { data, error } = await buildQuery(getOrderSelectColumns());
+      if (error && supportsReviewColumns && isMissingReviewColumnError(error)) {
+        supportsReviewColumns = false;
+        const retry = await buildQuery(ORDER_SELECT_BASE);
+        data = retry.data;
+        error = retry.error;
+      }
+      if (error) throw error;
+      return (data || []).map((r) => mapOrderRow(r as unknown as Record<string, unknown>));
+    },
+  });
+}
+
 export function useDeletedOrders(enabled: boolean) {
   const { user, staff, isOwner } = useAuth();
   const userId = user?.id || '';
@@ -746,17 +828,26 @@ export function useDeletedOrders(enabled: boolean) {
     enabled: Boolean(user && staff) && enabled && isSupabaseConfigured,
     queryFn: async () => {
       const cutoff = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
-      let query = supabase
-        .from('orders')
-        .select(ORDER_SELECT)
-        .not('deleted_at', 'is', null)
-        .gte('deleted_at', cutoff)
-        .order('deleted_at', { ascending: false })
-        .limit(50);
-      if (!isOwner && userId) {
-        query = query.eq('created_by', userId);
+      const buildQuery = (selectCols: string) => {
+        let q = supabase
+          .from('orders')
+          .select(selectCols)
+          .not('deleted_at', 'is', null)
+          .gte('deleted_at', cutoff)
+          .order('deleted_at', { ascending: false })
+          .limit(50);
+        if (!isOwner && userId) {
+          q = q.eq('created_by', userId);
+        }
+        return q;
+      };
+      let { data, error } = await buildQuery(getOrderSelectColumns());
+      if (error && supportsReviewColumns && isMissingReviewColumnError(error)) {
+        supportsReviewColumns = false;
+        const retry = await buildQuery(ORDER_SELECT_BASE);
+        data = retry.data;
+        error = retry.error;
       }
-      const { data, error } = await query;
       if (error) throw error;
       return (data || []).map((r) => mapOrderRow(r as unknown as Record<string, unknown>));
     },
@@ -932,6 +1023,10 @@ function patchOrderInInfiniteCaches(qc: QueryClient, updated: Order) {
       })),
     };
   });
+  qc.setQueriesData<Order[]>({ queryKey: ['followup_orders'] }, (old) => {
+    if (!old) return old;
+    return old.map((o) => (o.id === updated.id ? updated : o));
+  });
   syncDefaultOrdersSnapshot(qc);
 }
 
@@ -950,6 +1045,10 @@ function patchOrderFieldsInInfiniteCaches(
       })),
     };
   });
+  qc.setQueriesData<Order[]>({ queryKey: ['followup_orders'] }, (old) => {
+    if (!old) return old;
+    return old.map((o) => (o.id === orderId ? updater(o) : o));
+  });
   syncDefaultOrdersSnapshot(qc);
 }
 
@@ -963,6 +1062,10 @@ function removeOrderFromInfiniteCaches(qc: QueryClient, orderId: string) {
         items: page.items.filter((o) => o.id !== orderId),
       })),
     };
+  });
+  qc.setQueriesData<Order[]>({ queryKey: ['followup_orders'] }, (old) => {
+    if (!old) return old;
+    return old.filter((o) => o.id !== orderId);
   });
   syncDefaultOrdersSnapshot(qc);
 }
@@ -1080,6 +1183,7 @@ export function useCreateOrder() {
           lastError: null,
         });
         qc.invalidateQueries({ queryKey: ['orders'] });
+        qc.invalidateQueries({ queryKey: ['followup_orders'] });
         qc.invalidateQueries({ queryKey: ['sales_summary'] });
         qc.invalidateQueries({ queryKey: ['profit_summary'] });
         return { order: saved, offlineQueued: false };
@@ -1144,6 +1248,7 @@ export function useUpdateOrder() {
     },
     onSuccess: (updated, vars) => {
       patchOrderInInfiniteCaches(qc, updated);
+      qc.invalidateQueries({ queryKey: ['followup_orders'] });
       qc.invalidateQueries({ queryKey: ['order_events', vars.orderId] });
       qc.invalidateQueries({ queryKey: ['sales_summary'] });
       qc.invalidateQueries({ queryKey: ['profit_summary'] });
@@ -1166,6 +1271,10 @@ export function useUpdateOrderStatus() {
         ...o,
         status: params.status,
         cancel_reason: params.status === 'cancelled' ? (params.cancelReason ?? o.cancel_reason) : null,
+        delivered_at:
+          params.status === 'delivered'
+            ? o.delivered_at || new Date().toISOString()
+            : o.delivered_at,
         updated_at: new Date().toISOString(),
       }));
       return { snapshots };
@@ -1190,9 +1299,51 @@ export function useUpdateOrderStatus() {
     },
     onSuccess: (updated, vars) => {
       patchOrderInInfiniteCaches(qc, updated);
+      qc.invalidateQueries({ queryKey: ['followup_orders'] });
       qc.invalidateQueries({ queryKey: ['order_events', vars.orderId] });
       qc.invalidateQueries({ queryKey: ['sales_summary'] });
       qc.invalidateQueries({ queryKey: ['profit_summary'] });
+    },
+  });
+}
+
+export function useMarkReviewRequested() {
+  const qc = useQueryClient();
+  return useMutation({
+    onMutate: async (orderId: string) => {
+      markReviewAskedLocal(orderId);
+      await qc.cancelQueries({ queryKey: ['orders'] });
+      await qc.cancelQueries({ queryKey: ['followup_orders'] });
+      const nowIso = new Date().toISOString();
+      patchOrderFieldsInInfiniteCaches(qc, orderId, (o) => ({
+        ...o,
+        review_requested: true,
+        review_requested_at: nowIso,
+      }));
+    },
+    mutationFn: async (orderId: string) => {
+      if (!isSupabaseConfigured || !navigator.onLine) return orderId;
+      const { error: rpcErr } = await supabase.rpc('mark_order_review_requested', {
+        p_order_id: orderId,
+      });
+      if (!rpcErr) return orderId;
+
+      // Fallback if 006_review_followup RPC isn't deployed yet
+      const { error: updErr } = await supabase
+        .from('orders')
+        .update({ review_requested: true, review_requested_at: new Date().toISOString() })
+        .eq('id', orderId);
+      if (updErr && !isMissingReviewColumnError(updErr)) {
+        // Ignore missing RPC (42883) / missing column (42703) gracefully since local asked state is saved
+        if (updErr.code !== '42883') {
+          throw new Error(updErr.message);
+        }
+      }
+      return orderId;
+    },
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['followup_orders'] });
+      qc.invalidateQueries({ queryKey: ['orders'] });
     },
   });
 }
@@ -1343,11 +1494,20 @@ export function useSettleOrderPayment() {
         });
       }
 
-      const { data: fresh, error: fetchErr } = await supabase
-        .from('orders')
-        .select(ORDER_SELECT)
-        .eq('id', params.orderId)
-        .single();
+      const fetchFresh = (selectCols: string) =>
+        supabase
+          .from('orders')
+          .select(selectCols)
+          .eq('id', params.orderId)
+          .single();
+
+      let { data: fresh, error: fetchErr } = await fetchFresh(getOrderSelectColumns());
+      if (fetchErr && supportsReviewColumns && isMissingReviewColumnError(fetchErr)) {
+        supportsReviewColumns = false;
+        const retry = await fetchFresh(ORDER_SELECT_BASE);
+        fresh = retry.data;
+        fetchErr = retry.error;
+      }
       if (fetchErr) throw new Error(fetchErr.message);
       return mapOrderRow(fresh as unknown as Record<string, unknown>);
     },
@@ -1356,6 +1516,7 @@ export function useSettleOrderPayment() {
     },
     onSuccess: (updated, vars) => {
       patchOrderInInfiniteCaches(qc, updated);
+      qc.invalidateQueries({ queryKey: ['followup_orders'] });
       qc.invalidateQueries({ queryKey: ['order_events', vars.orderId] });
       qc.invalidateQueries({ queryKey: ['sales_summary'] });
       qc.invalidateQueries({ queryKey: ['profit_summary'] });
@@ -1436,6 +1597,7 @@ export function useSoftDeleteOrder() {
       if (ctx?.snapshots) rollbackOrdersQueries(qc, ctx.snapshots);
     },
     onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['followup_orders'] });
       qc.invalidateQueries({ queryKey: ['deleted_orders'] });
       qc.invalidateQueries({ queryKey: ['sales_summary'] });
       qc.invalidateQueries({ queryKey: ['profit_summary'] });
@@ -1475,6 +1637,7 @@ export function useRestoreOrder() {
     },
     onSuccess: (restored) => {
       prependOrderToDefaultCache(qc, restored);
+      qc.invalidateQueries({ queryKey: ['followup_orders'] });
       qc.invalidateQueries({ queryKey: ['deleted_orders'] });
       qc.invalidateQueries({ queryKey: ['sales_summary'] });
       qc.invalidateQueries({ queryKey: ['profit_summary'] });
@@ -1512,6 +1675,7 @@ export function useRealtimeAndOfflineSync() {
     });
     if (res.syncedCount > 0) {
       qc.invalidateQueries({ queryKey: ['orders'] });
+      qc.invalidateQueries({ queryKey: ['followup_orders'] });
       qc.invalidateQueries({ queryKey: ['sales_summary'] });
       qc.invalidateQueries({ queryKey: ['profit_summary'] });
     }
@@ -1575,6 +1739,7 @@ export function useRealtimeAndOfflineSync() {
           }
 
           qc.invalidateQueries({ queryKey: ['orders'] });
+          qc.invalidateQueries({ queryKey: ['followup_orders'] });
           qc.invalidateQueries({ queryKey: ['sales_summary'] });
           qc.invalidateQueries({ queryKey: ['profit_summary'] });
           updateSyncSnapshot({ lastSyncedAt: new Date().toISOString() });
