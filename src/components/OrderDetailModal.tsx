@@ -33,6 +33,7 @@ import {
 } from '@/hooks/useAppData';
 import { useToast } from '@/hooks/useToast';
 import { SourceIcon, getSourceLabel } from './SourceBadge';
+import { PortalSelect } from './PortalSelect';
 
 interface OrderDetailModalProps {
   order: Order | null;
@@ -540,22 +541,66 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
                 onBlur={() => handleAdvanceSave(advInput, advMethod)}
                 className="w-20 px-2 py-1 rounded-xl glass-input text-right font-bold tabular-nums text-[var(--text)]"
               />
-              <select
+              <PortalSelect
+                compact
+                menuMinWidth={185}
                 value={advMethod}
-                onChange={(e) => {
-                  const nextM = e.target.value;
+                ariaLabel={t('payment_method')}
+                onChange={(nextM) => {
                   setAdvMethod(nextM);
                   handleAdvanceSave(advInput, nextM);
                 }}
-                className="px-2 py-1 rounded-xl glass-input text-xs font-semibold text-[var(--text)]"
-              >
-                <option value="cod">COD</option>
-                <option value="bkash">bKash</option>
-                <option value="nagad">Nagad</option>
-                <option value="rocket">Rocket</option>
-                <option value="bank">Bank</option>
-                <option value="cash">Cash</option>
-              </select>
+                options={[
+                  {
+                    value: 'cod',
+                    label: 'COD',
+                    dotClass: 'bg-amber-500',
+                    activeBgClass: 'bg-amber-50 dark:bg-amber-500/20',
+                    activeTextClass: 'text-amber-800 dark:text-amber-200',
+                    checkClass: 'text-amber-600 dark:text-amber-400',
+                  },
+                  {
+                    value: 'bkash',
+                    label: 'bKash',
+                    dotClass: 'bg-pink-600',
+                    activeBgClass: 'bg-pink-50 dark:bg-pink-500/20',
+                    activeTextClass: 'text-pink-800 dark:text-pink-200',
+                    checkClass: 'text-pink-600 dark:text-pink-400',
+                  },
+                  {
+                    value: 'nagad',
+                    label: 'Nagad',
+                    dotClass: 'bg-orange-500',
+                    activeBgClass: 'bg-orange-50 dark:bg-orange-500/20',
+                    activeTextClass: 'text-orange-800 dark:text-orange-200',
+                    checkClass: 'text-orange-600 dark:text-orange-400',
+                  },
+                  {
+                    value: 'rocket',
+                    label: 'Rocket',
+                    dotClass: 'bg-purple-600',
+                    activeBgClass: 'bg-purple-50 dark:bg-purple-500/20',
+                    activeTextClass: 'text-purple-800 dark:text-purple-200',
+                    checkClass: 'text-purple-600 dark:text-purple-400',
+                  },
+                  {
+                    value: 'bank',
+                    label: 'Bank',
+                    dotClass: 'bg-blue-600',
+                    activeBgClass: 'bg-blue-50 dark:bg-blue-500/20',
+                    activeTextClass: 'text-blue-800 dark:text-blue-200',
+                    checkClass: 'text-blue-600 dark:text-blue-400',
+                  },
+                  {
+                    value: 'cash',
+                    label: 'Cash',
+                    dotClass: 'bg-emerald-600',
+                    activeBgClass: 'bg-emerald-50 dark:bg-emerald-500/20',
+                    activeTextClass: 'text-emerald-800 dark:text-emerald-200',
+                    checkClass: 'text-emerald-600 dark:text-emerald-400',
+                  },
+                ]}
+              />
             </div>
           </div>
 

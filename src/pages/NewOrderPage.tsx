@@ -42,6 +42,7 @@ import { copyTextNativeOrWeb } from '@/lib/native';
 import { pendingPayloadToOptimisticOrder } from '@/lib/offlineQueue';
 import { triggerHaptic } from '@/lib/haptics';
 import { ORDER_SOURCES, SourceIcon, getSourceLabel } from '@/components/SourceBadge';
+import { PortalSelect, type PortalSelectOption } from '@/components/PortalSelect';
 import { PreSaveSummaryModal } from '@/components/PreSaveSummaryModal';
 import { SuccessModal } from '@/components/SuccessModal';
 import { QuotationModal } from '@/components/QuotationModal';
@@ -99,7 +100,6 @@ export const NewOrderPage: React.FC = () => {
   const sizeSectionRef = useRef<HTMLDivElement | null>(null);
   const [itemQty, setItemQty] = useState<number>(1);
   const [cart, setCart] = useState<DraftItem[]>([]);
-  const autoFreeByQtyRef = useRef(false);
 
   const [deliveryLoc, setDeliveryLoc] = useState<OrderLocation>('inside');
   const [deliveryCharge, setDeliveryCharge] = useState<number>(deliveryCfg.inside);
@@ -196,23 +196,6 @@ export const NewOrderPage: React.FC = () => {
       setSelectedSize('');
     }
   }, [productSizes, selectedSize]);
-
-  // Auto-apply 3+ pcs Free Delivery when cart reaches 3+ pcs (for non-exchange orders)
-  const cartNewQty = useMemo(
-    () => cart.filter((it) => it.kind !== 'return').reduce((sum, it) => sum + it.qty, 0),
-    [cart],
-  );
-
-  useEffect(() => {
-    if (isEditMode || isExchange) return;
-    if (cartNewQty >= 3 && !isFreeDelivery) {
-      autoFreeByQtyRef.current = true;
-      setIsFreeDelivery(true);
-    } else if (cartNewQty < 3 && autoFreeByQtyRef.current && isFreeDelivery) {
-      autoFreeByQtyRef.current = false;
-      setIsFreeDelivery(false);
-    }
-  }, [cartNewQty, isEditMode, isExchange, isFreeDelivery]);
 
   const handleSelectProduct = (prodId: string) => {
     triggerHaptic('light');
@@ -348,9 +331,8 @@ export const NewOrderPage: React.FC = () => {
 
     const totalQty = items.reduce((s, it) => s + it.qty, 0);
     const itemsSubtotal = items.reduce((s, it) => s + it.subtotal, 0);
-    const freeByOffer = totalQty >= 3;
-    const freeApplied = isFreeDelivery || freeByOffer;
-    const baseDelivery = Math.max(0, Number(deliveryCharge) || deliveryCfg[deliveryLoc] || 0);
+    const freeApplied = isFreeDelivery;
+    const baseDelivery = Math.max(0, Number(deliveryCharge) || 0);
     const appliedDelivery = freeApplied ? 0 : baseDelivery;
     const finalTotal = Math.max(0, itemsSubtotal + appliedDelivery - effectiveDiscount);
 
@@ -360,15 +342,12 @@ export const NewOrderPage: React.FC = () => {
       itemsSubtotal,
       baseDelivery,
       appliedDelivery,
-      freeByOffer,
       freeApplied,
       finalTotal,
     };
   }, [
     cart,
-    deliveryCfg,
     deliveryCharge,
-    deliveryLoc,
     effectiveDiscount,
     isFreeDelivery,
     itemQty,
@@ -421,7 +400,6 @@ export const NewOrderPage: React.FC = () => {
     setDeliveryLoc('inside');
     setDeliveryCharge(deliveryCfg.inside);
     setIsFreeDelivery(false);
-    autoFreeByQtyRef.current = false;
     setDiscount(0);
     setAdvanceAmount(0);
     setAdvanceMethod('cod');
@@ -1134,15 +1112,45 @@ export const NewOrderPage: React.FC = () => {
                 </span>
               </div>
 
-              {liveQuote.freeByOffer && (
-                <div className="px-2.5 py-1 rounded-xl bg-emerald-500/12 border border-emerald-500/30 text-[11px] font-bold text-emerald-700 dark:text-emerald-300 flex items-center justify-between">
-                  <span>
-                    {lang === 'bn'
-                      ? `🎉 ${liveQuote.totalQty} পিস অর্ডারে ফ্রি ডেলিভারি অফার!`
-                      : `🎉 ${liveQuote.totalQty}+ pcs Free Delivery Offer Applied!`}
+              {/* Manual Optional Controls inside Live Quick Quote (synced with main form) */}
+              <div className="grid grid-cols-2 gap-2 pt-1.5">
+                <label
+                  className={`h-9 px-2.5 rounded-xl border flex items-center gap-2 cursor-pointer select-none transition-colors ${
+                    isFreeDelivery
+                      ? 'bg-emerald-500/14 border-emerald-500/40 text-emerald-700 dark:text-emerald-300'
+                      : 'glass-card border-[var(--border-subtle)] text-[var(--text)]'
+                  }`}
+                >
+                  <input
+                    type="checkbox"
+                    checked={isFreeDelivery}
+                    onChange={(e) => {
+                      triggerHaptic('light');
+                      setIsFreeDelivery(e.target.checked);
+                    }}
+                    className="w-3.5 h-3.5 accent-emerald-600 rounded shrink-0"
+                  />
+                  <span className="text-[11px] font-bold truncate">
+                    {t('free_delivery')}
                   </span>
+                </label>
+
+                <div className="h-9 px-2.5 rounded-xl glass-input flex items-center gap-1.5">
+                  <span className="text-[10.5px] font-bold text-[var(--text-soft)] shrink-0">
+                    {t('discount')} (৳)
+                  </span>
+                  <input
+                    type="number"
+                    min={0}
+                    inputMode="numeric"
+                    value={discount || ''}
+                    placeholder="0"
+                    onChange={(e) => setDiscount(Math.max(0, Number(e.target.value) || 0))}
+                    aria-label={`${t('discount')} (৳)`}
+                    className="w-full min-w-0 bg-transparent text-right text-xs font-extrabold tabular-nums text-[var(--text)] focus:outline-none"
+                  />
                 </div>
-              )}
+              </div>
 
               {effectiveDiscount > 0 && (
                 <div className="flex items-center justify-between text-[11.5px] text-emerald-600 dark:text-emerald-400 font-semibold">
@@ -1330,24 +1338,66 @@ export const NewOrderPage: React.FC = () => {
               <label className="block text-xs font-semibold text-[var(--text-soft)] mb-1">
                 {t('payment_method')}
               </label>
-              <select
+              <PortalSelect
                 value={advanceMethod}
-                onChange={(e) => {
-                  const val = e.target.value;
+                ariaLabel={t('payment_method')}
+                onChange={(val) => {
                   setAdvanceMethod(val);
                   if (val === 'cod') {
                     setAdvanceAmount(0);
                   }
                 }}
-                className="w-full px-3.5 py-2 rounded-2xl glass-input text-xs font-semibold text-[var(--text)]"
-              >
-                <option value="cod">Cash on Delivery (COD)</option>
-                <option value="bkash">bKash</option>
-                <option value="nagad">Nagad</option>
-                <option value="rocket">Rocket</option>
-                <option value="bank">Bank Transfer</option>
-                <option value="cash">Cash</option>
-              </select>
+                options={[
+                  {
+                    value: 'cod',
+                    label: 'Cash on Delivery (COD)',
+                    dotClass: 'bg-amber-500',
+                    activeBgClass: 'bg-amber-50 dark:bg-amber-500/20',
+                    activeTextClass: 'text-amber-800 dark:text-amber-200',
+                    checkClass: 'text-amber-600 dark:text-amber-400',
+                  },
+                  {
+                    value: 'bkash',
+                    label: 'bKash',
+                    dotClass: 'bg-pink-600',
+                    activeBgClass: 'bg-pink-50 dark:bg-pink-500/20',
+                    activeTextClass: 'text-pink-800 dark:text-pink-200',
+                    checkClass: 'text-pink-600 dark:text-pink-400',
+                  },
+                  {
+                    value: 'nagad',
+                    label: 'Nagad',
+                    dotClass: 'bg-orange-500',
+                    activeBgClass: 'bg-orange-50 dark:bg-orange-500/20',
+                    activeTextClass: 'text-orange-800 dark:text-orange-200',
+                    checkClass: 'text-orange-600 dark:text-orange-400',
+                  },
+                  {
+                    value: 'rocket',
+                    label: 'Rocket',
+                    dotClass: 'bg-purple-600',
+                    activeBgClass: 'bg-purple-50 dark:bg-purple-500/20',
+                    activeTextClass: 'text-purple-800 dark:text-purple-200',
+                    checkClass: 'text-purple-600 dark:text-purple-400',
+                  },
+                  {
+                    value: 'bank',
+                    label: 'Bank Transfer',
+                    dotClass: 'bg-blue-600',
+                    activeBgClass: 'bg-blue-50 dark:bg-blue-500/20',
+                    activeTextClass: 'text-blue-800 dark:text-blue-200',
+                    checkClass: 'text-blue-600 dark:text-blue-400',
+                  },
+                  {
+                    value: 'cash',
+                    label: 'Cash',
+                    dotClass: 'bg-emerald-600',
+                    activeBgClass: 'bg-emerald-50 dark:bg-emerald-500/20',
+                    activeTextClass: 'text-emerald-800 dark:text-emerald-200',
+                    checkClass: 'text-emerald-600 dark:text-emerald-400',
+                  },
+                ] satisfies PortalSelectOption[]}
+              />
             </div>
           </div>
         )}

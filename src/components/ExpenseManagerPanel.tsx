@@ -14,6 +14,7 @@ import {
   getExpenseCategoryLabel,
 } from '@/lib/format';
 import type { ExpenseCategory, ExpenseEntry, OwnerSettings } from '@/types';
+import { PortalSelect } from './PortalSelect';
 
 interface ExpenseManagerPanelProps {
   pFrom?: string | null;
@@ -203,17 +204,61 @@ export const ExpenseManagerPanel: React.FC<ExpenseManagerPanelProps> = ({
             className="px-2.5 py-2 rounded-xl glass-input text-xs font-semibold text-[var(--text)]"
           />
 
-          <select
+          <PortalSelect
+            compact
             value={category}
-            onChange={(e) => setCategory(e.target.value as ExpenseCategory)}
-            className="px-2.5 py-2 rounded-xl glass-input text-xs font-semibold text-[var(--text)]"
-          >
-            {EXPENSE_CATEGORIES.map((cat) => (
-              <option key={cat.id} value={cat.id}>
-                {lang === 'bn' ? cat.bn : cat.en}
-              </option>
-            ))}
-          </select>
+            onChange={(val) => setCategory(val as ExpenseCategory)}
+            ariaLabel={lang === 'bn' ? 'খরচের খাত' : 'Expense Category'}
+            options={EXPENSE_CATEGORIES.map((cat) => {
+              const colors: Record<string, { dot: string; bg: string; text: string; check: string }> = {
+                ads: {
+                  dot: 'bg-blue-600',
+                  bg: 'bg-blue-50 dark:bg-blue-500/20',
+                  text: 'text-blue-800 dark:text-blue-200',
+                  check: 'text-blue-600 dark:text-blue-400',
+                },
+                packaging: {
+                  dot: 'bg-amber-500',
+                  bg: 'bg-amber-50 dark:bg-amber-500/20',
+                  text: 'text-amber-800 dark:text-amber-200',
+                  check: 'text-amber-600 dark:text-amber-400',
+                },
+                courier_return: {
+                  dot: 'bg-red-600',
+                  bg: 'bg-red-50 dark:bg-red-500/20',
+                  text: 'text-red-800 dark:text-red-200',
+                  check: 'text-red-600 dark:text-red-400',
+                },
+                salary: {
+                  dot: 'bg-indigo-600',
+                  bg: 'bg-indigo-50 dark:bg-indigo-500/20',
+                  text: 'text-indigo-800 dark:text-indigo-200',
+                  check: 'text-indigo-600 dark:text-indigo-400',
+                },
+                rent: {
+                  dot: 'bg-purple-600',
+                  bg: 'bg-purple-50 dark:bg-purple-500/20',
+                  text: 'text-purple-800 dark:text-purple-200',
+                  check: 'text-purple-600 dark:text-purple-400',
+                },
+                other: {
+                  dot: 'bg-slate-500',
+                  bg: 'bg-slate-100 dark:bg-slate-700',
+                  text: 'text-slate-900 dark:text-white',
+                  check: 'text-slate-700 dark:text-white',
+                },
+              };
+              const c = colors[cat.id] || colors.other;
+              return {
+                value: cat.id,
+                label: lang === 'bn' ? cat.bn : cat.en,
+                dotClass: c.dot,
+                activeBgClass: c.bg,
+                activeTextClass: c.text,
+                checkClass: c.check,
+              };
+            })}
+          />
 
           <input
             type="number"

@@ -1,11 +1,15 @@
-import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
 import { useQueryClient, type InfiniteData } from '@tanstack/react-query';
 import {
+  Calendar,
+  Check,
   FileSpreadsheet,
   Printer,
   RotateCcw,
   Search,
+  SlidersHorizontal,
   Trash2,
   Users,
   X,
@@ -71,6 +75,58 @@ export const OrdersPage: React.FC = () => {
   const [detailOrder, setDetailOrder] = useState<Order | null>(null);
   const [trashModalOpen, setTrashModalOpen] = useState(false);
   const [nativePrintHtml, setNativePrintHtml] = useState<string | null>(null);
+
+  const [filterOpen, setFilterOpen] = useState(false);
+  const filterBtnRef = useRef<HTMLButtonElement | null>(null);
+  const [filterCoords, setFilterCoords] = useState<{
+    top: number;
+    left: number;
+    width: number;
+    maxHeight: number;
+  } | null>(null);
+
+  const activeFilterCount =
+    (dateFilter !== 'all' ? 1 : 0) +
+    (statusFilter !== 'all' ? 1 : 0) +
+    (sourceFilter !== 'all' ? 1 : 0) +
+    (isOwner && staffFilter !== 'all' ? 1 : 0);
+
+  const updateFilterPanelCoords = () => {
+    const btn = filterBtnRef.current;
+    if (!btn) return;
+    const rect = btn.getBoundingClientRect();
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const width = Math.min(390, vw - 24);
+    let left = rect.right - width;
+    if (left < 12) left = 12;
+    if (left + width > vw - 12) left = vw - 12 - width;
+    const top = Math.min(rect.bottom + 8, vh - 220);
+    const bottomReserve = vw < 768 ? 96 : 20;
+    const maxHeight = Math.max(220, vh - top - bottomReserve);
+    setFilterCoords({ top, left, width, maxHeight });
+  };
+
+  useLayoutEffect(() => {
+    if (!filterOpen) return;
+    updateFilterPanelCoords();
+  }, [filterOpen]);
+
+  useEffect(() => {
+    if (!filterOpen) return;
+    const onScrollOrResize = () => updateFilterPanelCoords();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setFilterOpen(false);
+    };
+    window.addEventListener('resize', onScrollOrResize);
+    window.addEventListener('scroll', onScrollOrResize, true);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('resize', onScrollOrResize);
+      window.removeEventListener('scroll', onScrollOrResize, true);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [filterOpen]);
 
   useEffect(() => {
     const id = window.setTimeout(() => setDebouncedSearch(searchInput), 220);
@@ -325,34 +381,59 @@ export const OrdersPage: React.FC = () => {
         </div>
       )}
 
-      {/* Glass Search + Direct Print + Trash Header */}
+      {/* Glass Search + Filter Button + Excel + Direct Print + Trash Header */}
       <div className="flex items-center gap-1.5">
-        <div className="relative flex-1">
+        <div className="relative flex-1 min-w-0">
           <Search className="w-4 h-4 text-[var(--text-soft)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
           <input
             type="search"
             value={searchInput}
             onChange={(e) => setSearchInput(e.target.value)}
             placeholder={t('search_placeholder')}
-            className="w-full pl-9 pr-8 py-2.5 rounded-2xl glass-input text-xs sm:text-sm text-[var(--text)]"
+            className="w-full pl-9 pr-7 py-2.5 rounded-2xl glass-input text-xs sm:text-sm text-[var(--text)]"
           />
           {searchInput && (
             <button
               type="button"
               onClick={() => setSearchInput('')}
-              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[var(--text-soft)] cursor-pointer"
+              className="absolute right-2 top-1/2 -translate-y-1/2 text-[var(--text-soft)] cursor-pointer"
             >
               <X className="w-4 h-4" />
             </button>
           )}
         </div>
 
+        {/* Compact Filter Button with Active Filter Count Badge */}
+        <button
+          ref={filterBtnRef}
+          type="button"
+          aria-expanded={filterOpen}
+          aria-haspopup="dialog"
+          onClick={() => {
+            triggerHaptic('light');
+            setFilterOpen((prev) => !prev);
+          }}
+          className={`h-10 px-2.5 sm:px-3 rounded-2xl text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer tactile shrink-0 border transition-colors ${
+            filterOpen || activeFilterCount > 0
+              ? 'bg-[var(--primary)]/14 border-[var(--primary)]/45 text-[var(--primary)]'
+              : 'glass-card border-transparent text-[var(--text)]'
+          }`}
+        >
+          <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
+          <span>{lang === 'bn' ? 'ফিল্টার' : 'Filter'}</span>
+          {activeFilterCount > 0 && (
+            <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-[var(--primary)] text-white text-[10px] font-extrabold inline-flex items-center justify-center tabular-nums shadow-xs">
+              {activeFilterCount}
+            </span>
+          )}
+        </button>
+
         <button
           type="button"
           onClick={handleExportExcel}
           title={lang === 'bn' ? 'Excel এক্সপোর্ট' : 'Export Excel'}
           aria-label={lang === 'bn' ? 'Excel এক্সপোর্ট' : 'Export Excel'}
-          className="h-10 px-2.5 sm:px-3 rounded-2xl glass-card text-emerald-700 dark:text-emerald-400 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer tactile shrink-0"
+          className="h-10 w-9 sm:w-auto sm:px-3 rounded-2xl glass-card text-emerald-700 dark:text-emerald-400 text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer tactile shrink-0"
         >
           <FileSpreadsheet className="w-4 h-4 shrink-0" />
           <span className="hidden sm:inline">{lang === 'bn' ? 'Excel' : 'Export Excel'}</span>
@@ -363,7 +444,7 @@ export const OrdersPage: React.FC = () => {
           onClick={handleDirectPrint}
           title={t('print_list')}
           aria-label={t('print_list')}
-          className="h-10 px-2.5 sm:px-3 rounded-2xl glass-card text-[var(--text)] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer tactile shrink-0"
+          className="h-10 w-9 sm:w-auto sm:px-3 rounded-2xl glass-card text-[var(--text)] text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer tactile shrink-0"
         >
           <Printer className="w-4 h-4 text-[var(--primary)] shrink-0" />
           <span className="hidden sm:inline">{t('print_list')}</span>
@@ -374,130 +455,77 @@ export const OrdersPage: React.FC = () => {
           onClick={() => setTrashModalOpen(true)}
           title={t('trash_orders')}
           aria-label={t('trash_orders')}
-          className="h-10 w-10 rounded-2xl glass-card text-[var(--text-soft)] flex items-center justify-center cursor-pointer tactile shrink-0"
+          className="h-10 w-9 sm:w-10 rounded-2xl glass-card text-[var(--text-soft)] flex items-center justify-center cursor-pointer tactile shrink-0"
         >
           <Trash2 className="w-4 h-4" />
         </button>
       </div>
 
-      {/* Material Glass Filter Bar — Wrapped cleanly so All Status never clips */}
-      <div className="space-y-1.5">
-        <div className="flex flex-wrap items-center gap-1.5 pr-1">
-          {(['all', 'today', 'week', 'month'] as DateFilterKind[]).map((df) => {
-            const label =
-              df === 'all'
-                ? t('all_orders')
-                : df === 'today'
-                  ? t('today')
-                  : df === 'week'
-                    ? t('last_7_days')
-                    : t('this_month');
-            return (
-              <button
-                key={df}
-                type="button"
-                onClick={() => setDateFilter(df)}
-                className={`px-2.5 py-1 rounded-full text-xs font-bold cursor-pointer whitespace-nowrap tactile ${
-                  dateFilter === df
-                    ? 'bg-[var(--primary)] text-white shadow-sm'
-                    : 'glass-card text-[var(--text-soft)]'
-                }`}
-              >
-                {label}
-              </button>
-            );
-          })}
-
-          <span className="h-4 w-px bg-[var(--border-strong)] mx-0.5 shrink-0" aria-hidden="true" />
-
-          {/* Status Pills */}
-          {(['all', 'pending', 'confirmed', 'delivered', 'cancelled'] as const).map((st) => (
+      {/* Single Horizontal Scrollable Row for Color-Coded Primary Status Chips */}
+      <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+        {(
+          [
+            {
+              id: 'all',
+              label: lang === 'bn' ? 'সব' : 'All',
+              activeCls: 'bg-[var(--primary)] text-white border-transparent shadow-sm',
+              idleCls: 'glass-card text-[var(--text-soft)] border-transparent',
+              dotCls: '',
+            },
+            {
+              id: 'pending',
+              label: lang === 'bn' ? 'পেন্ডিং' : 'Pending',
+              activeCls: 'bg-amber-500 text-white border-amber-500 shadow-sm',
+              idleCls:
+                'bg-amber-500/10 border-amber-500/30 text-amber-800 dark:text-amber-300',
+              dotCls: 'bg-amber-500',
+            },
+            {
+              id: 'confirmed',
+              label: lang === 'bn' ? 'কনফার্মড' : 'Confirmed',
+              activeCls: 'bg-blue-600 text-white border-blue-600 shadow-sm',
+              idleCls:
+                'bg-blue-500/10 border-blue-500/30 text-blue-800 dark:text-blue-300',
+              dotCls: 'bg-blue-600',
+            },
+            {
+              id: 'delivered',
+              label: lang === 'bn' ? 'ডেলিভারড' : 'Delivered',
+              activeCls: 'bg-emerald-600 text-white border-emerald-600 shadow-sm',
+              idleCls:
+                'bg-emerald-500/10 border-emerald-500/30 text-emerald-800 dark:text-emerald-300',
+              dotCls: 'bg-emerald-600',
+            },
+            {
+              id: 'cancelled',
+              label: lang === 'bn' ? 'ক্যানসেল' : 'Cancelled',
+              activeCls: 'bg-red-600 text-white border-red-600 shadow-sm',
+              idleCls:
+                'bg-red-500/10 border-red-500/30 text-red-800 dark:text-red-300',
+              dotCls: 'bg-red-600',
+            },
+          ] as const
+        ).map((chip) => {
+          const isActive = statusFilter === chip.id;
+          return (
             <button
-              key={st}
+              key={chip.id}
               type="button"
-              onClick={() => setStatusFilter(st)}
-              className={`px-2.5 py-1 rounded-full text-xs font-bold cursor-pointer whitespace-nowrap tactile ${
-                statusFilter === st
-                  ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900 shadow-sm'
-                  : 'glass-card text-[var(--text-soft)]'
+              onClick={() => {
+                triggerHaptic('light');
+                setStatusFilter(chip.id);
+              }}
+              className={`h-8 px-3 rounded-full border text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 tactile ${
+                isActive ? chip.activeCls : chip.idleCls
               }`}
             >
-              {st === 'all' ? (lang === 'bn' ? 'সব স্ট্যাটাস' : 'All Status') : t(`st_${st}`)}
+              {chip.dotCls && !isActive && (
+                <span className={`w-2 h-2 rounded-full shrink-0 ${chip.dotCls}`} />
+              )}
+              <span>{chip.label}</span>
             </button>
-          ))}
-        </div>
-
-        {/* Visual Icon-Only Brand Source Filter Pills */}
-        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
-          <button
-            type="button"
-            onClick={() => setSourceFilter('all')}
-            className={`h-8 px-3 rounded-full text-[11.5px] font-bold cursor-pointer whitespace-nowrap tactile ${
-              sourceFilter === 'all'
-                ? 'bg-[var(--primary)] text-white shadow-sm'
-                : 'glass-card text-[var(--text-soft)]'
-            }`}
-          >
-            {lang === 'bn' ? 'সব উৎস' : 'All'}
-          </button>
-          {ORDER_SOURCES.map((src) => {
-            const active = sourceFilter === src.id;
-            const label = getSourceLabel(src.id, lang);
-            return (
-              <button
-                key={src.id}
-                type="button"
-                onClick={() => setSourceFilter(active ? 'all' : src.id)}
-                title={label}
-                aria-label={label}
-                className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 cursor-pointer tactile ${
-                  active
-                    ? 'glass-panel ring-2 ring-[var(--primary)] scale-105'
-                    : 'glass-card opacity-80 hover:opacity-100'
-                }`}
-              >
-                <SourceIcon source={src.id} className="w-4 h-4" />
-              </button>
-            );
-          })}
-        </div>
-
-        {/* Owner-Only Staff Filter Strip */}
-        {isOwner && staffList.length > 0 && (
-          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
-            <span className="inline-flex items-center gap-1 text-[11px] font-bold text-[var(--text-soft)] shrink-0 pl-0.5">
-              <Users className="w-3.5 h-3.5 text-[var(--primary)]" />
-            </span>
-            <button
-              type="button"
-              onClick={() => setStaffFilter('all')}
-              className={`h-7 px-2.5 rounded-full text-[11px] font-bold cursor-pointer whitespace-nowrap tactile shrink-0 ${
-                staffFilter === 'all'
-                  ? 'bg-[var(--primary)] text-white shadow-sm'
-                  : 'glass-card text-[var(--text-soft)]'
-              }`}
-            >
-              {lang === 'bn' ? 'সব স্টাফ' : 'All Staff'}
-            </button>
-            {staffList.map((member) => {
-              const active = staffFilter === member.id;
-              return (
-                <button
-                  key={member.id}
-                  type="button"
-                  onClick={() => setStaffFilter(active ? 'all' : member.id)}
-                  className={`h-7 px-2.5 rounded-full text-[11px] font-bold cursor-pointer whitespace-nowrap tactile shrink-0 ${
-                    active
-                      ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900 shadow-sm'
-                      : 'glass-card text-[var(--text-soft)]'
-                  }`}
-                >
-                  {member.name}
-                </button>
-              );
-            })}
-          </div>
-        )}
+          );
+        })}
       </div>
 
       {/* Offline Queue Items */}
@@ -650,6 +678,328 @@ export const OrdersPage: React.FC = () => {
           </div>
         </div>
       )}
+
+      {/* Solid Opaque Color-Coded Filter Dropdown Panel rendered in document.body Portal (z-[9999]) */}
+      {filterOpen &&
+        filterCoords &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div className="fixed inset-0 z-[9999]" role="dialog" aria-modal="true">
+            <div
+              className="fixed inset-0 z-[9998] bg-black/25"
+              onClick={() => setFilterOpen(false)}
+              aria-hidden="true"
+            />
+            <div
+              style={{
+                position: 'fixed',
+                top: filterCoords.top,
+                left: filterCoords.left,
+                width: filterCoords.width,
+                maxHeight: filterCoords.maxHeight,
+              }}
+              className="z-[9999] overflow-y-auto rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-2xl p-4 space-y-4"
+            >
+              {/* Panel Header */}
+              <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-200 dark:border-slate-800">
+                <div className="flex items-center gap-2">
+                  <SlidersHorizontal className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+                  <h3 className="text-sm font-extrabold text-slate-900 dark:text-slate-100">
+                    {lang === 'bn' ? 'অর্ডার ফিল্টার' : 'Filter Orders'}
+                  </h3>
+                  {activeFilterCount > 0 && (
+                    <span className="px-2 py-0.5 rounded-full bg-blue-100 dark:bg-blue-500/20 text-blue-700 dark:text-blue-300 text-[10.5px] font-extrabold tabular-nums">
+                      {activeFilterCount}
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  {activeFilterCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        triggerHaptic('light');
+                        setDateFilter('all');
+                        setStatusFilter('all');
+                        setSourceFilter('all');
+                        setStaffFilter('all');
+                      }}
+                      className="px-2.5 py-1 rounded-full bg-rose-50 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300 text-[11px] font-bold cursor-pointer tactile"
+                    >
+                      {lang === 'bn' ? 'রিসেট' : 'Reset'}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setFilterOpen(false)}
+                    aria-label="Close filters"
+                    className="w-7 h-7 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 flex items-center justify-center cursor-pointer tactile"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+
+              {/* Date Range Filter */}
+              <div className="space-y-2">
+                <div className="flex items-center gap-1.5 text-[11px] font-extrabold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
+                  <Calendar className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
+                  <span>{lang === 'bn' ? 'তারিখ' : 'Date Range'}</span>
+                </div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {(
+                    [
+                      ['all', t('all_orders')],
+                      ['today', t('today')],
+                      ['week', t('last_7_days')],
+                      ['month', t('this_month')],
+                    ] as Array<[DateFilterKind, string]>
+                  ).map(([df, label]) => {
+                    const selected = dateFilter === df;
+                    return (
+                      <button
+                        key={df}
+                        type="button"
+                        onClick={() => {
+                          triggerHaptic('light');
+                          setDateFilter(df);
+                        }}
+                        className={`px-3 py-2 rounded-xl border text-xs font-bold flex items-center justify-between gap-1.5 cursor-pointer tactile ${
+                          selected
+                            ? 'bg-indigo-50 dark:bg-indigo-500/20 border-indigo-400 dark:border-indigo-500 text-indigo-800 dark:text-indigo-200'
+                            : 'bg-slate-50 dark:bg-slate-800/80 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                        }`}
+                      >
+                        <span className="truncate">{label}</span>
+                        {selected && (
+                          <Check className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0 stroke-[2.75]" />
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Color-Coded Order Status Filter */}
+              <div className="space-y-2">
+                <div className="text-[11px] font-extrabold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
+                  {lang === 'bn' ? 'স্ট্যাটাস' : 'Order Status'}
+                </div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {(
+                    [
+                      {
+                        id: 'all',
+                        label: lang === 'bn' ? 'সব স্ট্যাটাস' : 'All Status',
+                        dot: 'bg-slate-400',
+                        active:
+                          'bg-slate-100 dark:bg-slate-700 border-slate-400 dark:border-slate-500 text-slate-900 dark:text-white',
+                        check: 'text-slate-700 dark:text-white',
+                      },
+                      {
+                        id: 'pending',
+                        label: lang === 'bn' ? 'পেন্ডিং' : 'Pending',
+                        dot: 'bg-amber-500',
+                        active:
+                          'bg-amber-50 dark:bg-amber-500/20 border-amber-400 dark:border-amber-500 text-amber-800 dark:text-amber-200',
+                        check: 'text-amber-600 dark:text-amber-400',
+                      },
+                      {
+                        id: 'confirmed',
+                        label: lang === 'bn' ? 'কনফার্মড' : 'Confirmed',
+                        dot: 'bg-blue-600',
+                        active:
+                          'bg-blue-50 dark:bg-blue-500/20 border-blue-400 dark:border-blue-500 text-blue-800 dark:text-blue-200',
+                        check: 'text-blue-600 dark:text-blue-400',
+                      },
+                      {
+                        id: 'delivered',
+                        label: lang === 'bn' ? 'ডেলিভারড' : 'Delivered',
+                        dot: 'bg-emerald-600',
+                        active:
+                          'bg-emerald-50 dark:bg-emerald-500/20 border-emerald-400 dark:border-emerald-500 text-emerald-800 dark:text-emerald-200',
+                        check: 'text-emerald-600 dark:text-emerald-400',
+                      },
+                      {
+                        id: 'cancelled',
+                        label: lang === 'bn' ? 'ক্যানসেল' : 'Cancelled',
+                        dot: 'bg-red-600',
+                        active:
+                          'bg-red-50 dark:bg-red-500/20 border-red-400 dark:border-red-500 text-red-800 dark:text-red-200',
+                        check: 'text-red-600 dark:text-red-400',
+                      },
+                    ] as const
+                  ).map((st) => {
+                    const selected = statusFilter === st.id;
+                    return (
+                      <button
+                        key={st.id}
+                        type="button"
+                        onClick={() => {
+                          triggerHaptic('light');
+                          setStatusFilter(st.id);
+                        }}
+                        className={`px-3 py-2 rounded-xl border text-xs font-bold flex items-center justify-between gap-1.5 cursor-pointer tactile ${
+                          st.id === 'all' ? 'col-span-2' : ''
+                        } ${
+                          selected
+                            ? st.active
+                            : 'bg-slate-50 dark:bg-slate-800/80 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                        }`}
+                      >
+                        <span className="flex items-center gap-2 min-w-0">
+                          <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${st.dot}`} />
+                          <span className="truncate">{st.label}</span>
+                        </span>
+                        {selected && (
+                          <Check className={`w-3.5 h-3.5 shrink-0 stroke-[2.75] ${st.check}`} />
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Order Source Filter */}
+              <div className="space-y-2">
+                <div className="text-[11px] font-extrabold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
+                  {t('order_source')}
+                </div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      triggerHaptic('light');
+                      setSourceFilter('all');
+                    }}
+                    className={`col-span-2 px-3 py-2 rounded-xl border text-xs font-bold flex items-center justify-between gap-1.5 cursor-pointer tactile ${
+                      sourceFilter === 'all'
+                        ? 'bg-blue-50 dark:bg-blue-500/20 border-blue-400 dark:border-blue-500 text-blue-800 dark:text-blue-200'
+                        : 'bg-slate-50 dark:bg-slate-800/80 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    <span>{lang === 'bn' ? 'সব সোর্স' : 'All Sources'}</span>
+                    {sourceFilter === 'all' && (
+                      <Check className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0 stroke-[2.75]" />
+                    )}
+                  </button>
+
+                  {ORDER_SOURCES.map((src) => {
+                    const selected = sourceFilter === src.id;
+                    const label = getSourceLabel(src.id, lang);
+                    const sourceColorMap: Record<OrderSource, string> = {
+                      messenger:
+                        'bg-sky-50 dark:bg-sky-500/20 border-sky-400 dark:border-sky-500 text-sky-800 dark:text-sky-200',
+                      whatsapp:
+                        'bg-emerald-50 dark:bg-emerald-500/20 border-emerald-400 dark:border-emerald-500 text-emerald-800 dark:text-emerald-200',
+                      instagram:
+                        'bg-pink-50 dark:bg-pink-500/20 border-pink-400 dark:border-pink-500 text-pink-800 dark:text-pink-200',
+                      tiktok:
+                        'bg-fuchsia-50 dark:bg-fuchsia-500/20 border-fuchsia-400 dark:border-fuchsia-500 text-fuchsia-800 dark:text-fuchsia-200',
+                      facebook:
+                        'bg-blue-50 dark:bg-blue-500/20 border-blue-400 dark:border-blue-500 text-blue-800 dark:text-blue-200',
+                      phone:
+                        'bg-teal-50 dark:bg-teal-500/20 border-teal-400 dark:border-teal-500 text-teal-800 dark:text-teal-200',
+                      other:
+                        'bg-slate-100 dark:bg-slate-700 border-slate-400 dark:border-slate-500 text-slate-900 dark:text-white',
+                    };
+                    const sourceColor = sourceColorMap[src.id];
+
+                    return (
+                      <button
+                        key={src.id}
+                        type="button"
+                        onClick={() => {
+                          triggerHaptic('light');
+                          setSourceFilter(selected ? 'all' : src.id);
+                        }}
+                        className={`px-3 py-2 rounded-xl border text-xs font-bold flex items-center justify-between gap-1.5 cursor-pointer tactile ${
+                          selected
+                            ? sourceColor
+                            : 'bg-slate-50 dark:bg-slate-800/80 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                        }`}
+                      >
+                        <span className="flex items-center gap-2 min-w-0">
+                          <SourceIcon source={src.id} className="w-4 h-4 shrink-0" />
+                          <span className="truncate">{label}</span>
+                        </span>
+                        {selected && <Check className="w-3.5 h-3.5 shrink-0 stroke-[2.75]" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Owner-Only Staff Filter */}
+              {isOwner && staffList.length > 0 && (
+                <div className="space-y-2">
+                  <div className="flex items-center gap-1.5 text-[11px] font-extrabold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
+                    <Users className="w-3.5 h-3.5 text-violet-600 dark:text-violet-400" />
+                    <span>{lang === 'bn' ? 'স্টাফ অনুযায়ী' : 'Staff Member'}</span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        triggerHaptic('light');
+                        setStaffFilter('all');
+                      }}
+                      className={`col-span-2 px-3 py-2 rounded-xl border text-xs font-bold flex items-center justify-between gap-1.5 cursor-pointer tactile ${
+                        staffFilter === 'all'
+                          ? 'bg-violet-50 dark:bg-violet-500/20 border-violet-400 dark:border-violet-500 text-violet-800 dark:text-violet-200'
+                          : 'bg-slate-50 dark:bg-slate-800/80 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                      }`}
+                    >
+                      <span>{lang === 'bn' ? 'সব স্টাফ' : 'All Staff'}</span>
+                      {staffFilter === 'all' && (
+                        <Check className="w-3.5 h-3.5 text-violet-600 dark:text-violet-400 shrink-0 stroke-[2.75]" />
+                      )}
+                    </button>
+
+                    {staffList.map((member) => {
+                      const selected = staffFilter === member.id;
+                      return (
+                        <button
+                          key={member.id}
+                          type="button"
+                          onClick={() => {
+                            triggerHaptic('light');
+                            setStaffFilter(selected ? 'all' : member.id);
+                          }}
+                          className={`px-3 py-2 rounded-xl border text-xs font-bold flex items-center justify-between gap-1.5 cursor-pointer tactile ${
+                            selected
+                              ? 'bg-violet-50 dark:bg-violet-500/20 border-violet-400 dark:border-violet-500 text-violet-800 dark:text-violet-200'
+                              : 'bg-slate-50 dark:bg-slate-800/80 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                          }`}
+                        >
+                          <span className="truncate">{member.name}</span>
+                          {selected && (
+                            <Check className="w-3.5 h-3.5 text-violet-600 dark:text-violet-400 shrink-0 stroke-[2.75]" />
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* Footer Done Button */}
+              <button
+                type="button"
+                onClick={() => {
+                  triggerHaptic('light');
+                  setFilterOpen(false);
+                }}
+                className="w-full h-10 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer tactile shadow-md"
+              >
+                <Check className="w-4 h-4" />
+                <span>{lang === 'bn' ? 'সম্পন্ন' : 'Done'}</span>
+              </button>
+            </div>
+          </div>,
+          document.body,
+        )}
 
       {/* Lazy Native Android Print Preview Modal */}
       {nativePrintHtml && (
