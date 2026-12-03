@@ -1,6 +1,18 @@
+import { App } from '@capacitor/app';
+import { version as PACKAGE_VERSION } from '../../package.json';
 import { isNativeApp } from './native';
 
-export const APP_VERSION = '3.0.5';
+export function normalizeVersion(raw: string): string {
+  const cleaned = String(raw || '')
+    .trim()
+    .replace(/\s+/g, '')
+    .replace(/^v+/i, '');
+  const semverMatch = cleaned.match(/(\d+(?:\.\d+)*)/);
+  if (semverMatch) return semverMatch[1];
+  return cleaned.split(/[-+]/)[0].trim();
+}
+
+export const APP_VERSION = normalizeVersion(PACKAGE_VERSION) || '3.0.7';
 export const GITHUB_REPO = 'mdbelalhosenofficial/SheVeils-Order-';
 export const GITHUB_RELEASES_ATOM = `https://github.com/${GITHUB_REPO}/releases.atom`;
 export const GITHUB_LATEST_RELEASE_API = `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`;
@@ -47,12 +59,17 @@ declare global {
   }
 }
 
-export function normalizeVersion(raw: string): string {
-  return String(raw || '')
-    .trim()
-    .replace(/^v/i, '')
-    .split(/[-+]/)[0]
-    .trim();
+export async function getInstalledAppVersion(): Promise<string> {
+  if (isNativeApp()) {
+    try {
+      const info = await App.getInfo();
+      const nativeVer = normalizeVersion(info?.version || '');
+      if (nativeVer) return nativeVer;
+    } catch {
+      // fall back to package.json version when native App plugin is unavailable
+    }
+  }
+  return APP_VERSION;
 }
 
 export function compareVersions(a: string, b: string): number {
@@ -114,7 +131,11 @@ function stripHtml(raw: string): string {
     .trim();
 }
 
-export function parseReleasesAtom(xmlText: string): AppUpdateInfo {
+export function parseReleasesAtom(
+  xmlText: string,
+  installedVersion: string = APP_VERSION,
+): AppUpdateInfo {
+  const currentVersion = normalizeVersion(installedVersion) || APP_VERSION;
   const trimmed = xmlText.trim();
   if (!trimmed || !trimmed.includes('<feed')) {
     throw new Error('Invalid GitHub Atom feed response');
@@ -155,9 +176,9 @@ export function parseReleasesAtom(xmlText: string): AppUpdateInfo {
   if (!hasEntry) {
     return {
       hasUpdate: false,
-      currentVersion: APP_VERSION,
-      latestVersion: APP_VERSION,
-      releaseName: `v${APP_VERSION}`,
+      currentVersion,
+      latestVersion: currentVersion,
+      releaseName: `v${currentVersion}`,
       releaseNotes: '',
       releaseUrl: GITHUB_LATEST_RELEASE_PAGE,
       apkUrl: null,
@@ -184,13 +205,13 @@ export function parseReleasesAtom(xmlText: string): AppUpdateInfo {
   }
 
   const latestTag = rawTag.trim();
-  const latestVersion = normalizeVersion(latestTag) || APP_VERSION;
-  const hasUpdate = compareVersions(latestVersion, APP_VERSION) > 0;
+  const latestVersion = normalizeVersion(latestTag) || currentVersion;
+  const hasUpdate = compareVersions(latestVersion, currentVersion) > 0;
   const apkUrl = buildApkDownloadUrl(latestTag);
 
   return {
     hasUpdate,
-    currentVersion: APP_VERSION,
+    currentVersion,
     latestVersion,
     releaseName: titleText || latestTag,
     releaseNotes: stripHtml(contentText),
@@ -239,11 +260,11 @@ function fetchTextNative(url: string): Promise<string> {
   });
 }
 
-async function fetchReleasesAtom(): Promise<AppUpdateInfo> {
+async function fetchReleasesAtom(currentVersion: string): Promise<AppUpdateInfo> {
   if (typeof window !== 'undefined' && typeof window.AndroidUpdater?.fetchText === 'function') {
     try {
       const xml = await fetchTextNative(GITHUB_RELEASES_ATOM);
-      return parseReleasesAtom(xml);
+      return parseReleasesAtom(xml, currentVersion);
     } catch {
       // fall through to standard browser fetch
     }
@@ -259,9 +280,9 @@ async function fetchReleasesAtom(): Promise<AppUpdateInfo> {
   if (res.status === 404) {
     return {
       hasUpdate: false,
-      currentVersion: APP_VERSION,
-      latestVersion: APP_VERSION,
-      releaseName: `v${APP_VERSION}`,
+      currentVersion,
+      latestVersion: currentVersion,
+      releaseName: `v${currentVersion}`,
       releaseNotes: '',
       releaseUrl: GITHUB_LATEST_RELEASE_PAGE,
       apkUrl: null,
@@ -277,7 +298,7 @@ async function fetchReleasesAtom(): Promise<AppUpdateInfo> {
   }
 
   const xml = await res.text();
-  return parseReleasesAtom(xml);
+  return parseReleasesAtom(xml, currentVersion);
 }
 
 interface GithubAsset {
@@ -295,7 +316,7 @@ interface GithubReleaseResponse {
   assets?: GithubAsset[];
 }
 
-async function fetchLatestReleaseApi(): Promise<AppUpdateInfo> {
+async function fetchLatestReleaseApi(currentVersion: string): Promise<AppUpdateInfo> {
   const res = await fetch(GITHUB_LATEST_RELEASE_API, {
     headers: {
       Accept: 'application/vnd.github+json',
@@ -306,9 +327,9 @@ async function fetchLatestReleaseApi(): Promise<AppUpdateInfo> {
   if (res.status === 404) {
     return {
       hasUpdate: false,
-      currentVersion: APP_VERSION,
-      latestVersion: APP_VERSION,
-      releaseName: `v${APP_VERSION}`,
+      currentVersion,
+      latestVersion: currentVersion,
+      releaseName: `v${currentVersion}`,
       releaseNotes: '',
       releaseUrl: GITHUB_LATEST_RELEASE_PAGE,
       apkUrl: null,
@@ -324,16 +345,16 @@ async function fetchLatestReleaseApi(): Promise<AppUpdateInfo> {
   }
 
   const data = (await res.json()) as GithubReleaseResponse;
-  const rawTag = String(data.tag_name || data.name || APP_VERSION).trim();
-  const latestVersion = normalizeVersion(rawTag) || APP_VERSION;
-  const hasUpdate = compareVersions(latestVersion, APP_VERSION) > 0;
+  const rawTag = String(data.tag_name || data.name || currentVersion).trim();
+  const latestVersion = normalizeVersion(rawTag) || currentVersion;
+  const hasUpdate = compareVersions(latestVersion, currentVersion) > 0;
   const assets = Array.isArray(data.assets) ? data.assets : [];
   const apkAsset =
     assets.find((a) => String(a.name || '').toLowerCase().endsWith('.apk')) || null;
 
   return {
     hasUpdate,
-    currentVersion: APP_VERSION,
+    currentVersion,
     latestVersion,
     releaseName: String(data.name || `v${latestVersion}`),
     releaseNotes: String(data.body || ''),
@@ -347,12 +368,13 @@ async function fetchLatestReleaseApi(): Promise<AppUpdateInfo> {
 }
 
 export async function checkForAppUpdate(): Promise<AppUpdateInfo> {
+  const currentVersion = await getInstalledAppVersion();
   // 1. Primary: Rate-limit-free GitHub releases.atom feed
   try {
-    return await fetchReleasesAtom();
+    return await fetchReleasesAtom(currentVersion);
   } catch {
     // 2. Fallback: GitHub REST API
-    return await fetchLatestReleaseApi();
+    return await fetchLatestReleaseApi(currentVersion);
   }
 }
 

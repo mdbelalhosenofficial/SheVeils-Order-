@@ -37,6 +37,19 @@ jobs:
       - name: Install dependencies
         run: npm install --legacy-peer-deps
 
+      - name: Sync App Version from GitHub Tag or package.json
+        run: |
+          TAG_VER=$(echo "${GITHUB_REF_NAME:-}" | tr -d '[:space:]' | sed -E 's/^[vV]+//')
+          if echo "$TAG_VER" | grep -qE '^[0-9]+(\.[0-9]+)+'; then
+            APP_VER=$(echo "$TAG_VER" | grep -oE '^[0-9]+(\.[0-9]+)*')
+            node -e "const fs=require('fs');const p=JSON.parse(fs.readFileSync('package.json','utf8'));p.version='$APP_VER';fs.writeFileSync('package.json',JSON.stringify(p,null,2)+'\n');"
+            echo "Synced package.json version to release tag $APP_VER"
+          else
+            APP_VER=$(node -e "console.log((require('./package.json').version||'3.0.7').replace(/^[vV\s]+/,'').trim())")
+            echo "Using package.json version $APP_VER"
+          fi
+          echo "RESOLVED_APP_VERSION=$APP_VER" >> "$GITHUB_ENV"
+
       - name: Build web app
         env:
           VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
@@ -45,7 +58,7 @@ jobs:
 
       - name: Add and sync Capacitor Android
         run: |
-          npm install @capacitor/core @capacitor/cli @capacitor/android @capacitor/filesystem @capacitor/share @capacitor/status-bar @capacitor/keyboard @capacitor/haptics @capacitor/assets --legacy-peer-deps
+          npm install @capacitor/core @capacitor/cli @capacitor/android @capacitor/app @capacitor/filesystem @capacitor/share @capacitor/status-bar @capacitor/keyboard @capacitor/haptics @capacitor/assets --legacy-peer-deps
           if [ ! -d "android" ]; then
             npx cap add android
           fi
@@ -56,10 +69,17 @@ jobs:
         run: |
           find android -name "*.gradle" -exec sed -i 's|mavenCentral()|maven { url "https://maven-central.storage-download.googleapis.com/maven2/" }\n        mavenCentral()|g' {} +
 
-      - name: Patch Android native print, haptics, and updater
+      - name: Sync Android versionName & Patch Native Bridges
         env:
           GITHUB_RUN_NUMBER: ${{ github.run_number }}
-        run: node scripts/patch-android-print.mjs
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+          RESOLVED_APP_VERSION: ${{ env.RESOLVED_APP_VERSION }}
+        run: |
+          node scripts/patch-android-print.mjs
+          if [ -f "android/app/build.gradle" ] && [ -n "$RESOLVED_APP_VERSION" ]; then
+            sed -i -E "s/versionName[[:space:]]+\"[^\"]*\"/versionName \"$RESOLVED_APP_VERSION\"/" android/app/build.gradle
+            grep -n "versionName\|versionCode" android/app/build.gradle || true
+          fi
 
       - name: Build & Sign Android APK
         working-directory: android

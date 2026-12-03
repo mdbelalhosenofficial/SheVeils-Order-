@@ -1,7 +1,6 @@
 import React, { Suspense, lazy, useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
-  CheckCircle2,
   ChevronRight,
   Download,
   ExternalLink,
@@ -46,6 +45,7 @@ import {
   GITHUB_LATEST_RELEASE_PAGE,
   applyAppUpdate,
   checkForAppUpdate,
+  getInstalledAppVersion,
   openLatestReleaseInBrowser,
   subscribeNativeUpdateEvents,
   type AppUpdateInfo,
@@ -120,11 +120,22 @@ export const SettingsPage: React.FC = () => {
   const [busy, setBusy] = useState(false);
 
   // App Update Checker state
+  const [currentVersion, setCurrentVersion] = useState<string>(APP_VERSION);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(null);
   const [downloadingUpdate, setDownloadingUpdate] = useState(false);
   const [downloadProgress, setDownloadProgress] = useState<number>(0);
   const [updateFallbackModalOpen, setUpdateFallbackModalOpen] = useState(false);
+
+  useEffect(() => {
+    let mounted = true;
+    getInstalledAppVersion().then((ver) => {
+      if (mounted && ver) setCurrentVersion(ver);
+    });
+    return () => {
+      mounted = false;
+    };
+  }, []);
 
   useEffect(() => {
     const unsub = subscribeNativeUpdateEvents((ev) => {
@@ -163,6 +174,7 @@ export const SettingsPage: React.FC = () => {
     setUpdateFallbackModalOpen(false);
     try {
       const info = await checkForAppUpdate();
+      setCurrentVersion(info.currentVersion);
       setUpdateInfo(info);
       if (info.hasUpdate) {
         triggerHaptic('success');
@@ -174,8 +186,8 @@ export const SettingsPage: React.FC = () => {
       } else {
         showToast(
           lang === 'bn'
-            ? `অ্যাপটি সর্বশেষ ভার্সনে আছে (v${APP_VERSION})`
-            : `You are on the latest version (v${APP_VERSION})`,
+            ? 'আপনি সর্বশেষ ভার্সনটিই ব্যবহার করছেন!'
+            : 'You are using the latest version!',
         );
       }
     } catch {
@@ -643,9 +655,13 @@ export const SettingsPage: React.FC = () => {
                     ? lang === 'bn'
                       ? `নতুন ভার্সন v${updateInfo.latestVersion} প্রস্তুত`
                       : `New version v${updateInfo.latestVersion} ready`
-                    : lang === 'bn'
-                      ? 'অ্যাপ আনইনস্টল ছাড়াই সরাসরি আপডেট'
-                      : 'In-app update without uninstalling'}
+                    : updateInfo && !updateInfo.hasUpdate
+                      ? lang === 'bn'
+                        ? 'আপনি সর্বশেষ ভার্সনটিই ব্যবহার করছেন!'
+                        : 'You are using the latest version!'
+                      : lang === 'bn'
+                        ? 'অ্যাপ আনইনস্টল ছাড়াই সরাসরি আপডেট'
+                        : 'In-app update without uninstalling'}
               </span>
             </span>
           </span>
@@ -654,90 +670,83 @@ export const SettingsPage: React.FC = () => {
             <span
               className={`px-2.5 py-1 rounded-full text-[11px] font-bold tabular-nums ${
                 updateInfo?.hasUpdate
-                  ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/35'
-                  : 'bg-[var(--primary)]/12 text-[var(--primary)]'
+                  ? 'bg-blue-500/15 text-blue-700 dark:text-blue-300 border border-blue-500/35'
+                  : updateInfo && !updateInfo.hasUpdate
+                    ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/35'
+                    : 'bg-[var(--primary)]/12 text-[var(--primary)]'
               }`}
             >
-              {updateInfo?.hasUpdate ? `New • v${updateInfo.latestVersion}` : `Update • v${APP_VERSION}`}
+              {updateInfo?.hasUpdate
+                ? `New • v${updateInfo.latestVersion}`
+                : updateInfo && !updateInfo.hasUpdate
+                  ? `Up to date • v${currentVersion}`
+                  : `Update • v${currentVersion}`}
             </span>
             <ChevronRight className="w-4 h-4 text-[var(--text-soft)]" />
           </span>
         </button>
 
-        {updateInfo && (
+        {updateInfo?.hasUpdate && (
           <div className="p-3 rounded-2xl glass-sub space-y-2.5">
-            {updateInfo.hasUpdate ? (
-              <>
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-extrabold text-emerald-700 dark:text-emerald-300">
-                    {updateInfo.releaseName}
-                  </span>
-                  {updateInfo.apkSize && (
-                    <span className="text-[11px] font-semibold text-[var(--text-soft)] tabular-nums">
-                      {(updateInfo.apkSize / (1024 * 1024)).toFixed(1)} MB
-                    </span>
-                  )}
-                </div>
-
-                {updateInfo.releaseNotes && (
-                  <p className="text-[11px] text-[var(--text-soft)] whitespace-pre-line line-clamp-4 m-0">
-                    {updateInfo.releaseNotes}
-                  </p>
-                )}
-
-                {downloadingUpdate && (
-                  <div className="space-y-1">
-                    <div className="flex justify-between text-[11px] font-bold text-[var(--primary)] tabular-nums">
-                      <span>{lang === 'bn' ? 'ডাউনলোড হচ্ছে...' : 'Downloading update...'}</span>
-                      <span>{downloadProgress}%</span>
-                    </div>
-                    <div className="h-2 rounded-full glass-card overflow-hidden">
-                      <div
-                        className="h-full rounded-full bg-[var(--primary)] transition-all duration-200"
-                        style={{ width: `${Math.max(8, downloadProgress)}%` }}
-                      />
-                    </div>
-                  </div>
-                )}
-
-                <button
-                  type="button"
-                  disabled={downloadingUpdate}
-                  onClick={handleInstallUpdate}
-                  className="w-full py-2.5 rounded-2xl bg-[var(--primary)] hover:bg-[var(--primary-dark)] text-white text-xs font-bold flex items-center justify-center gap-2 cursor-pointer tactile shadow-sm disabled:opacity-60"
-                >
-                  {downloadingUpdate ? (
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                  ) : isNativeApp() ? (
-                    <Download className="w-4 h-4" />
-                  ) : (
-                    <RefreshCw className="w-4 h-4" />
-                  )}
-                  <span>
-                    {downloadingUpdate
-                      ? lang === 'bn'
-                        ? `ডাউনলোড হচ্ছে (${downloadProgress}%)...`
-                        : `Downloading (${downloadProgress}%)...`
-                      : isNativeApp()
-                        ? lang === 'bn'
-                          ? `v${updateInfo.latestVersion} ডাউনলোড ও ইনস্টল করুন`
-                          : `Download & Install v${updateInfo.latestVersion}`
-                        : lang === 'bn'
-                          ? 'এখনই আপডেট ও রিলোড করুন'
-                          : 'Update & Reload Now'}
-                  </span>
-                </button>
-              </>
-            ) : (
-              <div className="flex items-center gap-2 text-xs font-semibold text-emerald-700 dark:text-emerald-300">
-                <CheckCircle2 className="w-4 h-4 shrink-0" />
-                <span>
-                  {lang === 'bn'
-                    ? `আপনি সর্বশেষ ভার্সন (v${APP_VERSION}) ব্যবহার করছেন।`
-                    : `You are running the latest version (v${APP_VERSION}).`}
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-extrabold text-emerald-700 dark:text-emerald-300">
+                {updateInfo.releaseName}
+              </span>
+              {updateInfo.apkSize && (
+                <span className="text-[11px] font-semibold text-[var(--text-soft)] tabular-nums">
+                  {(updateInfo.apkSize / (1024 * 1024)).toFixed(1)} MB
                 </span>
+              )}
+            </div>
+
+            {updateInfo.releaseNotes && (
+              <p className="text-[11px] text-[var(--text-soft)] whitespace-pre-line line-clamp-4 m-0">
+                {updateInfo.releaseNotes}
+              </p>
+            )}
+
+            {downloadingUpdate && (
+              <div className="space-y-1">
+                <div className="flex justify-between text-[11px] font-bold text-[var(--primary)] tabular-nums">
+                  <span>{lang === 'bn' ? 'ডাউনলোড হচ্ছে...' : 'Downloading update...'}</span>
+                  <span>{downloadProgress}%</span>
+                </div>
+                <div className="h-2 rounded-full glass-card overflow-hidden">
+                  <div
+                    className="h-full rounded-full bg-[var(--primary)] transition-all duration-200"
+                    style={{ width: `${Math.max(8, downloadProgress)}%` }}
+                  />
+                </div>
               </div>
             )}
+
+            <button
+              type="button"
+              disabled={downloadingUpdate}
+              onClick={handleInstallUpdate}
+              className="w-full py-2.5 rounded-2xl bg-[var(--primary)] hover:bg-[var(--primary-dark)] text-white text-xs font-bold flex items-center justify-center gap-2 cursor-pointer tactile shadow-sm disabled:opacity-60"
+            >
+              {downloadingUpdate ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : isNativeApp() ? (
+                <Download className="w-4 h-4" />
+              ) : (
+                <RefreshCw className="w-4 h-4" />
+              )}
+              <span>
+                {downloadingUpdate
+                  ? lang === 'bn'
+                    ? `ডাউনলোড হচ্ছে (${downloadProgress}%)...`
+                    : `Downloading (${downloadProgress}%)...`
+                  : isNativeApp()
+                    ? lang === 'bn'
+                      ? `v${updateInfo.latestVersion} ডাউনলোড ও ইনস্টল করুন`
+                      : `Download & Install v${updateInfo.latestVersion}`
+                    : lang === 'bn'
+                      ? 'এখনই আপডেট ও রিলোড করুন'
+                      : 'Update & Reload Now'}
+              </span>
+            </button>
           </div>
         )}
       </section>
@@ -1544,7 +1553,7 @@ export const SettingsPage: React.FC = () => {
                       {lang === 'bn' ? 'অ্যাপ আপডেট' : 'App Update'}
                     </h3>
                     <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 tabular-nums">
-                      {lang === 'bn' ? 'বর্তমান ভার্সন:' : 'Current Version:'} v{APP_VERSION}
+                      {lang === 'bn' ? 'বর্তমান ভার্সন:' : 'Current Version:'} v{currentVersion}
                     </p>
                   </div>
                 </div>

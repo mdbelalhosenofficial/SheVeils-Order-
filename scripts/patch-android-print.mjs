@@ -2,18 +2,35 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 const pkgPath = path.resolve(process.cwd(), 'package.json');
-let appVersion = '3.0.5';
+function cleanSemver(raw) {
+  const s = String(raw || '').trim().replace(/\s+/g, '').replace(/^v+/i, '');
+  const m = s.match(/(\d+(?:\.\d+)*)/);
+  return m ? m[1] : '';
+}
+
+let appVersion = '3.0.7';
 try {
   const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
-  if (pkg && typeof pkg.version === 'string' && pkg.version !== '0.0.0') {
-    appVersion = pkg.version;
+  const pkgVer = cleanSemver(pkg?.version);
+  if (pkgVer && pkgVer !== '0.0.0') {
+    appVersion = pkgVer;
   }
 } catch {
   // fallback to default
 }
 
+const envVer =
+  cleanSemver(process.env.RESOLVED_APP_VERSION) ||
+  cleanSemver(process.env.GITHUB_REF_NAME);
+if (envVer && envVer !== '0.0.0') {
+  appVersion = envVer;
+}
+
+const parts = appVersion.split('.').map((n) => Number.parseInt(n, 10) || 0);
+const [maj = 3, min = 0, pat = 7] = parts;
 const runNumber = Number.parseInt(process.env.GITHUB_RUN_NUMBER || '', 10);
-const computedVersionCode = Number.isFinite(runNumber) && runNumber > 0 ? 3000 + runNumber : 3005;
+const runOffset = Number.isFinite(runNumber) && runNumber > 0 ? Math.min(99, runNumber) : 0;
+const computedVersionCode = maj * 100000 + min * 1000 + pat * 100 + runOffset;
 
 // 1. Patch AndroidManifest.xml with VIBRATE, INTERNET, REQUEST_INSTALL_PACKAGES, and FileProvider
 const manifestPath = path.resolve(
