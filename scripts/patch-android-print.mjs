@@ -8,7 +8,7 @@ function cleanSemver(raw) {
   return m ? m[1] : '';
 }
 
-let appVersion = '3.0.7';
+let appVersion = '3.0.9';
 try {
   const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
   const pkgVer = cleanSemver(pkg?.version);
@@ -27,7 +27,7 @@ if (envVer && envVer !== '0.0.0') {
 }
 
 const parts = appVersion.split('.').map((n) => Number.parseInt(n, 10) || 0);
-const [maj = 3, min = 0, pat = 7] = parts;
+const [maj = 3, min = 0, pat = 9] = parts;
 const runNumber = Number.parseInt(process.env.GITHUB_RUN_NUMBER || '', 10);
 const runOffset = Number.isFinite(runNumber) && runNumber > 0 ? Math.min(99, runNumber) : 0;
 const computedVersionCode = maj * 100000 + min * 1000 + pat * 100 + runOffset;
@@ -91,12 +91,15 @@ if (fs.existsSync(path.resolve(process.cwd(), 'android/app/src/main/res'))) {
 const appGradlePath = path.resolve(process.cwd(), 'android/app/build.gradle');
 if (fs.existsSync(appGradlePath)) {
   let gradle = fs.readFileSync(appGradlePath, 'utf8');
+  const existingMatch = gradle.match(/versionCode\s+(\d+)/);
+  const existingCode = existingMatch ? Number.parseInt(existingMatch[1], 10) : 1;
+  const finalVersionCode = Math.max(computedVersionCode, existingCode + 1);
   gradle = gradle
-    .replace(/versionCode\s+\d+/, `versionCode ${computedVersionCode}`)
+    .replace(/versionCode\s+\d+/, `versionCode ${finalVersionCode}`)
     .replace(/versionName\s+"[^"]*"/, `versionName "${appVersion}"`);
   fs.writeFileSync(appGradlePath, gradle, 'utf8');
   console.log(
-    `[patch-android] Patched build.gradle versionCode=${computedVersionCode}, versionName="${appVersion}".`,
+    `[patch-android] Patched build.gradle versionCode=${finalVersionCode}, versionName="${appVersion}".`,
   );
 }
 

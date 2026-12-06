@@ -45,7 +45,7 @@ jobs:
             node -e "const fs=require('fs');const p=JSON.parse(fs.readFileSync('package.json','utf8'));p.version='$APP_VER';fs.writeFileSync('package.json',JSON.stringify(p,null,2)+'\n');"
             echo "Synced package.json version to release tag $APP_VER"
           else
-            APP_VER=$(node -e "console.log((require('./package.json').version||'3.0.7').replace(/^[vV\s]+/,'').trim())")
+            APP_VER=$(node -e "console.log((require('./package.json').version||'3.0.9').replace(/^[vV\s]+/,'').trim())")
             echo "Using package.json version $APP_VER"
           fi
           echo "RESOLVED_APP_VERSION=$APP_VER" >> "$GITHUB_ENV"
@@ -69,15 +69,18 @@ jobs:
         run: |
           find android -name "*.gradle" -exec sed -i 's|mavenCentral()|maven { url "https://maven-central.storage-download.googleapis.com/maven2/" }\n        mavenCentral()|g' {} +
 
-      - name: Sync Android versionName & Patch Native Bridges
+      - name: Patch Native Android Bridges
         env:
           GITHUB_RUN_NUMBER: ${{ github.run_number }}
           GITHUB_REF_NAME: ${{ github.ref_name }}
           RESOLVED_APP_VERSION: ${{ env.RESOLVED_APP_VERSION }}
+        run: node scripts/patch-android-print.mjs
+
+      - name: Sync versionName from package.json to build.gradle
         run: |
-          node scripts/patch-android-print.mjs
-          if [ -f "android/app/build.gradle" ] && [ -n "$RESOLVED_APP_VERSION" ]; then
-            sed -i -E "s/versionName[[:space:]]+\"[^\"]*\"/versionName \"$RESOLVED_APP_VERSION\"/" android/app/build.gradle
+          PKG_VERSION=$(node -p "require('./package.json').version.replace(/^[vV\s]+/, '').trim()")
+          if [ -f "android/app/build.gradle" ] && [ -n "$PKG_VERSION" ]; then
+            sed -i -E "s/versionName[[:space:]]+\"[^\"]*\"/versionName \"$PKG_VERSION\"/" android/app/build.gradle
             grep -n "versionName\|versionCode" android/app/build.gradle || true
           fi
 

@@ -12,7 +12,7 @@ export function normalizeVersion(raw: string): string {
   return cleaned.split(/[-+]/)[0].trim();
 }
 
-export const APP_VERSION = normalizeVersion(PACKAGE_VERSION) || '3.0.7';
+export const APP_VERSION = normalizeVersion(PACKAGE_VERSION) || '3.0.9';
 export const GITHUB_REPO = 'mdbelalhosenofficial/SheVeils-Order-';
 export const GITHUB_RELEASES_ATOM = `https://github.com/${GITHUB_REPO}/releases.atom`;
 export const GITHUB_LATEST_RELEASE_API = `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`;
