@@ -7,6 +7,9 @@
 -- Safely transfers all old orders/events before deleting extra accounts.
 -- ============================================================================
 
+alter table public.staff
+  add column if not exists duty_schedule jsonb not null default '{}'::jsonb;
+
 do $$
 declare
   v_belal_id uuid;
