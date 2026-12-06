@@ -1,5 +1,6 @@
-import { useEffect, useCallback, useSyncExternalStore } from 'react';
+import { useEffect, useCallback, useRef, useState, useSyncExternalStore } from 'react';
 import {
+  keepPreviousData,
   useInfiniteQuery,
   useMutation,
   useQuery,
@@ -9,6 +10,11 @@ import {
 } from '@tanstack/react-query';
 import { isSupabaseConfigured, supabase } from '@/lib/supabase';
 import { normalizeBdPhone } from '@/lib/phone';
+import {
+  getOrderStatusLabel,
+  normalizeOrderStatus,
+  toLegacyStatusFallback,
+} from '@/lib/orderStatus';
 import { useAuth } from './useAuth';
 import { useToast } from './useToast';
 import { useI18n } from '@/i18n';
@@ -142,9 +148,25 @@ function getCachedProductImageMap(): { byId: Map<string, string>; byName: Map<st
   return { byId, byName };
 }
 
-function mapOrderRow(row: Record<string, unknown>): Order {
-  const staffMap = getCachedStaffMap();
-  const imgMaps = getCachedProductImageMap();
+interface OrderRowMapperContext {
+  staffMap: Map<string, string>;
+  imgMaps: { byId: Map<string, string>; byName: Map<string, string> };
+  reviewSet: Set<string>;
+}
+
+function createOrderRowMapperContext(): OrderRowMapperContext {
+  return {
+    staffMap: getCachedStaffMap(),
+    imgMaps: getCachedProductImageMap(),
+    reviewSet: readReviewAskedSet(),
+  };
+}
+
+function mapOrderRow(
+  row: Record<string, unknown>,
+  ctx: OrderRowMapperContext = createOrderRowMapperContext(),
+): Order {
+  const { staffMap, imgMaps } = ctx;
 
   const rawItems = Array.isArray(row.order_items)
     ? row.order_items
@@ -267,10 +289,10 @@ function mapOrderRow(row: Record<string, unknown>): Order {
     payment_status: payStatus,
     cod_collected: codCollected,
     original_advance: originalAdvance,
-    status: (row.status as OrderStatus) || 'pending',
+    status: normalizeOrderStatus(row.status),
     cancel_reason: (row.cancel_reason as string | null) ?? null,
     review_requested:
-      Boolean(row.review_requested) || readReviewAskedSet().has(String(row.id)),
+      Boolean(row.review_requested) || ctx.reviewSet.has(String(row.id)),
     review_requested_at: (row.review_requested_at as string | null) ?? null,
     delivered_at: (row.delivered_at as string | null) ?? null,
     created_at: String(row.created_at || ''),
@@ -278,6 +300,12 @@ function mapOrderRow(row: Record<string, unknown>): Order {
     deleted_at: (row.deleted_at as string | null) ?? null,
     items,
   };
+}
+
+function mapOrderRows(rows: unknown[] | null | undefined): Order[] {
+  if (!rows || rows.length === 0) return [];
+  const ctx = createOrderRowMapperContext();
+  return rows.map((r) => mapOrderRow(r as Record<string, unknown>, ctx));
 }
 
 const ORDER_SELECT_BASE =
@@ -530,7 +558,7 @@ export function filterOrdersLocally(
         if (o.created_by !== params.staffFilter) return false;
       }
     }
-    if (params.statusFilter !== 'all' && o.status !== params.statusFilter) return false;
+    if (params.statusFilter !== 'all' && normalizeOrderStatus(o.status) !== params.statusFilter) return false;
     if (params.sourceFilter !== 'all' && o.source !== params.sourceFilter) return false;
     if (fromMs > 0 && new Date(o.created_at).getTime() < fromMs) return false;
     if (q) {
@@ -571,7 +599,14 @@ async function fetchOrdersPage(
     }
 
     if (from) q = q.gte('created_at', from);
-    if (params.statusFilter !== 'all') q = q.eq('status', params.statusFilter);
+    if (params.statusFilter !== 'all') {
+      const legacyMatch = toLegacyStatusFallback(params.statusFilter);
+      if (legacyMatch) {
+        q = q.in('status', [params.statusFilter, legacyMatch]);
+      } else {
+        q = q.eq('status', params.statusFilter);
+      }
+    }
     if (params.sourceFilter !== 'all') q = q.eq('source', params.sourceFilter);
     if (normalizedSearch) {
       q = q.ilike('search_text', `%${normalizedSearch}%`);
@@ -593,7 +628,7 @@ async function fetchOrdersPage(
   }
 
   updateSyncSnapshot({ lastSyncedAt: new Date().toISOString(), lastError: null });
-  const items = (data || []).map((r) => mapOrderRow(r as unknown as Record<string, unknown>));
+  const items = mapOrderRows(data);
 
   const isDefaultFirstPage =
     pageParam === 0 &&
@@ -663,6 +698,7 @@ export function useOrdersInfinite(params: OrdersQueryParams) {
       };
     },
     initialDataUpdatedAt: 0,
+    placeholderData: keepPreviousData,
     queryFn: ({ pageParam = 0 }) =>
       fetchOrdersPage(params, pageParam, { userId, isOwner }),
     getNextPageParam: (lastPage) => lastPage.nextPage,
@@ -782,12 +818,14 @@ export function useFollowupOrders() {
       if (!userId) return undefined;
       const snap = readCachedOrdersSnapshot(userId);
       if (!snap || snap.length === 0) return undefined;
-      return snap.filter(
-        (o) =>
+      return snap.filter((o) => {
+        const st = normalizeOrderStatus(o.status);
+        return (
           !o.deleted_at &&
-          (o.status === 'pending' || o.status === 'delivered') &&
-          (isOwner || o.created_by === userId),
-      );
+          (st === 'order_placed' || st === 'order_delivered' || st === 'order_completed') &&
+          (isOwner || o.created_by === userId)
+        );
+      });
     },
     initialDataUpdatedAt: 0,
     queryFn: async () => {
@@ -797,7 +835,7 @@ export function useFollowupOrders() {
           .from('orders')
           .select(selectCols)
           .is('deleted_at', null)
-          .in('status', ['pending', 'delivered'])
+          .in('status', ['order_placed', 'order_delivered', 'order_completed', 'pending', 'delivered'])
           .gte('created_at', cutoff)
           .order('created_at', { ascending: false })
           .limit(150);
@@ -815,41 +853,7 @@ export function useFollowupOrders() {
         error = retry.error;
       }
       if (error) throw error;
-      return (data || []).map((r) => mapOrderRow(r as unknown as Record<string, unknown>));
-    },
-  });
-}
-
-export function useDeletedOrders(enabled: boolean) {
-  const { user, staff, isOwner } = useAuth();
-  const userId = user?.id || '';
-  return useQuery({
-    queryKey: ['deleted_orders', userId, isOwner ? 'owner' : 'staff'],
-    enabled: Boolean(user && staff) && enabled && isSupabaseConfigured,
-    queryFn: async () => {
-      const cutoff = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
-      const buildQuery = (selectCols: string) => {
-        let q = supabase
-          .from('orders')
-          .select(selectCols)
-          .not('deleted_at', 'is', null)
-          .gte('deleted_at', cutoff)
-          .order('deleted_at', { ascending: false })
-          .limit(50);
-        if (!isOwner && userId) {
-          q = q.eq('created_by', userId);
-        }
-        return q;
-      };
-      let { data, error } = await buildQuery(getOrderSelectColumns());
-      if (error && supportsReviewColumns && isMissingReviewColumnError(error)) {
-        supportsReviewColumns = false;
-        const retry = await buildQuery(ORDER_SELECT_BASE);
-        data = retry.data;
-        error = retry.error;
-      }
-      if (error) throw error;
-      return (data || []).map((r) => mapOrderRow(r as unknown as Record<string, unknown>));
+      return mapOrderRows(data);
     },
   });
 }
@@ -928,15 +932,24 @@ function buildLocalCustomerLookup(
     address: latest.address,
     notes: latest.notes || '',
     total_orders: sorted.length,
-    cancelled_orders: sorted.filter((o) => o.status === 'cancelled').length,
+    cancelled_orders: sorted.filter((o) => {
+      const st = normalizeOrderStatus(o.status);
+      return st === 'order_cancelled' || st === 'order_returned';
+    }).length,
     recent_7d_orders: recent7d,
   };
 }
 
 export function useCustomerLookup(phone: string) {
   const { user, staff, isOwner } = useAuth();
-  const norm = normalizeBdPhone(phone);
-  const digits = phone.replace(/\D/g, '');
+  const [debouncedPhone, setDebouncedPhone] = useState(phone);
+  useEffect(() => {
+    const id = window.setTimeout(() => setDebouncedPhone(phone), 160);
+    return () => window.clearTimeout(id);
+  }, [phone]);
+
+  const norm = normalizeBdPhone(debouncedPhone);
+  const digits = debouncedPhone.replace(/\D/g, '');
   const enabled = Boolean(user && staff) && (digits.length >= 10 || norm.length >= 10) && isSupabaseConfigured;
   const localSnap = buildLocalCustomerLookup(phone, user?.id, isOwner);
 
@@ -946,7 +959,7 @@ export function useCustomerLookup(phone: string) {
     staleTime: 30_000,
     placeholderData: localSnap,
     queryFn: async () => {
-      const { data, error } = await supabase.rpc('customer_lookup', { p_phone: phone });
+      const { data, error } = await supabase.rpc('customer_lookup', { p_phone: debouncedPhone });
       if (error) throw error;
       return data as CustomerLookupResult;
     },
@@ -1270,9 +1283,9 @@ export function useUpdateOrderStatus() {
       patchOrderFieldsInInfiniteCaches(qc, params.orderId, (o) => ({
         ...o,
         status: params.status,
-        cancel_reason: params.status === 'cancelled' ? (params.cancelReason ?? o.cancel_reason) : null,
+        cancel_reason: params.status === 'order_cancelled' ? (params.cancelReason ?? o.cancel_reason) : null,
         delivered_at:
-          params.status === 'delivered'
+          params.status === 'order_delivered' || params.status === 'order_completed'
             ? o.delivered_at || new Date().toISOString()
             : o.delivered_at,
         updated_at: new Date().toISOString(),
@@ -1291,7 +1304,31 @@ export function useUpdateOrderStatus() {
         p_cancel_reason: params.cancelReason ?? null,
         p_expected_updated_at: params.expectedUpdatedAt ?? null,
       });
-      if (error) throw new Error(error.message);
+      if (error) {
+        const msg = String(error.message || '');
+        const isConstraintOrValidation =
+          error.code === '23514' ||
+          /Invalid status|orders_status_check|23514/i.test(msg);
+        if (isConstraintOrValidation) {
+          const legacyStatus = toLegacyStatusFallback(params.status);
+          if (legacyStatus) {
+            const retry = await supabase.rpc('update_order_status', {
+              p_order_id: params.orderId,
+              p_status: legacyStatus,
+              p_cancel_reason: params.cancelReason ?? null,
+              p_expected_updated_at: params.expectedUpdatedAt ?? null,
+            });
+            if (!retry.error) {
+              return mapOrderRow(retry.data as Record<string, unknown>);
+            }
+            throw new Error(retry.error.message);
+          }
+          throw new Error(
+            `নতুন "${getOrderStatusLabel(params.status, 'bn')}" স্ট্যাটাস চালু করতে Supabase-এ 007_order_statuses_and_profile.sql রান করুন।`,
+          );
+        }
+        throw new Error(error.message);
+      }
       return mapOrderRow(data as Record<string, unknown>);
     },
     onError: (_err, _vars, ctx) => {
@@ -1398,8 +1435,9 @@ export function useSettleOrderPayment() {
           cod_collected: nextCod,
           advance_method: params.advanceMethod ?? o.advance_method,
           payment_status: nextPayStatus,
-          status: params.markDelivered ? 'delivered' : o.status,
+          status: params.markDelivered ? 'order_delivered' : o.status,
           cancel_reason: params.markDelivered ? null : o.cancel_reason,
+          delivered_at: params.markDelivered ? o.delivered_at || new Date().toISOString() : o.delivered_at,
           updated_at: new Date().toISOString(),
         };
       });
@@ -1469,14 +1507,28 @@ export function useSettleOrderPayment() {
         updateFields.advance_method = 'cod';
       }
       if (params.markDelivered) {
-        updateFields.status = 'delivered';
+        updateFields.status = 'order_delivered';
         updateFields.cancel_reason = null;
       }
 
-      const { error: updErr } = await supabase
+      let resolvedStatus = 'order_delivered';
+      let { error: updErr } = await supabase
         .from('orders')
         .update(updateFields)
         .eq('id', params.orderId);
+
+      if (
+        updErr &&
+        params.markDelivered &&
+        (updErr.code === '23514' || /orders_status_check|23514/i.test(String(updErr.message || '')))
+      ) {
+        resolvedStatus = 'delivered';
+        const retry = await supabase
+          .from('orders')
+          .update({ ...updateFields, status: 'delivered' })
+          .eq('id', params.orderId);
+        updErr = retry.error;
+      }
       if (updErr) throw new Error(updErr.message);
 
       if (user?.id) {
@@ -1489,7 +1541,7 @@ export function useSettleOrderPayment() {
             original_advance: origAdv,
             cod_collected: codCol,
             payment_status: nextPayStatus,
-            ...(params.markDelivered ? { status: 'delivered' } : {}),
+            ...(params.markDelivered ? { status: resolvedStatus } : {}),
           },
         });
       }
@@ -1579,72 +1631,6 @@ export function useUpdateOrderPayment() {
   });
 }
 
-export function useSoftDeleteOrder() {
-  const qc = useQueryClient();
-  return useMutation({
-    onMutate: async (orderId: string) => {
-      await qc.cancelQueries({ queryKey: ['orders'] });
-      const snapshots = qc.getQueriesData<OrdersInfinite>({ queryKey: ['orders'] });
-      removeOrderFromInfiniteCaches(qc, orderId);
-      return { snapshots };
-    },
-    mutationFn: async (orderId: string) => {
-      const { error } = await supabase.rpc('soft_delete_order', { p_order_id: orderId });
-      if (error) throw new Error(error.message);
-      return orderId;
-    },
-    onError: (_err, _vars, ctx) => {
-      if (ctx?.snapshots) rollbackOrdersQueries(qc, ctx.snapshots);
-    },
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['followup_orders'] });
-      qc.invalidateQueries({ queryKey: ['deleted_orders'] });
-      qc.invalidateQueries({ queryKey: ['sales_summary'] });
-      qc.invalidateQueries({ queryKey: ['profit_summary'] });
-    },
-  });
-}
-
-export function useRestoreOrder() {
-  const qc = useQueryClient();
-  const { user, isOwner } = useAuth();
-  const deletedKey = ['deleted_orders', user?.id || '', isOwner ? 'owner' : 'staff'] as const;
-
-  return useMutation({
-    onMutate: async (orderId: string) => {
-      await qc.cancelQueries({ queryKey: ['orders'] });
-      await qc.cancelQueries({ queryKey: ['deleted_orders'] });
-      const deletedSnapshot = qc.getQueryData<Order[]>(deletedKey);
-      const targetOrder = deletedSnapshot?.find((o) => o.id === orderId);
-      const ordersSnapshots = qc.getQueriesData<OrdersInfinite>({ queryKey: ['orders'] });
-
-      if (targetOrder) {
-        prependOrderToDefaultCache(qc, { ...targetOrder, deleted_at: null });
-        qc.setQueryData<Order[]>(deletedKey, (old) =>
-          (old || []).filter((o) => o.id !== orderId),
-        );
-      }
-      return { deletedSnapshot, ordersSnapshots };
-    },
-    mutationFn: async (orderId: string) => {
-      const { data, error } = await supabase.rpc('restore_order', { p_order_id: orderId });
-      if (error) throw new Error(error.message);
-      return mapOrderRow(data as Record<string, unknown>);
-    },
-    onError: (_err, _vars, ctx) => {
-      if (ctx?.ordersSnapshots) rollbackOrdersQueries(qc, ctx.ordersSnapshots);
-      if (ctx?.deletedSnapshot) qc.setQueryData(deletedKey, ctx.deletedSnapshot);
-    },
-    onSuccess: (restored) => {
-      prependOrderToDefaultCache(qc, restored);
-      qc.invalidateQueries({ queryKey: ['followup_orders'] });
-      qc.invalidateQueries({ queryKey: ['deleted_orders'] });
-      qc.invalidateQueries({ queryKey: ['sales_summary'] });
-      qc.invalidateQueries({ queryKey: ['profit_summary'] });
-    },
-  });
-}
-
 // ============================================================================
 // Global Sync Function + Realtime Hook (mount ONCE in Layout shell only)
 // ============================================================================
@@ -1718,8 +1704,20 @@ export function useRealtimeAndOfflineSync() {
     };
   }, [syncNow, staff, user]);
 
+  const realtimeTimerRef = useRef<number | null>(null);
+
   useEffect(() => {
     if (!user || !staff || !isSupabaseConfigured) return;
+
+    const scheduleInvalidation = () => {
+      if (realtimeTimerRef.current) window.clearTimeout(realtimeTimerRef.current);
+      realtimeTimerRef.current = window.setTimeout(() => {
+        qc.invalidateQueries({ queryKey: ['orders'] });
+        qc.invalidateQueries({ queryKey: ['followup_orders'] });
+        qc.invalidateQueries({ queryKey: ['sales_summary'] });
+        qc.invalidateQueries({ queryKey: ['profit_summary'] });
+      }, 180);
+    };
 
     const channel = supabase
       .channel('sheveils-orders-realtime')
@@ -1738,10 +1736,7 @@ export function useRealtimeAndOfflineSync() {
             return;
           }
 
-          qc.invalidateQueries({ queryKey: ['orders'] });
-          qc.invalidateQueries({ queryKey: ['followup_orders'] });
-          qc.invalidateQueries({ queryKey: ['sales_summary'] });
-          qc.invalidateQueries({ queryKey: ['profit_summary'] });
+          scheduleInvalidation();
           updateSyncSnapshot({ lastSyncedAt: new Date().toISOString() });
 
           if (isOwner && actorId && actorId !== user.id && orderNo > 0) {
@@ -1762,6 +1757,10 @@ export function useRealtimeAndOfflineSync() {
       });
 
     return () => {
+      if (realtimeTimerRef.current) {
+        window.clearTimeout(realtimeTimerRef.current);
+        realtimeTimerRef.current = null;
+      }
       supabase.removeChannel(channel);
     };
   }, [isOwner, qc, showToast, staff, t, user]);

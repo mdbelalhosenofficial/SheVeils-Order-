@@ -55,7 +55,7 @@ const STOPWORDS = new Set([
 ]);
 
 function tokenizeForLocation(norm: string): { unigrams: string[]; bigrams: string[] } {
-  const cleaned = norm.replace(/[,.;:/()\[\]{}|\\!?\n\r]+/g, ' ').replace(/\s+/g, ' ').trim();
+  const cleaned = norm.replace(/[,.;:/()\[\]{}|\\!?\-–—\n\r]+/g, ' ').replace(/\s+/g, ' ').trim();
   const rawTokens = cleaned ? cleaned.split(' ') : [];
   const unigrams = rawTokens.filter((t) => t.length >= 2);
   const bigrams: string[] = [];

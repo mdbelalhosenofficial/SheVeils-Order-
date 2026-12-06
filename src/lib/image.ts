@@ -75,6 +75,18 @@ export async function uploadCompanyLogo(file: File): Promise<string> {
   return path;
 }
 
+export async function uploadDeveloperPhoto(file: File): Promise<string> {
+  const blob = await compressImageToWebP(file, 400, 0.88);
+  const path = `company/developer_${Date.now()}.webp`;
+  const { error } = await supabase.storage.from('sheveils-media').upload(path, blob, {
+    contentType: 'image/webp',
+    cacheControl: '31536000',
+    upsert: true,
+  });
+  if (error) throw error;
+  return path;
+}
+
 export async function removeMediaPath(path?: string | null): Promise<void> {
   if (!path || path.startsWith('http') || path.startsWith('data:')) return;
   await supabase.storage.from('sheveils-media').remove([path]);

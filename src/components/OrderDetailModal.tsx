@@ -4,10 +4,10 @@ import {
   Copy,
   X,
   Pencil,
-  Trash2,
   ExternalLink,
   History,
   CheckCircle2,
+  ArrowRight,
   Banknote,
   Clock,
   Truck,
@@ -29,19 +29,24 @@ import { getTelHref } from '@/lib/phone';
 import { copyTextNativeOrWeb } from '@/lib/native';
 import { triggerHaptic } from '@/lib/haptics';
 import {
+  ORDER_STATUSES,
+  getOrderStatusLabel,
+  getOrderStatusMeta,
+  normalizeOrderStatus,
+} from '@/lib/orderStatus';
+import {
   useOrderEvents,
   useSettleOrderPayment,
   useUpdateOrderStatus,
 } from '@/hooks/useAppData';
 import { useToast } from '@/hooks/useToast';
 import { SourceIcon, getSourceLabel } from './SourceBadge';
-import { PortalSelect } from './PortalSelect';
+import { PortalSelect, type PortalSelectOption } from './PortalSelect';
 
 interface OrderDetailModalProps {
   order: Order | null;
   onClose: () => void;
   onEdit: (order: Order) => void;
-  onDelete: (order: Order) => void;
 }
 
 const CANCEL_REASONS = [
@@ -51,11 +56,66 @@ const CANCEL_REASONS = [
   { id: 'other', key: 'reason_other' },
 ];
 
+const STATUS_DROPDOWN_STYLES: Record<
+  OrderStatus,
+  { activeBgClass: string; activeTextClass: string; checkClass: string }
+> = {
+  order_placed: {
+    activeBgClass: 'bg-amber-50 dark:bg-amber-500/20',
+    activeTextClass: 'text-amber-800 dark:text-amber-200',
+    checkClass: 'text-amber-600 dark:text-amber-400',
+  },
+  order_confirmed: {
+    activeBgClass: 'bg-blue-50 dark:bg-blue-500/20',
+    activeTextClass: 'text-blue-800 dark:text-blue-200',
+    checkClass: 'text-blue-600 dark:text-blue-400',
+  },
+  order_shipped: {
+    activeBgClass: 'bg-indigo-50 dark:bg-indigo-500/20',
+    activeTextClass: 'text-indigo-800 dark:text-indigo-200',
+    checkClass: 'text-indigo-600 dark:text-indigo-400',
+  },
+  order_delivered: {
+    activeBgClass: 'bg-emerald-50 dark:bg-emerald-500/20',
+    activeTextClass: 'text-emerald-800 dark:text-emerald-200',
+    checkClass: 'text-emerald-600 dark:text-emerald-400',
+  },
+  order_completed: {
+    activeBgClass: 'bg-teal-50 dark:bg-teal-500/20',
+    activeTextClass: 'text-teal-800 dark:text-teal-200',
+    checkClass: 'text-teal-600 dark:text-teal-400',
+  },
+  order_cancelled: {
+    activeBgClass: 'bg-red-50 dark:bg-red-500/20',
+    activeTextClass: 'text-red-800 dark:text-red-200',
+    checkClass: 'text-red-600 dark:text-red-400',
+  },
+  order_returned: {
+    activeBgClass: 'bg-orange-50 dark:bg-orange-500/20',
+    activeTextClass: 'text-orange-800 dark:text-orange-200',
+    checkClass: 'text-orange-600 dark:text-orange-400',
+  },
+  on_hold: {
+    activeBgClass: 'bg-slate-100 dark:bg-slate-700',
+    activeTextClass: 'text-slate-800 dark:text-slate-100',
+    checkClass: 'text-slate-600 dark:text-slate-300',
+  },
+  payment_onprocess: {
+    activeBgClass: 'bg-violet-50 dark:bg-violet-500/20',
+    activeTextClass: 'text-violet-800 dark:text-violet-200',
+    checkClass: 'text-violet-600 dark:text-violet-400',
+  },
+  payment_failed: {
+    activeBgClass: 'bg-rose-50 dark:bg-rose-500/20',
+    activeTextClass: 'text-rose-800 dark:text-rose-200',
+    checkClass: 'text-rose-600 dark:text-rose-400',
+  },
+};
+
 export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
   order,
   onClose,
   onEdit,
-  onDelete,
 }) => {
   const { lang, t } = useI18n();
   const { showToast } = useToast();
@@ -102,12 +162,12 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
 
   // 0ms Optimistic status update
   const handleStatusClick = (next: OrderStatus) => {
-    if (next === 'cancelled') {
+    if (next === 'order_cancelled') {
       triggerHaptic('warning');
       setShowCancelPicker(true);
       return;
     }
-    if (next === 'delivered' && dueAmount > 0) {
+    if (next === 'order_delivered' && dueAmount > 0) {
       triggerHaptic('light');
       setPartialModeOpen(false);
       setCodInput(codCollected > 0 ? String(codCollected) : '');
@@ -136,7 +196,7 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
     updateStatus.mutate(
       {
         orderId: order.id,
-        status: 'cancelled',
+        status: 'order_cancelled',
         cancelReason: reasonLabel,
         expectedUpdatedAt: order.updated_at,
       },
@@ -301,12 +361,8 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
     );
   };
 
-  const statusBadgeColors: Record<OrderStatus, string> = {
-    pending: 'bg-amber-500/15 text-amber-700 dark:text-amber-300',
-    confirmed: 'bg-blue-500/15 text-blue-700 dark:text-blue-300',
-    delivered: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300',
-    cancelled: 'bg-red-500/15 text-red-700 dark:text-red-300',
-  };
+  const normalizedStatus = normalizeOrderStatus(order.status);
+  const statusMeta = getOrderStatusMeta(normalizedStatus);
 
   const msgText = generateConfirmationMessage(order, msgLang);
   const partialCodPreview = Math.min(
@@ -361,9 +417,9 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
             </div>
           </div>
           <span
-            className={`px-2.5 py-1 rounded-full text-[11px] font-bold shrink-0 ${statusBadgeColors[order.status]}`}
+            className={`px-2.5 py-1 rounded-full border text-[11px] font-bold shrink-0 ${statusMeta.pillClass}`}
           >
-            {t(`st_${order.status}`)}
+            {getOrderStatusLabel(normalizedStatus, lang)}
           </span>
         </div>
 
@@ -463,7 +519,7 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
               </a>
             </div>
           )}
-          {order.status === 'cancelled' && order.cancel_reason && (
+          {normalizedStatus === 'order_cancelled' && order.cancel_reason && (
             <div className="py-2.5 flex items-center gap-2">
               <span className="w-20 text-xs font-semibold text-[var(--danger)] shrink-0">
                 {lang === 'bn' ? 'ক্যানসেল কারণ' : 'Cancel Reason'}
@@ -812,29 +868,97 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
           </div>
         )}
 
-        {/* Order Status Pills (0ms optimistic) */}
-        <div className="grid grid-cols-4 gap-1.5 mb-2">
-          {(['pending', 'confirmed', 'delivered', 'cancelled'] as OrderStatus[]).map((st) => (
-            <button
-              key={st}
-              type="button"
-              onClick={() => handleStatusClick(st)}
-              className={`py-2 px-1 rounded-full border text-[11px] font-bold cursor-pointer tactile ${
-                order.status === st
-                  ? st === 'pending'
-                    ? 'bg-amber-500/20 border-amber-500/50 text-amber-700 dark:text-amber-300'
-                    : st === 'confirmed'
-                      ? 'bg-blue-500/20 border-blue-500/50 text-blue-700 dark:text-blue-300'
-                      : st === 'delivered'
-                        ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-700 dark:text-emerald-300'
-                        : 'bg-red-500/20 border-red-500/50 text-red-700 dark:text-red-300'
-                  : 'glass-sub text-[var(--text-soft)]'
-              }`}
-            >
-              {t(`st_${st}`)}
-            </button>
-          ))}
-        </div>
+        {/* Smart Order Status Selector + 1-Tap Next-Step Action */}
+        {(() => {
+          const statusOptions: PortalSelectOption<OrderStatus>[] = ORDER_STATUSES.map((st) => ({
+            value: st.value,
+            label: lang === 'bn' ? st.labelBn : st.labelEn,
+            dotClass: st.dotClass,
+            ...STATUS_DROPDOWN_STYLES[st.value],
+          }));
+
+          const nextStepAction: {
+            next: OrderStatus;
+            labelBn: string;
+            labelEn: string;
+            btnClass: string;
+          } | null = (() => {
+            switch (normalizedStatus) {
+              case 'order_placed':
+              case 'payment_onprocess':
+              case 'payment_failed':
+                return {
+                  next: 'order_confirmed',
+                  labelBn: 'কনফার্ম করুন',
+                  labelEn: 'Confirm',
+                  btnClass: 'bg-blue-600 hover:bg-blue-700 text-white shadow-sm shadow-blue-600/20',
+                };
+              case 'order_confirmed':
+                return {
+                  next: 'order_shipped',
+                  labelBn: 'শিপড করুন',
+                  labelEn: 'Shipped',
+                  btnClass: 'bg-indigo-600 hover:bg-indigo-700 text-white shadow-sm shadow-indigo-600/20',
+                };
+              case 'order_shipped':
+                return {
+                  next: 'order_delivered',
+                  labelBn: 'ডেলিভারড',
+                  labelEn: 'Delivered',
+                  btnClass: 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm shadow-emerald-600/20',
+                };
+              case 'order_delivered':
+                return {
+                  next: 'order_completed',
+                  labelBn: 'সম্পন্ন করুন',
+                  labelEn: 'Complete',
+                  btnClass: 'bg-teal-600 hover:bg-teal-700 text-white shadow-sm shadow-teal-600/20',
+                };
+              default:
+                return null;
+            }
+          })();
+
+          return (
+            <div className="mb-2.5 space-y-1.5">
+              <div className="flex items-center justify-between px-0.5">
+                <span className="text-[11px] font-bold text-[var(--text-soft)]">
+                  {lang === 'bn' ? 'অর্ডার স্ট্যাটাস' : 'Order Status'}
+                </span>
+                <span className="text-[10.5px] font-semibold text-[var(--text-soft)]">
+                  {lang === 'bn' ? 'ট্যাপ করে পরিবর্তন করুন' : 'Tap to change'}
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                <div className="flex-1 min-w-0">
+                  <PortalSelect
+                    value={normalizedStatus}
+                    options={statusOptions}
+                    onChange={(nextVal) => {
+                      if (nextVal !== normalizedStatus) {
+                        handleStatusClick(nextVal);
+                      }
+                    }}
+                    ariaLabel={lang === 'bn' ? 'অর্ডার স্ট্যাটাস পরিবর্তন' : 'Change order status'}
+                    menuMinWidth={220}
+                    className="!py-2.5 !rounded-2xl !font-bold"
+                  />
+                </div>
+
+                {nextStepAction && (
+                  <button
+                    type="button"
+                    onClick={() => handleStatusClick(nextStepAction.next)}
+                    className={`h-[40px] px-3.5 rounded-2xl text-xs font-bold inline-flex items-center gap-1.5 shrink-0 cursor-pointer tactile whitespace-nowrap ${nextStepAction.btnClass}`}
+                  >
+                    <span>{lang === 'bn' ? nextStepAction.labelBn : nextStepAction.labelEn}</span>
+                    <ArrowRight className="w-3.5 h-3.5 shrink-0" />
+                  </button>
+                )}
+              </div>
+            </div>
+          );
+        })()}
 
         {/* Mandatory Cancel Reason Picker */}
         {showCancelPicker && (
@@ -927,7 +1051,13 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
                       {detailEntries.length > 0 && (
                         <div className="text-[10.5px] text-[var(--text-soft)] break-words">
                           {detailEntries
-                            .map(([k, v]) => `${k}: ${String(v)}`)
+                            .map(([k, v]) => {
+                              const valStr =
+                                ev.action === 'status_changed' && (k === 'from' || k === 'to')
+                                  ? getOrderStatusLabel(v, lang)
+                                  : String(v);
+                              return `${k}: ${valStr}`;
+                            })
                             .join(' · ')}
                         </div>
                       )}
@@ -996,32 +1126,18 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
           </div>
         </details>
 
-        {/* Clean Bottom Footer — Edit & Delete Only */}
-        <div className="grid grid-cols-2 gap-2">
-          <button
-            type="button"
-            onClick={() => {
-              onClose();
-              onEdit(order);
-            }}
-            className="py-2.5 rounded-2xl bg-[var(--primary)]/12 text-[var(--primary)] text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer tactile"
-          >
-            <Pencil className="w-3.5 h-3.5" />
-            <span>{t('edit')}</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              triggerHaptic('warning');
-              onClose();
-              onDelete(order);
-            }}
-            className="py-2.5 rounded-2xl bg-red-500/12 text-[var(--danger)] text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer tactile"
-          >
-            <Trash2 className="w-3.5 h-3.5" />
-            <span>{t('delete')}</span>
-          </button>
-        </div>
+        {/* Clean Bottom Footer — Edit Only (Order deletion is disabled) */}
+        <button
+          type="button"
+          onClick={() => {
+            onClose();
+            onEdit(order);
+          }}
+          className="w-full py-2.5 rounded-2xl bg-[var(--primary)]/12 text-[var(--primary)] text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer tactile"
+        >
+          <Pencil className="w-3.5 h-3.5" />
+          <span>{t('edit')}</span>
+        </button>
       </div>
     </div>
   );

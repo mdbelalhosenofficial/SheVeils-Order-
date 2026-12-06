@@ -10,6 +10,7 @@ import { useI18n } from '@/i18n';
 import { useAuth } from '@/hooks/useAuth';
 import { useOwnerSettings, useProfitSummary, useSalesSummary } from '@/hooks/useAppData';
 import { filterExpensesByRange, fmtBDT, formatDateShort } from '@/lib/format';
+import { ORDER_STATUSES, getOrderStatusLabel } from '@/lib/orderStatus';
 import { SourceIcon, getSourceLabel } from '@/components/SourceBadge';
 
 const ExpenseManagerPanel = lazy(() =>
@@ -186,7 +187,10 @@ export const AnalyticsPage: React.FC = () => {
                   {sales.totals.total_orders}
                 </div>
                 <div className="text-[10.5px] text-[var(--text-soft)] tabular-nums">
-                  {t('st_cancelled')}: {sales.totals.cancelled_orders}
+                  {getOrderStatusLabel('order_cancelled', lang)}: {sales.totals.cancelled_orders}
+                  {(sales.totals.returned_orders || 0) > 0
+                    ? ` · ${getOrderStatusLabel('order_returned', lang)}: ${sales.totals.returned_orders}`
+                    : ''}
                 </div>
               </div>
 
@@ -209,17 +213,33 @@ export const AnalyticsPage: React.FC = () => {
               </div>
             </div>
 
-            {/* Status & Dhaka Split Chips */}
+            {/* 10 Status Breakdown & Dhaka Split Chips */}
             <div className="flex flex-wrap gap-1.5 text-[11px] font-bold tabular-nums">
-              <span className="px-2.5 py-1 rounded-full bg-amber-500/12 text-amber-700 dark:text-amber-300">
-                {t('st_pending')}: {sales.totals.pending_orders}
-              </span>
-              <span className="px-2.5 py-1 rounded-full bg-blue-500/12 text-blue-700 dark:text-blue-300">
-                {t('st_confirmed')}: {sales.totals.confirmed_orders}
-              </span>
-              <span className="px-2.5 py-1 rounded-full bg-emerald-500/12 text-emerald-700 dark:text-emerald-300">
-                {t('st_delivered')}: {sales.totals.delivered_orders}
-              </span>
+              {ORDER_STATUSES.map((st) => {
+                const countMap: Record<string, number> = {
+                  order_placed: sales.totals.placed_orders ?? sales.totals.pending_orders ?? 0,
+                  order_confirmed: sales.totals.confirmed_orders ?? 0,
+                  order_shipped: sales.totals.shipped_orders ?? 0,
+                  order_delivered: sales.totals.delivered_orders ?? 0,
+                  order_completed: sales.totals.completed_orders ?? 0,
+                  order_cancelled: sales.totals.cancelled_orders ?? 0,
+                  order_returned: sales.totals.returned_orders ?? 0,
+                  on_hold: sales.totals.on_hold_orders ?? 0,
+                  payment_onprocess: sales.totals.payment_onprocess_orders ?? 0,
+                  payment_failed: sales.totals.payment_failed_orders ?? 0,
+                };
+                return (
+                  <span
+                    key={st.value}
+                    className={`px-2.5 py-1 rounded-full border inline-flex items-center gap-1.5 ${st.pillClass}`}
+                  >
+                    <span className={`w-1.5 h-1.5 rounded-full ${st.dotClass}`} />
+                    <span>
+                      {lang === 'bn' ? st.labelBn : st.labelEn}: {countMap[st.value] || 0}
+                    </span>
+                  </span>
+                );
+              })}
               <span className="px-2.5 py-1 rounded-full glass-sub text-[var(--text-soft)]">
                 {t('inside_short')}: {sales.totals.inside_count} · {t('outside_short')}:{' '}
                 {sales.totals.outside_count}
@@ -250,8 +270,12 @@ export const AnalyticsPage: React.FC = () => {
                     <tr className="text-left text-[var(--text-soft)] border-b border-[var(--border-subtle)]">
                       <th className="py-2 pr-2 font-semibold">{t('name_label')}</th>
                       <th className="py-2 px-2 text-right font-semibold">{t('all_orders')}</th>
-                      <th className="py-2 px-2 text-right font-semibold">{t('st_delivered')}</th>
-                      <th className="py-2 px-2 text-right font-semibold">{t('st_cancelled')}</th>
+                      <th className="py-2 px-2 text-right font-semibold">
+                        {getOrderStatusLabel('order_delivered', lang)}
+                      </th>
+                      <th className="py-2 px-2 text-right font-semibold">
+                        {getOrderStatusLabel('order_cancelled', lang)}
+                      </th>
                       <th className="py-2 pl-2 text-right font-semibold">{t('total_revenue')}</th>
                     </tr>
                   </thead>

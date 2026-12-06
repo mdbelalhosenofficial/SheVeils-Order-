@@ -126,7 +126,18 @@ create table if not exists public.orders (
   advance_amount numeric not null default 0 check (advance_amount >= 0),
   advance_method text default '',
   payment_status text not null default 'unpaid' check (payment_status in ('unpaid', 'partial', 'paid')),
-  status text not null default 'pending' check (status in ('pending', 'confirmed', 'delivered', 'cancelled')),
+  status text not null default 'order_placed' check (status in (
+    'order_placed',
+    'order_confirmed',
+    'order_shipped',
+    'order_delivered',
+    'order_completed',
+    'order_cancelled',
+    'order_returned',
+    'on_hold',
+    'payment_onprocess',
+    'payment_failed'
+  )),
   cancel_reason text,
   review_requested boolean not null default false,
   review_requested_at timestamptz,
@@ -341,7 +352,8 @@ returns trigger
 language plpgsql
 as $$
 begin
-  if new.status = 'delivered' and (old.status is distinct from 'delivered' or new.delivered_at is null) then
+  if new.status in ('order_delivered', 'order_completed')
+     and (old.status is distinct from new.status or new.delivered_at is null) then
     new.delivered_at := coalesce(new.delivered_at, now());
   end if;
   return new;
@@ -1032,7 +1044,7 @@ begin
     v_name, v_phone, v_address, v_notes, v_receipt_link,
     v_location, v_is_exchange, v_product_total, v_delivery_charge,
     v_is_free_delivery, v_discount, v_total,
-    v_effective_advance, v_advance_method, v_payment_status, 'pending'
+    v_effective_advance, v_advance_method, v_payment_status, 'order_placed'
   )
   returning id into v_order_id;
 
@@ -1359,12 +1371,23 @@ begin
     raise exception 'UNAUTHORIZED: Staff access required';
   end if;
 
-  if p_status not in ('pending', 'confirmed', 'delivered', 'cancelled') then
+  if p_status not in (
+    'order_placed',
+    'order_confirmed',
+    'order_shipped',
+    'order_delivered',
+    'order_completed',
+    'order_cancelled',
+    'order_returned',
+    'on_hold',
+    'payment_onprocess',
+    'payment_failed'
+  ) then
     raise exception 'VALIDATION_ERROR: Invalid status';
   end if;
 
   v_reason := nullif(btrim(coalesce(p_cancel_reason, '')), '');
-  if p_status = 'cancelled' and v_reason is null then
+  if p_status = 'order_cancelled' and v_reason is null then
     raise exception 'VALIDATION_ERROR: Cancel reason is required';
   end if;
 
@@ -1383,7 +1406,7 @@ begin
 
   update public.orders
   set status = p_status,
-      cancel_reason = case when p_status = 'cancelled' then v_reason else null end,
+      cancel_reason = case when p_status = 'order_cancelled' then v_reason else null end,
       updated_by = v_uid
   where id = p_order_id;
 
@@ -1590,7 +1613,7 @@ begin
 
   select
     count(*)::int,
-    count(*) filter (where status = 'cancelled')::int
+    count(*) filter (where status in ('order_cancelled', 'order_returned'))::int
   into v_total, v_cancelled
   from public.orders
   where phone_norm = v_norm
@@ -1684,26 +1707,33 @@ begin
 
   -- Overall sales totals (staff sees own orders only; owner sees all)
   select jsonb_build_object(
-    'total_orders', count(*) filter (where status <> 'cancelled'),
-    'pending_orders', count(*) filter (where status = 'pending'),
-    'confirmed_orders', count(*) filter (where status = 'confirmed'),
-    'delivered_orders', count(*) filter (where status = 'delivered'),
-    'cancelled_orders', count(*) filter (where status = 'cancelled'),
-    'revenue', coalesce(sum(total) filter (where status <> 'cancelled'), 0),
+    'total_orders', count(*) filter (where status not in ('order_cancelled', 'order_returned')),
+    'pending_orders', count(*) filter (where status = 'order_placed'),
+    'placed_orders', count(*) filter (where status = 'order_placed'),
+    'confirmed_orders', count(*) filter (where status = 'order_confirmed'),
+    'shipped_orders', count(*) filter (where status = 'order_shipped'),
+    'delivered_orders', count(*) filter (where status = 'order_delivered'),
+    'completed_orders', count(*) filter (where status = 'order_completed'),
+    'cancelled_orders', count(*) filter (where status = 'order_cancelled'),
+    'returned_orders', count(*) filter (where status = 'order_returned'),
+    'on_hold_orders', count(*) filter (where status = 'on_hold'),
+    'payment_onprocess_orders', count(*) filter (where status = 'payment_onprocess'),
+    'payment_failed_orders', count(*) filter (where status = 'payment_failed'),
+    'revenue', coalesce(sum(total) filter (where status not in ('order_cancelled', 'order_returned')), 0),
     'advance_collected', coalesce(sum(
       case
         when payment_status = 'paid' then total
         else least(coalesce(advance_amount, 0), total)
       end
-    ) filter (where status <> 'cancelled'), 0),
+    ) filter (where status not in ('order_cancelled', 'order_returned')), 0),
     'outstanding_due', coalesce(sum(
       greatest(0, total - case
         when payment_status = 'paid' then total
         else least(coalesce(advance_amount, 0), total)
       end)
-    ) filter (where status <> 'cancelled'), 0),
-    'inside_count', count(*) filter (where status <> 'cancelled' and location = 'inside'),
-    'outside_count', count(*) filter (where status <> 'cancelled' and location = 'outside')
+    ) filter (where status not in ('order_cancelled', 'order_returned')), 0),
+    'inside_count', count(*) filter (where status not in ('order_cancelled', 'order_returned') and location = 'inside'),
+    'outside_count', count(*) filter (where status not in ('order_cancelled', 'order_returned') and location = 'outside')
   )
   into v_totals
   from public.orders o
@@ -1719,11 +1749,11 @@ begin
     select
       o.created_by as staff_id,
       coalesce(s.name, 'Unassigned') as staff_name,
-      count(*) filter (where o.status <> 'cancelled')::int as total_orders,
-      count(*) filter (where o.status in ('confirmed', 'delivered'))::int as confirmed_orders,
-      count(*) filter (where o.status = 'delivered')::int as delivered_orders,
-      count(*) filter (where o.status = 'cancelled')::int as cancelled_orders,
-      coalesce(sum(o.total) filter (where o.status <> 'cancelled'), 0) as revenue
+      count(*) filter (where o.status not in ('order_cancelled', 'order_returned'))::int as total_orders,
+      count(*) filter (where o.status in ('order_confirmed', 'order_shipped', 'order_delivered', 'order_completed'))::int as confirmed_orders,
+      count(*) filter (where o.status in ('order_delivered', 'order_completed'))::int as delivered_orders,
+      count(*) filter (where o.status in ('order_cancelled', 'order_returned'))::int as cancelled_orders,
+      coalesce(sum(o.total) filter (where o.status not in ('order_cancelled', 'order_returned')), 0) as revenue
     from public.orders o
     left join public.staff s on s.id = o.created_by
     where o.deleted_at is null
@@ -1760,7 +1790,7 @@ begin
       from public.order_items oi
       join public.orders o on o.id = oi.order_id
       where o.deleted_at is null
-        and o.status <> 'cancelled'
+        and o.status not in ('order_cancelled', 'order_returned')
         and oi.kind = 'new'
         and (v_is_owner or o.created_by = v_uid)
         and (p_from is null or o.created_at >= p_from)
@@ -1776,9 +1806,9 @@ begin
   from (
     select
       o.source,
-      count(*) filter (where o.status <> 'cancelled')::int as total_orders,
-      count(*) filter (where o.status = 'cancelled')::int as cancelled_orders,
-      coalesce(sum(o.total) filter (where o.status <> 'cancelled'), 0) as revenue
+      count(*) filter (where o.status not in ('order_cancelled', 'order_returned'))::int as total_orders,
+      count(*) filter (where o.status in ('order_cancelled', 'order_returned'))::int as cancelled_orders,
+      coalesce(sum(o.total) filter (where o.status not in ('order_cancelled', 'order_returned')), 0) as revenue
     from public.orders o
     where o.deleted_at is null
       and (v_is_owner or o.created_by = v_uid)
@@ -1793,11 +1823,11 @@ begin
   from (
     select
       (o.created_at at time zone 'Asia/Dhaka')::date as day,
-      count(*) filter (where o.status <> 'cancelled')::int as total_orders,
-      count(*) filter (where o.status = 'cancelled')::int as cancelled_orders,
-      coalesce(sum(o.total) filter (where o.status <> 'cancelled'), 0) as revenue,
-      count(*) filter (where o.status <> 'cancelled' and o.location = 'inside')::int as inside_count,
-      count(*) filter (where o.status <> 'cancelled' and o.location = 'outside')::int as outside_count
+      count(*) filter (where o.status not in ('order_cancelled', 'order_returned'))::int as total_orders,
+      count(*) filter (where o.status in ('order_cancelled', 'order_returned'))::int as cancelled_orders,
+      coalesce(sum(o.total) filter (where o.status not in ('order_cancelled', 'order_returned')), 0) as revenue,
+      count(*) filter (where o.status not in ('order_cancelled', 'order_returned') and o.location = 'inside')::int as inside_count,
+      count(*) filter (where o.status not in ('order_cancelled', 'order_returned') and o.location = 'outside')::int as outside_count
     from public.orders o
     where o.deleted_at is null
       and (v_is_owner or o.created_by = v_uid)
@@ -1922,7 +1952,7 @@ begin
   from public.orders o
   left join public.order_finance f on f.order_id = o.id
   where o.deleted_at is null
-    and o.status <> 'cancelled'
+    and o.status not in ('order_cancelled', 'order_returned')
     and (p_from is null or o.created_at >= p_from)
     and (p_to is null or o.created_at <= p_to);
 
@@ -1949,7 +1979,7 @@ begin
     from public.orders o
     left join public.order_finance f on f.order_id = o.id
     where o.deleted_at is null
-      and o.status <> 'cancelled'
+      and o.status not in ('order_cancelled', 'order_returned')
       and (p_from is null or o.created_at >= p_from)
       and (p_to is null or o.created_at <= p_to)
     group by (o.created_at at time zone 'Asia/Dhaka')::date

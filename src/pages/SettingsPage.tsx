@@ -54,6 +54,8 @@ import { isNativeApp } from '@/lib/native';
 import { PWAInstallButton } from '@/components/PWAInstallButton';
 import type { Product, WageItem } from '@/types';
 
+import { AboutDeveloperModal, DEFAULT_DEVELOPER_PHOTO } from '@/components/AboutDeveloperModal';
+
 const ExpenseManagerPanel = lazy(() =>
   import('@/components/ExpenseManagerPanel').then((m) => ({ default: m.ExpenseManagerPanel })),
 );
@@ -126,6 +128,7 @@ export const SettingsPage: React.FC = () => {
   const [downloadingUpdate, setDownloadingUpdate] = useState(false);
   const [downloadProgress, setDownloadProgress] = useState<number>(0);
   const [updateFallbackModalOpen, setUpdateFallbackModalOpen] = useState(false);
+  const [aboutModalOpen, setAboutModalOpen] = useState(false);
 
   useEffect(() => {
     let mounted = true;
@@ -604,6 +607,7 @@ export const SettingsPage: React.FC = () => {
   };
 
   const logoUrl = getMediaUrl(compLogo);
+  const devPhotoUrl = getMediaUrl(settings?.company?.developer_photo_path);
 
   return (
     <div className="space-y-3 pb-4">
@@ -1519,6 +1523,38 @@ export const SettingsPage: React.FC = () => {
         </div>
       </section>
 
+      {/* About App & Developer Card */}
+      <section className="glass-panel rounded-3xl p-2.5">
+        <button
+          type="button"
+          onClick={() => {
+            triggerHaptic('light');
+            setAboutModalOpen(true);
+          }}
+          className="w-full p-2 rounded-2xl flex items-center justify-between gap-2.5 cursor-pointer tactile text-left"
+        >
+          <span className="flex items-center gap-3 min-w-0">
+            <span className="w-10 h-10 rounded-full ring-2 ring-[var(--primary)]/25 overflow-hidden bg-slate-950 shrink-0">
+              <img
+                src={devPhotoUrl || DEFAULT_DEVELOPER_PHOTO}
+                alt="Md Belal Hosen"
+                className="w-full h-full object-cover"
+              />
+            </span>
+            <span className="min-w-0">
+              <span className="block text-sm font-bold text-[var(--text)] truncate">
+                {lang === 'bn' ? 'অ্যাপ ও নির্মাতার পরিচিতি' : 'About App & Developer'}
+              </span>
+              <span className="block text-[11px] text-[var(--text-soft)] truncate">
+                Md Belal Hosen · {compName || 'SheVeils'} · v{currentVersion}
+              </span>
+            </span>
+          </span>
+
+          <ChevronRight className="w-4 h-4 text-[var(--text-soft)] shrink-0" />
+        </button>
+      </section>
+
       {/* Sign Out */}
       <button
         type="button"
@@ -1528,6 +1564,21 @@ export const SettingsPage: React.FC = () => {
         <LogOut className="w-4 h-4" />
         <span>{t('logout')}</span>
       </button>
+
+      <AboutDeveloperModal
+        open={aboutModalOpen}
+        onClose={() => setAboutModalOpen(false)}
+        company={
+          settings?.company || {
+            name: compName,
+            address: compAddr,
+            phone: compPhone,
+            logo_path: compLogo,
+          }
+        }
+        isOwner={isOwner}
+        appVersion={currentVersion}
+      />
 
       {/* Fallback Browser Update Dialog (if both releases.atom & API are blocked/rate-limited) */}
       {updateFallbackModalOpen &&

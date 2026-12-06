@@ -9,7 +9,17 @@ export type OrderSource =
   | 'phone'
   | 'other';
 
-export type OrderStatus = 'pending' | 'confirmed' | 'delivered' | 'cancelled';
+export type OrderStatus =
+  | 'order_placed'
+  | 'order_confirmed'
+  | 'order_shipped'
+  | 'order_delivered'
+  | 'order_completed'
+  | 'order_cancelled'
+  | 'order_returned'
+  | 'on_hold'
+  | 'payment_onprocess'
+  | 'payment_failed';
 
 export type PaymentStatus = 'unpaid' | 'partial' | 'paid';
 
@@ -125,6 +135,7 @@ export interface CompanySettings {
   address: string;
   phone: string;
   logo_path?: string;
+  developer_photo_path?: string;
   product_sizes?: Record<string, string[]>;
 }
 
@@ -201,9 +212,16 @@ export interface SalesSummary {
   totals: {
     total_orders: number;
     pending_orders: number;
+    placed_orders?: number;
     confirmed_orders: number;
+    shipped_orders?: number;
     delivered_orders: number;
+    completed_orders?: number;
     cancelled_orders: number;
+    returned_orders?: number;
+    on_hold_orders?: number;
+    payment_onprocess_orders?: number;
+    payment_failed_orders?: number;
     revenue: number;
     advance_collected: number;
     outstanding_due: number;

@@ -6,6 +6,7 @@ import {
   getPaymentBreakdown,
 } from './format';
 import { saveTextFileNativeOrWeb } from './native';
+import { getOrderStatusLabel, normalizeOrderStatus } from './orderStatus';
 import type { Order } from '@/types';
 
 /**
@@ -71,7 +72,7 @@ export async function exportOrdersCSV(
       dueAmount,
       capitalizeMethod(o.advance_method || (advancePaid === 0 ? 'cod' : '')),
       o.payment_status,
-      o.status,
+      getOrderStatusLabel(o.status, 'en'),
       o.source,
       o.created_by_name || '',
       o.notes || '',
@@ -137,6 +138,7 @@ export async function exportFullBackup(
 
       allOrders.push({
         ...(row as Order),
+        status: normalizeOrderStatus(r.status),
         advance_amount: advAmount,
         original_advance: originalAdvance,
         cod_collected: codCollected,

@@ -3,6 +3,7 @@ import { AlertTriangle, CheckCircle2, ArrowLeft } from 'lucide-react';
 import type { CustomerLookupResult, OrderLocation, OrderSource } from '@/types';
 import { useI18n } from '@/i18n';
 import { capitalizeMethod, fmtBDT } from '@/lib/format';
+import { getOrderStatusLabel } from '@/lib/orderStatus';
 import { SourceIcon, getSourceLabel } from './SourceBadge';
 
 interface SummaryItem {
@@ -97,7 +98,8 @@ export const PreSaveSummaryModal: React.FC<PreSaveSummaryModalProps> = ({
               <div className="font-bold">{t('duplicate_warning_title')}</div>
               {lookup!.recent_7d_orders.slice(0, 2).map((r) => (
                 <div key={r.id} className="mt-0.5">
-                  #{r.order_no} · {r.created_by_name || 'Staff'} · {fmtBDT(r.total)} ({r.status})
+                  #{r.order_no} · {r.created_by_name || 'Staff'} · {fmtBDT(r.total)} (
+                  {getOrderStatusLabel(r.status, lang)})
                 </div>
               ))}
             </div>

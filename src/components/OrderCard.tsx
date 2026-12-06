@@ -20,6 +20,7 @@ import {
 import { copyTextNativeOrWeb } from '@/lib/native';
 import { triggerHaptic } from '@/lib/haptics';
 import { getTelHref } from '@/lib/phone';
+import { getOrderStatusLabel, getOrderStatusMeta } from '@/lib/orderStatus';
 import { SourceIcon, getSourceLabel } from './SourceBadge';
 
 interface OrderCardProps {
@@ -50,25 +51,11 @@ export const OrderCard = React.memo<OrderCardProps>(({
   const displayItems = sendItems.length > 0 ? sendItems : order.items || [];
 
   const { dueAmount: due } = getPaymentBreakdown(order);
-
+  const statusMeta = getOrderStatusMeta(order.status);
   const statusPill = {
-    pending: {
-      cls: 'bg-amber-500/15 border-amber-500/35 text-amber-700 dark:text-amber-300',
-      label: t('st_pending'),
-    },
-    confirmed: {
-      cls: 'bg-blue-500/15 border-blue-500/35 text-blue-700 dark:text-blue-300',
-      label: t('st_confirmed'),
-    },
-    delivered: {
-      cls: 'bg-emerald-500/15 border-emerald-500/35 text-emerald-700 dark:text-emerald-300',
-      label: t('st_delivered'),
-    },
-    cancelled: {
-      cls: 'bg-red-500/15 border-red-500/35 text-red-700 dark:text-red-300',
-      label: t('st_cancelled'),
-    },
-  }[order.status];
+    cls: statusMeta.pillClass,
+    label: getOrderStatusLabel(order.status, lang),
+  };
 
   const payPill = {
     unpaid: {
@@ -144,7 +131,7 @@ export const OrderCard = React.memo<OrderCardProps>(({
       onPointerCancel={cancelLongPress}
       onPointerMove={cancelLongPress}
       onClick={handleCardClick}
-      className={`relative glass-card rounded-2xl p-2.5 sm:p-3 space-y-1.5 cursor-pointer tactile select-none ${
+      className={`relative glass-card order-card-perf rounded-2xl p-2.5 sm:p-3 space-y-1.5 cursor-pointer tactile select-none ${
         selected ? 'ring-2 ring-[var(--primary)] border-[var(--primary)]/60' : ''
       }`}
     >

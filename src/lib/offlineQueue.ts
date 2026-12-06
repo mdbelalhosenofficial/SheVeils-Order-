@@ -73,7 +73,7 @@ export function pendingPayloadToOptimisticOrder(p: PendingOrderPayload): Order {
     advance_amount: effectiveAdv,
     advance_method: p.advance_method,
     payment_status: payStatus,
-    status: 'pending',
+    status: 'order_placed',
     created_at: p._created_at,
     updated_at: p._created_at,
     items: p.items.map((it) => ({

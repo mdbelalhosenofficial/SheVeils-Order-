@@ -108,7 +108,7 @@ body {
   font-family: 'Noto Sans Bengali', -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', system-ui, sans-serif;
   background-color: var(--bg-color);
   background-image: var(--mesh-bg);
-  background-attachment: fixed;
+  background-repeat: no-repeat;
   color: var(--text);
   font-size: 14.5px;
   line-height: 1.45;
@@ -117,44 +117,39 @@ body {
   overscroll-behavior-y: contain;
 }
 
-/* Liquid Glass Surface Primitives */
+/* Liquid Glass Surface Primitives (Hardware-Composited, Mobile-Fast) */
 .glass-panel {
   background: var(--surface);
-  backdrop-filter: blur(16px) saturate(160%);
-  -webkit-backdrop-filter: blur(16px) saturate(160%);
+  backdrop-filter: blur(12px) saturate(145%);
+  -webkit-backdrop-filter: blur(12px) saturate(145%);
   border: 1px solid var(--border);
   box-shadow: var(--glass-shadow);
+  transform: translateZ(0);
 }
 
 .glass-card {
   background: var(--surface);
-  backdrop-filter: blur(16px) saturate(165%);
-  -webkit-backdrop-filter: blur(16px) saturate(165%);
   border: 1px solid var(--border);
   box-shadow: var(--glass-shadow-sm);
 }
 
 .glass-sub {
   background: var(--surface-2);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
   border: 1px solid var(--border-subtle);
 }
 
 .glass-modal {
   background: var(--surface-strong);
-  backdrop-filter: blur(22px) saturate(180%);
-  -webkit-backdrop-filter: blur(22px) saturate(180%);
+  backdrop-filter: blur(16px) saturate(160%);
+  -webkit-backdrop-filter: blur(16px) saturate(160%);
   border: 1px solid var(--border);
   box-shadow: var(--glass-modal-shadow);
 }
 
 .glass-input {
   background: var(--input-bg);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
   border: 1px solid var(--border-subtle);
-  transition: border-color 150ms ease, box-shadow 150ms ease, background-color 150ms ease;
+  transition: border-color 110ms ease, box-shadow 110ms ease, background-color 110ms ease;
 }
 
 .glass-input:focus {
@@ -163,8 +158,14 @@ body {
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 18%, transparent);
 }
 
+.order-card-perf {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 136px;
+  contain: layout style;
+}
+
 .tactile {
-  transition: transform 140ms cubic-bezier(0.22, 1, 0.36, 1), opacity 140ms ease, background-color 140ms ease, border-color 140ms ease;
+  transition: transform 90ms cubic-bezier(0.22, 1, 0.36, 1), opacity 90ms ease, background-color 90ms ease, border-color 90ms ease;
 }
 
 .tactile:active {

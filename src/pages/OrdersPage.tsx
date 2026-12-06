@@ -7,10 +7,8 @@ import {
   Check,
   FileSpreadsheet,
   Printer,
-  RotateCcw,
   Search,
   SlidersHorizontal,
-  Trash2,
   Users,
   X,
 } from 'lucide-react';
@@ -22,15 +20,13 @@ import {
   filterOrdersLocally,
   getDefaultOrdersQueryKey,
   triggerSyncNow,
-  useDeletedOrders,
   useOrdersInfinite,
   usePendingQueueOrders,
-  useRestoreOrder,
   useSettings,
-  useSoftDeleteOrder,
   useStaffList,
 } from '@/hooks/useAppData';
 import { readCachedOrdersSnapshot } from '@/lib/localCache';
+import { ORDER_STATUSES } from '@/lib/orderStatus';
 import { ORDER_SOURCES, SourceIcon, getSourceLabel } from '@/components/SourceBadge';
 import { OrderCard } from '@/components/OrderCard';
 import {
@@ -42,12 +38,10 @@ import {
 import { exportOrdersCSV } from '@/lib/exportData';
 import { isNativeApp } from '@/lib/native';
 import { triggerHaptic } from '@/lib/haptics';
-import { fmtBDT, formatDateShort } from '@/lib/format';
 import type { Order, OrderSource, OrderStatus } from '@/types';
 
-const OrderDetailModal = lazy(() =>
-  import('@/components/OrderDetailModal').then((m) => ({ default: m.OrderDetailModal })),
-);
+import { OrderDetailModal } from '@/components/OrderDetailModal';
+
 const NativePrintPreviewModal = lazy(() => import('@/components/NativePrintPreviewModal'));
 
 const DEFAULT_COMPANY = {
@@ -75,7 +69,6 @@ export const OrdersPage: React.FC = () => {
   const selectionMode = selectedIds.size > 0;
 
   const [detailOrder, setDetailOrder] = useState<Order | null>(null);
-  const [trashModalOpen, setTrashModalOpen] = useState(false);
   const [nativePrintHtml, setNativePrintHtml] = useState<string | null>(null);
 
   const [filterOpen, setFilterOpen] = useState(false);
@@ -131,7 +124,7 @@ export const OrdersPage: React.FC = () => {
   }, [filterOpen]);
 
   useEffect(() => {
-    const id = window.setTimeout(() => setDebouncedSearch(searchInput), 220);
+    const id = window.setTimeout(() => setDebouncedSearch(searchInput), 120);
     return () => window.clearTimeout(id);
   }, [searchInput]);
 
@@ -157,10 +150,6 @@ export const OrdersPage: React.FC = () => {
     sourceFilter,
     staffFilter: isOwner ? staffFilter : undefined,
   });
-
-  const { data: deletedOrders = [], isLoading: deletedLoading } = useDeletedOrders(trashModalOpen);
-  const softDeleteOrder = useSoftDeleteOrder();
-  const restoreOrder = useRestoreOrder();
 
   // Instant 0ms client-side filtered fallback from cached orders while server query updates
   const orders = useMemo(() => {
@@ -239,38 +228,6 @@ export const OrdersPage: React.FC = () => {
 
   const handleNoop = useCallback(() => {}, []);
   const handleRetryOffline = useCallback(() => triggerSyncNow(), []);
-
-  const handleDeleteOrder = useCallback(
-    (order: Order) => {
-      triggerHaptic('warning');
-      softDeleteOrder.mutate(order.id, {
-        onError: (err) => {
-          showToast((err as Error).message, { variant: 'error' });
-        },
-      });
-      showToast(
-        lang === 'bn'
-          ? `অর্ডার #${order.order_no} মুছে ফেলা হয়েছে`
-          : `Order #${order.order_no} deleted`,
-        {
-          variant: 'info',
-          durationMs: 6000,
-          actionLabel: t('undo'),
-          onAction: () => {
-            restoreOrder.mutate(order.id, {
-              onSuccess: () => {
-                showToast(lang === 'bn' ? 'অর্ডার ফিরিয়ে আনা হয়েছে' : 'Order restored');
-              },
-              onError: () => {
-                showToast(t('error_generic'), { variant: 'error' });
-              },
-            });
-          },
-        },
-      );
-    },
-    [lang, restoreOrder, showToast, softDeleteOrder, t],
-  );
 
   const handleEditOrder = useCallback(
     (order: Order) => {
@@ -470,80 +427,41 @@ export const OrdersPage: React.FC = () => {
           <Printer className="w-4 h-4 text-[var(--primary)] shrink-0" />
           <span className="hidden sm:inline">{t('print_list')}</span>
         </button>
-
-        <button
-          type="button"
-          onClick={() => setTrashModalOpen(true)}
-          title={t('trash_orders')}
-          aria-label={t('trash_orders')}
-          className="h-10 w-9 sm:w-10 rounded-2xl glass-card text-[var(--text-soft)] flex items-center justify-center cursor-pointer tactile shrink-0"
-        >
-          <Trash2 className="w-4 h-4" />
-        </button>
       </div>
 
       {/* Single Horizontal Scrollable Row for Color-Coded Primary Status Chips */}
       <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
-        {(
-          [
-            {
-              id: 'all',
-              label: lang === 'bn' ? 'সব' : 'All',
-              activeCls: 'bg-[var(--primary)] text-white border-transparent shadow-sm',
-              idleCls: 'glass-card text-[var(--text-soft)] border-transparent',
-              dotCls: '',
-            },
-            {
-              id: 'pending',
-              label: lang === 'bn' ? 'পেন্ডিং' : 'Pending',
-              activeCls: 'bg-amber-500 text-white border-amber-500 shadow-sm',
-              idleCls:
-                'bg-amber-500/10 border-amber-500/30 text-amber-800 dark:text-amber-300',
-              dotCls: 'bg-amber-500',
-            },
-            {
-              id: 'confirmed',
-              label: lang === 'bn' ? 'কনফার্মড' : 'Confirmed',
-              activeCls: 'bg-blue-600 text-white border-blue-600 shadow-sm',
-              idleCls:
-                'bg-blue-500/10 border-blue-500/30 text-blue-800 dark:text-blue-300',
-              dotCls: 'bg-blue-600',
-            },
-            {
-              id: 'delivered',
-              label: lang === 'bn' ? 'ডেলিভারড' : 'Delivered',
-              activeCls: 'bg-emerald-600 text-white border-emerald-600 shadow-sm',
-              idleCls:
-                'bg-emerald-500/10 border-emerald-500/30 text-emerald-800 dark:text-emerald-300',
-              dotCls: 'bg-emerald-600',
-            },
-            {
-              id: 'cancelled',
-              label: lang === 'bn' ? 'ক্যানসেল' : 'Cancelled',
-              activeCls: 'bg-red-600 text-white border-red-600 shadow-sm',
-              idleCls:
-                'bg-red-500/10 border-red-500/30 text-red-800 dark:text-red-300',
-              dotCls: 'bg-red-600',
-            },
-          ] as const
-        ).map((chip) => {
-          const isActive = statusFilter === chip.id;
+        <button
+          type="button"
+          onClick={() => {
+            triggerHaptic('light');
+            setStatusFilter('all');
+          }}
+          className={`h-8 px-3 rounded-full border text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 tactile ${
+            statusFilter === 'all'
+              ? 'bg-[var(--primary)] text-white border-transparent shadow-sm'
+              : 'glass-card text-[var(--text-soft)] border-transparent'
+          }`}
+        >
+          <span>{lang === 'bn' ? 'সব' : 'All'}</span>
+        </button>
+
+        {ORDER_STATUSES.map((st) => {
+          const isActive = statusFilter === st.value;
           return (
             <button
-              key={chip.id}
+              key={st.value}
               type="button"
               onClick={() => {
                 triggerHaptic('light');
-                setStatusFilter(chip.id);
+                setStatusFilter(st.value);
               }}
               className={`h-8 px-3 rounded-full border text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 tactile ${
-                isActive ? chip.activeCls : chip.idleCls
+                isActive ? st.activeClass : st.pillClass
               }`}
             >
-              {chip.dotCls && !isActive && (
-                <span className={`w-2 h-2 rounded-full shrink-0 ${chip.dotCls}`} />
-              )}
-              <span>{chip.label}</span>
+              {!isActive && <span className={`w-2 h-2 rounded-full shrink-0 ${st.dotClass}`} />}
+              <span>{lang === 'bn' ? st.labelBn : st.labelEn}</span>
             </button>
           );
         })}
@@ -626,82 +544,13 @@ export const OrdersPage: React.FC = () => {
         </>
       )}
 
-      {/* Order Detail Modal (Lazy Mounted) */}
+      {/* Order Detail Modal (Instant 0ms Mount) */}
       {activeDetailOrder && (
-        <Suspense fallback={null}>
-          <OrderDetailModal
-            order={activeDetailOrder}
-            onClose={() => setDetailOrder(null)}
-            onEdit={handleEditOrder}
-            onDelete={handleDeleteOrder}
-          />
-        </Suspense>
-      )}
-
-      {/* Trash / 30-Day Restore Modal */}
-      {trashModalOpen && (
-        <div
-          className="fixed inset-0 z-50 bg-black/45 backdrop-blur-sm flex items-end sm:items-center justify-center"
-          onClick={() => setTrashModalOpen(false)}
-        >
-          <div
-            className="w-full max-w-lg glass-modal rounded-t-3xl sm:rounded-3xl p-5 pb-[max(20px,env(safe-area-inset-bottom))] max-h-[85vh] overflow-y-auto"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="w-10 h-1 bg-[var(--border-strong)] rounded-full mx-auto mb-3 sm:hidden" />
-            <div className="flex items-center justify-between mb-3">
-              <h3 className="text-base font-bold text-[var(--text)]">{t('trash_orders')}</h3>
-              <button
-                type="button"
-                onClick={() => setTrashModalOpen(false)}
-                className="w-8 h-8 rounded-full glass-sub flex items-center justify-center text-[var(--text-soft)] cursor-pointer tactile"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            {deletedLoading ? (
-              <div className="py-8 text-center text-xs text-[var(--text-soft)]">...</div>
-            ) : deletedOrders.length === 0 ? (
-              <div className="py-8 text-center text-xs text-[var(--text-soft)]">
-                {lang === 'bn' ? 'মুছে ফেলা কোনো অর্ডার নেই' : 'No deleted orders in last 30 days'}
-              </div>
-            ) : (
-              <div className="space-y-2">
-                {deletedOrders.map((doOrder) => (
-                  <div
-                    key={doOrder.id}
-                    className="p-3 rounded-2xl glass-sub flex items-center justify-between gap-2"
-                  >
-                    <div className="min-w-0">
-                      <div className="text-xs font-bold text-[var(--text)] truncate">
-                        #{doOrder.order_no} · {doOrder.name}
-                      </div>
-                      <div className="text-[11px] text-[var(--text-soft)] tabular-nums">
-                        {doOrder.phone} · {fmtBDT(doOrder.total)} ·{' '}
-                        {doOrder.deleted_at ? formatDateShort(doOrder.deleted_at, lang) : ''}
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      disabled={restoreOrder.isPending}
-                      onClick={() => {
-                        restoreOrder.mutate(doOrder.id, {
-                          onSuccess: () => showToast(lang === 'bn' ? 'রিস্টোর হয়েছে' : 'Restored'),
-                          onError: (err) => showToast((err as Error).message, { variant: 'error' }),
-                        });
-                      }}
-                      className="px-3 py-1.5 rounded-full bg-[var(--primary)] text-white text-xs font-bold inline-flex items-center gap-1 cursor-pointer tactile shrink-0"
-                    >
-                      <RotateCcw className="w-3.5 h-3.5" />
-                      <span>{t('restore')}</span>
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        </div>
+        <OrderDetailModal
+          order={activeDetailOrder}
+          onClose={() => setDetailOrder(null)}
+          onEdit={handleEditOrder}
+        />
       )}
 
       {/* Solid Opaque Color-Coded Filter Dropdown Panel rendered in document.body Portal (z-[9999]) */}
@@ -812,74 +661,52 @@ export const OrdersPage: React.FC = () => {
                   {lang === 'bn' ? 'স্ট্যাটাস' : 'Order Status'}
                 </div>
                 <div className="grid grid-cols-2 gap-1.5">
-                  {(
-                    [
-                      {
-                        id: 'all',
-                        label: lang === 'bn' ? 'সব স্ট্যাটাস' : 'All Status',
-                        dot: 'bg-slate-400',
-                        active:
-                          'bg-slate-100 dark:bg-slate-700 border-slate-400 dark:border-slate-500 text-slate-900 dark:text-white',
-                        check: 'text-slate-700 dark:text-white',
-                      },
-                      {
-                        id: 'pending',
-                        label: lang === 'bn' ? 'পেন্ডিং' : 'Pending',
-                        dot: 'bg-amber-500',
-                        active:
-                          'bg-amber-50 dark:bg-amber-500/20 border-amber-400 dark:border-amber-500 text-amber-800 dark:text-amber-200',
-                        check: 'text-amber-600 dark:text-amber-400',
-                      },
-                      {
-                        id: 'confirmed',
-                        label: lang === 'bn' ? 'কনফার্মড' : 'Confirmed',
-                        dot: 'bg-blue-600',
-                        active:
-                          'bg-blue-50 dark:bg-blue-500/20 border-blue-400 dark:border-blue-500 text-blue-800 dark:text-blue-200',
-                        check: 'text-blue-600 dark:text-blue-400',
-                      },
-                      {
-                        id: 'delivered',
-                        label: lang === 'bn' ? 'ডেলিভারড' : 'Delivered',
-                        dot: 'bg-emerald-600',
-                        active:
-                          'bg-emerald-50 dark:bg-emerald-500/20 border-emerald-400 dark:border-emerald-500 text-emerald-800 dark:text-emerald-200',
-                        check: 'text-emerald-600 dark:text-emerald-400',
-                      },
-                      {
-                        id: 'cancelled',
-                        label: lang === 'bn' ? 'ক্যানসেল' : 'Cancelled',
-                        dot: 'bg-red-600',
-                        active:
-                          'bg-red-50 dark:bg-red-500/20 border-red-400 dark:border-red-500 text-red-800 dark:text-red-200',
-                        check: 'text-red-600 dark:text-red-400',
-                      },
-                    ] as const
-                  ).map((st) => {
-                    const selected = statusFilter === st.id;
+                  <button
+                    type="button"
+                    onClick={() => {
+                      triggerHaptic('light');
+                      setStatusFilter('all');
+                    }}
+                    className={`col-span-2 px-3 py-2 rounded-xl border text-xs font-bold flex items-center justify-between gap-1.5 cursor-pointer tactile ${
+                      statusFilter === 'all'
+                        ? 'bg-slate-100 dark:bg-slate-700 border-slate-400 dark:border-slate-500 text-slate-900 dark:text-white'
+                        : 'bg-slate-50 dark:bg-slate-800/80 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2 min-w-0">
+                      <span className="w-2.5 h-2.5 rounded-full shrink-0 bg-slate-400" />
+                      <span className="truncate">{lang === 'bn' ? 'সব স্ট্যাটাস' : 'All Status'}</span>
+                    </span>
+                    {statusFilter === 'all' && (
+                      <Check className="w-3.5 h-3.5 shrink-0 stroke-[2.75] text-slate-700 dark:text-white" />
+                    )}
+                  </button>
+
+                  {ORDER_STATUSES.map((st) => {
+                    const selected = statusFilter === st.value;
                     return (
                       <button
-                        key={st.id}
+                        key={st.value}
                         type="button"
                         onClick={() => {
                           triggerHaptic('light');
-                          setStatusFilter(st.id);
+                          setStatusFilter(selected ? 'all' : st.value);
                         }}
                         className={`px-3 py-2 rounded-xl border text-xs font-bold flex items-center justify-between gap-1.5 cursor-pointer tactile ${
-                          st.id === 'all' ? 'col-span-2' : ''
-                        } ${
                           selected
-                            ? st.active
+                            ? st.activeClass
                             : 'bg-slate-50 dark:bg-slate-800/80 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
                         }`}
                       >
                         <span className="flex items-center gap-2 min-w-0">
-                          <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${st.dot}`} />
-                          <span className="truncate">{st.label}</span>
+                          <span
+                            className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+                              selected ? 'bg-white' : st.dotClass
+                            }`}
+                          />
+                          <span className="truncate">{lang === 'bn' ? st.labelBn : st.labelEn}</span>
                         </span>
-                        {selected && (
-                          <Check className={`w-3.5 h-3.5 shrink-0 stroke-[2.75] ${st.check}`} />
-                        )}
+                        {selected && <Check className="w-3.5 h-3.5 shrink-0 stroke-[2.75]" />}
                       </button>
                     );
                   })}

@@ -25,11 +25,15 @@ import {
   useMarkReviewRequested,
   useOrdersInfinite,
   usePendingQueueOrders,
-  useRestoreOrder,
   useSalesSummary,
   useSettings,
-  useSoftDeleteOrder,
 } from '@/hooks/useAppData';
+import {
+  getOrderStatusLabel,
+  getOrderStatusMeta,
+  isExcludedFromRevenueStatus,
+  normalizeOrderStatus,
+} from '@/lib/orderStatus';
 import { readCachedOrdersSnapshot } from '@/lib/localCache';
 import {
   fmtBDT,
@@ -50,9 +54,8 @@ import { triggerHaptic } from '@/lib/haptics';
 import { SourceIcon } from '@/components/SourceBadge';
 import type { Order } from '@/types';
 
-const OrderDetailModal = lazy(() =>
-  import('@/components/OrderDetailModal').then((m) => ({ default: m.OrderDetailModal })),
-);
+import { OrderDetailModal } from '@/components/OrderDetailModal';
+
 const NativePrintPreviewModal = lazy(() => import('@/components/NativePrintPreviewModal'));
 
 const DEFAULT_COMPANY = {
@@ -96,9 +99,9 @@ function buildPendingFollowupMessage(order: Order, companyName: string, lang: 'b
   const prod = getOrderProductLabel(order, lang);
   const brand = companyName || 'SheVeils';
   if (lang === 'bn') {
-    return `আসসালামু আলাইকুম ${order.name}, ${brand}-এ আপনার #${order.order_no} অর্ডারটি (${prod} — মোট ${fmtBDT(order.total)}) পেন্ডিং রয়েছে। অর্ডারটি ডেলিভারিতে পাঠানোর জন্য অনুগ্রহ করে কনফার্ম করবেন কি? 🌸`;
+    return `আসসালামু আলাইকুম ${order.name}, ${brand}-এ আপনার #${order.order_no} অর্ডারটি (${prod} — মোট ${fmtBDT(order.total)}) প্লেস করা রয়েছে। অর্ডারটি ডেলিভারিতে পাঠানোর জন্য অনুগ্রহ করে কনফার্ম করবেন কি? 🌸`;
   }
-  return `Assalamu Alaikum ${order.name}, your ${brand} order #${order.order_no} (${prod} — Total ${fmtBDT(order.total)}) is currently pending. Would you like us to confirm and dispatch it? 🌸`;
+  return `Assalamu Alaikum ${order.name}, your ${brand} order #${order.order_no} (${prod} — Total ${fmtBDT(order.total)}) is placed and awaiting confirmation. Would you like us to confirm and dispatch it? 🌸`;
 }
 
 function formatAgeBadge(ms: number, lang: 'bn' | 'en'): string {
@@ -143,8 +146,6 @@ export const HomePage: React.FC = () => {
   const { data: todaySales } = useSalesSummary(todayRange.startIso, todayRange.endIso);
   const { data: followupOrders = [] } = useFollowupOrders();
   const markReviewRequested = useMarkReviewRequested();
-  const softDeleteOrder = useSoftDeleteOrder();
-  const restoreOrder = useRestoreOrder();
 
   const [detailOrder, setDetailOrder] = useState<Order | null>(null);
   const [nativePrintHtml, setNativePrintHtml] = useState<string | null>(null);
@@ -184,7 +185,8 @@ export const HomePage: React.FC = () => {
 
     for (const o of byId.values()) {
       if (!isOwner && (!userId || o.created_by !== userId)) continue;
-      if (o.status === 'delivered' && !o.review_requested) {
+      const st = normalizeOrderStatus(o.status);
+      if ((st === 'order_delivered' || st === 'order_completed') && !o.review_requested) {
         const refIso = o.delivered_at || o.updated_at || o.created_at;
         const refMs = new Date(refIso).getTime();
         if (!Number.isNaN(refMs)) {
@@ -193,7 +195,7 @@ export const HomePage: React.FC = () => {
             reviews.push({ order: o, ageMs });
           }
         }
-      } else if (o.status === 'pending') {
+      } else if (st === 'order_placed') {
         const createdMs = new Date(o.created_at).getTime();
         if (!Number.isNaN(createdMs)) {
           const ageMs = nowMs - createdMs;
@@ -230,8 +232,9 @@ export const HomePage: React.FC = () => {
 
     for (const o of orders) {
       if (o.deleted_at) continue;
-      if (o.status === 'pending') pendingLocal += 1;
-      if (o.status !== 'cancelled') {
+      const st = normalizeOrderStatus(o.status);
+      if (st === 'order_placed') pendingLocal += 1;
+      if (!isExcludedFromRevenueStatus(st)) {
         totalDueLocal += getPaymentBreakdown(o).dueAmount;
         const createdMs = new Date(o.created_at).getTime();
         if (createdMs >= todayRange.startMs) {
@@ -243,7 +246,7 @@ export const HomePage: React.FC = () => {
 
     // Prefer accurate server today revenue & count once loaded, keep 0ms local fallback immediately
     return {
-      todayOrders: todaySales ? Math.max(0, todaySales.totals.total_orders - todaySales.totals.cancelled_orders) : todayCountLocal,
+      todayOrders: todaySales ? todaySales.totals.total_orders : todayCountLocal,
       pendingOrders: pendingLocal,
       todaySalesAmount: todaySales ? todaySales.totals.revenue : todaySalesLocal,
       totalDueAmount: totalDueLocal,
@@ -350,28 +353,6 @@ export const HomePage: React.FC = () => {
           : `Copied follow-up message for #${order.order_no}`,
       );
     }
-  };
-
-  const handleDeleteOrder = (order: Order) => {
-    triggerHaptic('warning');
-    softDeleteOrder.mutate(order.id, {
-      onError: (err) => showToast((err as Error).message, { variant: 'error' }),
-    });
-    showToast(
-      lang === 'bn'
-        ? `অর্ডার #${order.order_no} মুছে ফেলা হয়েছে`
-        : `Order #${order.order_no} deleted`,
-      {
-        variant: 'info',
-        durationMs: 6000,
-        actionLabel: t('undo'),
-        onAction: () => {
-          restoreOrder.mutate(order.id, {
-            onSuccess: () => showToast(lang === 'bn' ? 'অর্ডার ফিরিয়ে আনা হয়েছে' : 'Order restored'),
-          });
-        },
-      },
-    );
   };
 
   const firstName = (staff?.name || 'Team').split(' ')[0];
@@ -847,12 +828,7 @@ export const HomePage: React.FC = () => {
                 .map((it) => formatCardItemSummary(it))
                 .join(' · ');
 
-              const statusColor = {
-                pending: 'bg-amber-500/15 text-amber-700 dark:text-amber-300',
-                confirmed: 'bg-blue-500/15 text-blue-700 dark:text-blue-300',
-                delivered: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300',
-                cancelled: 'bg-red-500/15 text-red-700 dark:text-red-300',
-              }[ord.status];
+              const statusMeta = getOrderStatusMeta(ord.status);
 
               return (
                 <button
@@ -870,8 +846,10 @@ export const HomePage: React.FC = () => {
                       <span className="text-xs font-extrabold text-[var(--text)] tabular-nums">
                         {ord.order_no > 0 ? `#${ord.order_no}` : lang === 'bn' ? 'কিউ' : 'Queued'}
                       </span>
-                      <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold leading-none ${statusColor}`}>
-                        {t(`st_${ord.status}`)}
+                      <span
+                        className={`px-2 py-0.5 rounded-full border text-[10px] font-bold leading-none ${statusMeta.pillClass}`}
+                      >
+                        {getOrderStatusLabel(ord.status, lang)}
                       </span>
                       <SourceIcon source={ord.source} className="w-3.5 h-3.5 shrink-0" />
                       <span className="text-xs font-bold text-[var(--text)] truncate">
@@ -903,14 +881,11 @@ export const HomePage: React.FC = () => {
       </section>
 
       {activeDetailOrder && (
-        <Suspense fallback={null}>
-          <OrderDetailModal
-            order={activeDetailOrder}
-            onClose={() => setDetailOrder(null)}
-            onEdit={(o) => navigate('/new', { state: { editOrder: o } })}
-            onDelete={handleDeleteOrder}
-          />
-        </Suspense>
+        <OrderDetailModal
+          order={activeDetailOrder}
+          onClose={() => setDetailOrder(null)}
+          onEdit={(o) => navigate('/new', { state: { editOrder: o } })}
+        />
       )}
 
       {nativePrintHtml && (

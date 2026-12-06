@@ -1,6 +1,7 @@
 import type { CompanySettings, Order } from '@/types';
 import type { Lang } from '@/i18n';
 import { formatCompactItemCode, getPaymentBreakdown } from './format';
+import { ORDER_STATUSES, getOrderStatusLabel, normalizeOrderStatus } from './orderStatus';
 import { saveTextFileNativeOrWeb } from './native';
 import { getMediaUrl } from './supabase';
 
@@ -51,24 +52,9 @@ export function buildOrdersPrintHtml(params: {
   let totalAdvance = 0;
   let totalCod = 0;
   let totalDue = 0;
-  const statusCounts = { pending: 0, confirmed: 0, delivered: 0, cancelled: 0 };
+  const statusCounts: Record<string, number> = {};
 
-  const statusText = (st: Order['status']) => {
-    if (isBn) {
-      return {
-        pending: 'পেন্ডিং',
-        confirmed: 'কনফার্মড',
-        delivered: 'ডেলিভারড',
-        cancelled: 'ক্যানসেল',
-      }[st];
-    }
-    return {
-      pending: 'Pending',
-      confirmed: 'Confirmed',
-      delivered: 'Delivered',
-      cancelled: 'Cancelled',
-    }[st];
-  };
+  const statusText = (st: Order['status']) => getOrderStatusLabel(st, lang);
 
   const payText = (o: Order) => {
     if (isBn) {
@@ -79,7 +65,8 @@ export function buildOrdersPrintHtml(params: {
 
   const rowsHtml = orders
     .map((o, idx) => {
-      statusCounts[o.status] = (statusCounts[o.status] || 0) + 1;
+      const normStatus = normalizeOrderStatus(o.status);
+      statusCounts[normStatus] = (statusCounts[normStatus] || 0) + 1;
       const { advancePaid, codCollected, dueAmount } = getPaymentBreakdown(o);
       totalAmount += Number(o.total) || 0;
       totalAdvance += advancePaid;
@@ -286,10 +273,9 @@ export function buildOrdersPrintHtml(params: {
           <div><strong>${isBn ? 'বাকি:' : 'Due:'}</strong> <span class="num">৳${totalDue.toLocaleString('en-IN')}</span></div>
           <div>
             <strong>${isBn ? 'স্ট্যাটাস:' : 'Status:'}</strong>
-            ${isBn ? 'পেন্ডিং' : 'Pending'} ${statusCounts.pending} ·
-            ${isBn ? 'কনফার্মড' : 'Confirmed'} ${statusCounts.confirmed} ·
-            ${isBn ? 'ডেলিভারড' : 'Delivered'} ${statusCounts.delivered} ·
-            ${isBn ? 'ক্যানসেল' : 'Cancelled'} ${statusCounts.cancelled}
+            ${ORDER_STATUSES.filter((s) => (statusCounts[s.value] || 0) > 0)
+              .map((s) => `${esc(isBn ? s.labelBn : s.labelEn)} ${statusCounts[s.value]}`)
+              .join(' · ') || '—'}
           </div>
         </div>
       </div>
