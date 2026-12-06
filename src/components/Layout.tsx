@@ -33,6 +33,7 @@ import {
   resolveStaffDutySchedule,
   useDhakaClock,
 } from '@/lib/duty';
+import { checkForAppUpdateSmart } from '@/lib/appUpdater';
 
 const SyncStatusModal = lazy(() =>
   import('./SyncStatusModal').then((m) => ({ default: m.SyncStatusModal })),
@@ -70,6 +71,7 @@ export const Layout: React.FC = () => {
   const [syncModalOpen, setSyncModalOpen] = useState(false);
   const [dutyModalOpen, setDutyModalOpen] = useState(false);
   const [keyboardOpen, setKeyboardOpen] = useState(false);
+  const [updateReady, setUpdateReady] = useState(false);
   const clock = useDhakaClock();
 
   const currentMember =
@@ -139,6 +141,18 @@ export const Layout: React.FC = () => {
       document.removeEventListener('focusin', onFocusIn);
       document.removeEventListener('focusout', onFocusOut);
       vv?.removeEventListener('resize', updateKb);
+    };
+  }, [native]);
+
+  useEffect(() => {
+    let mounted = true;
+    checkForAppUpdateSmart(false).then((info) => {
+      if (!mounted || !info) return;
+      const ready = Boolean(info.hasUpdate && (!native || info.apkUrl));
+      setUpdateReady(ready);
+    });
+    return () => {
+      mounted = false;
     };
   }, [native]);
 
@@ -282,10 +296,16 @@ export const Layout: React.FC = () => {
           <NavLink
             to="/settings"
             onClick={() => triggerHaptic('light')}
-            title={t('nav_settings')}
+            title={
+              updateReady
+                ? lang === 'bn'
+                  ? 'সেটিংস (নতুন আপডেট প্রস্তুত)'
+                  : 'Settings (Update available)'
+                : t('nav_settings')
+            }
             aria-label={t('nav_settings')}
             className={({ isActive }) =>
-              `w-9 h-9 rounded-2xl flex items-center justify-center cursor-pointer tactile shrink-0 ${
+              `w-9 h-9 rounded-2xl flex items-center justify-center relative cursor-pointer tactile shrink-0 ${
                 isActive
                   ? 'bg-[var(--primary)] text-white shadow-sm'
                   : 'glass-sub text-[var(--text-soft)] hover:text-[var(--text)]'
@@ -293,6 +313,12 @@ export const Layout: React.FC = () => {
             }
           >
             <Settings className="w-4 h-4" />
+            {updateReady && (
+              <span
+                aria-hidden="true"
+                className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-rose-500 ring-2 ring-white dark:ring-slate-900 animate-pulse"
+              />
+            )}
           </NavLink>
         </div>
       </header>
@@ -382,9 +408,12 @@ export const Layout: React.FC = () => {
             onClick={() => triggerHaptic('light')}
             title={t('nav_new')}
             aria-label={t('nav_new')}
+            style={{
+              background: 'linear-gradient(135deg, var(--primary), var(--accent-indigo))',
+            }}
             className={({ isActive }) =>
-              `w-14 h-14 rounded-full bg-gradient-to-br from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white flex items-center justify-center shrink-0 shadow-lg shadow-blue-600/35 border border-white/30 tactile ${
-                isActive ? 'ring-3 ring-blue-400/50 scale-105' : ''
+              `w-14 h-14 rounded-full text-white flex items-center justify-center shrink-0 shadow-lg border border-white/30 tactile ${
+                isActive ? 'ring-3 ring-[var(--primary)]/45 scale-105' : ''
               }`
             }
           >

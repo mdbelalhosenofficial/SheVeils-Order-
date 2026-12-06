@@ -8,7 +8,7 @@ function cleanSemver(raw) {
   return m ? m[1] : '';
 }
 
-let appVersion = '3.1.1';
+let appVersion = '3.2.0';
 try {
   const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
   const pkgVer = cleanSemver(pkg?.version);
@@ -27,10 +27,10 @@ if (envVer && envVer !== '0.0.0') {
 }
 
 const parts = appVersion.split('.').map((n) => Number.parseInt(n, 10) || 0);
-const [maj = 3, min = 1, pat = 0] = parts;
+const [maj = 3, min = 2, pat = 0] = parts;
 const runNumber = Number.parseInt(process.env.GITHUB_RUN_NUMBER || '', 10);
-const runOffset = Number.isFinite(runNumber) && runNumber > 0 ? Math.min(99, runNumber) : 0;
-const computedVersionCode = maj * 100000 + min * 1000 + pat * 100 + runOffset;
+const runOffset = Number.isFinite(runNumber) && runNumber > 0 ? Math.min(9999, runNumber) : 0;
+const computedVersionCode = maj * 10000000 + min * 100000 + pat * 10000 + runOffset;
 
 // 1. Patch AndroidManifest.xml with VIBRATE, INTERNET, REQUEST_INSTALL_PACKAGES, and FileProvider
 const manifestPath = path.resolve(
@@ -140,6 +140,7 @@ import com.getcapacitor.BridgeActivity;
 import java.io.BufferedInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
@@ -296,6 +297,12 @@ public class MainActivity extends BridgeActivity {
                         return;
                     }
 
+                    String contentType = conn.getContentType();
+                    if (contentType != null && contentType.toLowerCase().contains("text/html")) {
+                        emitUpdateState("error", 0, "Invalid APK response (HTML page received)");
+                        return;
+                    }
+
                     long totalLen = conn.getContentLengthLong();
                     File updatesDir = new File(getCacheDir(), "updates");
                     if (!updatesDir.exists()) updatesDir.mkdirs();
@@ -322,6 +329,21 @@ public class MainActivity extends BridgeActivity {
                             }
                         }
                         out.flush();
+                    }
+
+                    boolean validApk = false;
+                    if (outFile.exists() && outFile.length() > 100000L) {
+                        try (FileInputStream fis = new FileInputStream(outFile)) {
+                            int b0 = fis.read();
+                            int b1 = fis.read();
+                            validApk = (b0 == 0x50 && b1 == 0x4B);
+                        }
+                    }
+
+                    if (!validApk) {
+                        outFile.delete();
+                        emitUpdateState("error", 0, "Invalid APK download");
+                        return;
                     }
 
                     launchApkInstaller(outFile);

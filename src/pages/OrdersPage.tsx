@@ -848,7 +848,7 @@ export const OrdersPage: React.FC = () => {
                   triggerHaptic('light');
                   setFilterOpen(false);
                 }}
-                className="w-full h-10 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer tactile shadow-md"
+                className="w-full h-10 rounded-xl bg-[var(--primary)] hover:bg-[var(--primary-dark)] text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer tactile shadow-md"
               >
                 <Check className="w-4 h-4" />
                 <span>{lang === 'bn' ? 'সম্পন্ন' : 'Done'}</span>

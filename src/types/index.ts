@@ -27,10 +27,17 @@ export type OrderLocation = 'inside' | 'outside';
 
 export type DutyManualMode = 'auto' | 'on' | 'off';
 
-export interface DutySchedule {
-  enabled: boolean;
+export interface DutySlot {
   startTime: string; // "HH:mm" (24h Asia/Dhaka)
   endTime: string; // "HH:mm" (24h Asia/Dhaka)
+  label?: string;
+}
+
+export interface DutySchedule {
+  enabled: boolean;
+  startTime: string; // Primary/first slot start ("HH:mm" 24h Asia/Dhaka)
+  endTime: string; // Primary/first slot end ("HH:mm" 24h Asia/Dhaka)
+  slots?: DutySlot[]; // Multiple split-shifts per day (1..5)
   offDays?: number[]; // 0=Sun .. 6=Sat
   manualMode: DutyManualMode;
   label?: string;

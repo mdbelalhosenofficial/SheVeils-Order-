@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, Clock, Power, Save, Users, X } from 'lucide-react';
+import { Check, Clock, Plus, Power, Save, Trash2, Users, X } from 'lucide-react';
 import { useI18n } from '@/i18n';
 import { useAuth } from '@/hooks/useAuth';
 import { useToast } from '@/hooks/useToast';
@@ -13,15 +13,21 @@ import {
   DUTY_PRESETS,
   WEEKDAYS,
   evaluateDutyStatus,
+  formatDurationShort,
   formatDutyWindow,
+  formatSlotWindow,
   formatTime12h,
+  getDutySlots,
   getDutySummaryText,
+  getSlotDurationMinutes,
+  getTotalDutyMinutes,
   normalizeDutySchedule,
   resolveStaffDutySchedule,
   useDhakaClock,
 } from '@/lib/duty';
 import { triggerHaptic } from '@/lib/haptics';
-import type { DutyManualMode, DutySchedule } from '@/types';
+import type { DutyPreset } from '@/lib/duty';
+import type { DutyManualMode, DutySchedule, DutySlot } from '@/types';
 
 interface DutyStatusModalProps {
   open: boolean;
@@ -70,6 +76,8 @@ export const DutyStatusModal: React.FC<DutyStatusModalProps> = ({ open, onClose 
 
   if (!open || typeof document === 'undefined') return null;
 
+  const draftSlots = getDutySlots(draft);
+  const totalDutyMins = getTotalDutyMinutes(draftSlots);
   const ownEval = evaluateDutyStatus(draft, clock);
   const teamEvaluations = staffList.map((member) => {
     const sched = resolveStaffDutySchedule(member, settings);
@@ -78,11 +86,70 @@ export const DutyStatusModal: React.FC<DutyStatusModalProps> = ({ open, onClose 
   });
   const activeCount = teamEvaluations.filter((x) => x.ev.isOnDuty).length;
 
+  const applySlotsUpdate = (nextSlots: DutySlot[]) => {
+    const safeSlots =
+      nextSlots.length > 0 ? nextSlots.slice(0, 6) : [{ startTime: '08:00', endTime: '15:00' }];
+    setDraft((prev) => ({
+      ...prev,
+      enabled: true,
+      manualMode: 'auto',
+      startTime: safeSlots[0].startTime,
+      endTime: safeSlots[0].endTime,
+      slots: safeSlots,
+    }));
+  };
+
+  const handleTogglePreset = (preset: DutyPreset) => {
+    triggerHaptic('light');
+    const matchIdx = draftSlots.findIndex(
+      (s) => s.startTime === preset.startTime && s.endTime === preset.endTime,
+    );
+
+    if (matchIdx >= 0) {
+      if (draftSlots.length > 1) {
+        applySlotsUpdate(draftSlots.filter((_, i) => i !== matchIdx));
+      }
+      return;
+    }
+
+    // If user still only has untouched default 10:00-22:00 and picks a split preset, replace default; otherwise append split shift
+    const isUntouchedDefault =
+      !draft.enabled &&
+      draftSlots.length === 1 &&
+      draftSlots[0].startTime === '10:00' &&
+      draftSlots[0].endTime === '22:00' &&
+      preset.id !== 'full_day';
+
+    if (isUntouchedDefault || preset.id === 'full_day') {
+      applySlotsUpdate([{ startTime: preset.startTime, endTime: preset.endTime }]);
+    } else if (draftSlots.length < 6) {
+      applySlotsUpdate([...draftSlots, { startTime: preset.startTime, endTime: preset.endTime }]);
+    } else {
+      showToast(isBn ? 'সর্বোচ্চ ৬টি শিফট যোগ করা যাবে' : 'Maximum 6 shifts allowed', {
+        variant: 'info',
+      });
+    }
+  };
+
+  const handleAddSlot = () => {
+    triggerHaptic('light');
+    if (draftSlots.length >= 6) {
+      showToast(isBn ? 'সর্বোচ্চ ৬টি শিফট যোগ করা যাবে' : 'Maximum 6 shifts allowed', {
+        variant: 'info',
+      });
+      return;
+    }
+    const last = draftSlots[draftSlots.length - 1];
+    const nextStart = last?.endTime === '15:00' ? '18:00' : last?.endTime === '18:00' ? '21:00' : '18:00';
+    const nextEnd = nextStart === '18:00' ? '21:00' : nextStart === '21:00' ? '00:00' : '21:00';
+    applySlotsUpdate([...draftSlots, { startTime: nextStart, endTime: nextEnd }]);
+  };
+
   const handleSave = (nextSched: DutySchedule, toastMsg?: string) => {
-    const clean: DutySchedule = {
+    const clean = normalizeDutySchedule({
       ...nextSched,
       enabled: true,
-    };
+    });
     setDraft(clean);
     triggerHaptic('success');
     updateDuty.mutate(
@@ -214,7 +281,7 @@ export const DutyStatusModal: React.FC<DutyStatusModalProps> = ({ open, onClose 
                   id: 'auto',
                   bn: 'অটো টাইম',
                   en: 'Auto Shift',
-                  activeCls: 'bg-blue-600 text-white shadow-xs',
+                  activeCls: 'bg-[var(--primary)] text-white shadow-xs',
                 },
                 {
                   id: 'on',
@@ -247,85 +314,133 @@ export const DutyStatusModal: React.FC<DutyStatusModalProps> = ({ open, onClose 
           </div>
         </div>
 
-        {/* Duty Shift Time Editor */}
+        {/* Multi-Shift Duty Time Editor */}
         <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700/80 space-y-3">
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-extrabold text-slate-800 dark:text-slate-100 flex items-center gap-1.5">
               <Clock className="w-3.5 h-3.5 text-[var(--primary)]" />
-              <span>{isBn ? 'ডিউটি সময়সূচী সেট করুন' : 'Set Duty Hours'}</span>
+              <span>{isBn ? 'শিফট সময়সূচী (একাধিক যোগ করুন)' : 'Shift Slots (Multi-Shift)'}</span>
             </span>
-            <span className="text-[11px] font-bold text-[var(--primary)] tabular-nums">
-              {formatDutyWindow(draft, lang)}
+            <span className="px-2 py-0.5 rounded-full bg-[var(--primary)]/12 text-[var(--primary)] text-[10.5px] font-extrabold tabular-nums">
+              {draftSlots.length} {isBn ? 'শিফট' : 'shift'} · {formatDurationShort(totalDutyMins, lang)}
             </span>
           </div>
 
-          {/* Shift Presets */}
-          <div className="flex flex-wrap gap-1.5">
-            {DUTY_PRESETS.map((preset) => {
-              const selected =
-                draft.startTime === preset.startTime && draft.endTime === preset.endTime;
+          {/* Toggleable Quick Shift Chips (Tap to Add or Remove Split Shifts) */}
+          <div className="space-y-1">
+            <div className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+              {isBn
+                ? 'ট্যাপ করে দ্রুত শিফট যোগ বা বাদ দিন:'
+                : 'Tap to toggle split shifts:'}
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {DUTY_PRESETS.map((preset) => {
+                const selected = draftSlots.some(
+                  (s) => s.startTime === preset.startTime && s.endTime === preset.endTime,
+                );
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() => handleTogglePreset(preset)}
+                    className={`px-2.5 py-1 rounded-xl border text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer tactile ${
+                      selected
+                        ? 'bg-[var(--primary)] text-white border-transparent shadow-xs'
+                        : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700'
+                    }`}
+                  >
+                    {selected && <Check className="w-3 h-3 stroke-[3]" />}
+                    <span>{isBn ? preset.labelBn : preset.labelEn}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Individual Shift Rows */}
+          <div className="space-y-2">
+            {draftSlots.map((slot, idx) => {
+              const slotMins = getSlotDurationMinutes(slot);
+              const isActiveNow = ownEval.isOnDuty && ownEval.activeSlotIndex === idx;
               return (
-                <button
-                  key={preset.id}
-                  type="button"
-                  onClick={() => {
-                    triggerHaptic('light');
-                    setDraft((prev) => ({
-                      ...prev,
-                      enabled: true,
-                      manualMode: 'auto',
-                      startTime: preset.startTime,
-                      endTime: preset.endTime,
-                    }));
-                  }}
-                  className={`px-2.5 py-1 rounded-xl border text-[11px] font-bold cursor-pointer tactile ${
-                    selected
-                      ? 'bg-[var(--primary)] text-white border-transparent'
-                      : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700'
+                <div
+                  key={`${idx}-${slot.startTime}-${slot.endTime}`}
+                  className={`p-2.5 rounded-xl border space-y-1.5 ${
+                    isActiveNow
+                      ? 'bg-emerald-500/8 border-emerald-500/35'
+                      : 'bg-white dark:bg-slate-900/90 border-slate-200 dark:border-slate-700'
                   }`}
                 >
-                  {isBn ? preset.labelBn : preset.labelEn}
-                </button>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[10.5px] font-extrabold text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
+                      <span>{isBn ? `শিফট ${idx + 1}` : `Shift ${idx + 1}`}</span>
+                      <span className="font-semibold text-slate-500 dark:text-slate-400 tabular-nums">
+                        · {formatSlotWindow(slot, lang)} ({formatDurationShort(slotMins, lang)})
+                      </span>
+                    </span>
+                    {draftSlots.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          triggerHaptic('warning');
+                          applySlotsUpdate(draftSlots.filter((_, i) => i !== idx));
+                        }}
+                        aria-label={isBn ? 'শিফট মুছুন' : 'Remove shift'}
+                        className="w-6 h-6 rounded-lg bg-red-500/12 text-red-600 dark:text-red-400 flex items-center justify-center cursor-pointer tactile shrink-0"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-[10px] font-semibold text-slate-500 dark:text-slate-400 mb-0.5">
+                        {isBn ? 'শুরু' : 'Start'}
+                      </label>
+                      <input
+                        type="time"
+                        value={slot.startTime}
+                        onChange={(e) => {
+                          const next = draftSlots.map((item, i) =>
+                            i === idx ? { ...item, startTime: e.target.value || '08:00' } : item,
+                          );
+                          applySlotsUpdate(next);
+                        }}
+                        className="w-full px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold tabular-nums text-slate-900 dark:text-slate-100"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-semibold text-slate-500 dark:text-slate-400 mb-0.5">
+                        {isBn ? 'শেষ (রাত ১২টা = 00:00)' : 'End (12 AM = 00:00)'}
+                      </label>
+                      <input
+                        type="time"
+                        value={slot.endTime}
+                        onChange={(e) => {
+                          const next = draftSlots.map((item, i) =>
+                            i === idx ? { ...item, endTime: e.target.value || '15:00' } : item,
+                          );
+                          applySlotsUpdate(next);
+                        }}
+                        className="w-full px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold tabular-nums text-slate-900 dark:text-slate-100"
+                      />
+                    </div>
+                  </div>
+                </div>
               );
             })}
-          </div>
 
-          {/* Start & End Time Inputs */}
-          <div className="grid grid-cols-2 gap-2.5">
-            <div>
-              <label className="block text-[10.5px] font-bold text-slate-500 dark:text-slate-400 mb-1">
-                {isBn ? 'শুরুর সময়' : 'Start Time'}
-              </label>
-              <input
-                type="time"
-                value={draft.startTime}
-                onChange={(e) =>
-                  setDraft((prev) => ({
-                    ...prev,
-                    enabled: true,
-                    startTime: e.target.value || '10:00',
-                  }))
-                }
-                className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-bold tabular-nums text-slate-900 dark:text-slate-100"
-              />
-            </div>
-            <div>
-              <label className="block text-[10.5px] font-bold text-slate-500 dark:text-slate-400 mb-1">
-                {isBn ? 'শেষের সময়' : 'End Time'}
-              </label>
-              <input
-                type="time"
-                value={draft.endTime}
-                onChange={(e) =>
-                  setDraft((prev) => ({
-                    ...prev,
-                    enabled: true,
-                    endTime: e.target.value || '22:00',
-                  }))
-                }
-                className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-bold tabular-nums text-slate-900 dark:text-slate-100"
-              />
-            </div>
+            {draftSlots.length < 6 && (
+              <button
+                type="button"
+                onClick={handleAddSlot}
+                className="w-full py-2 rounded-xl border border-dashed border-[var(--primary)]/45 bg-[var(--primary)]/6 hover:bg-[var(--primary)]/12 text-[var(--primary)] text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer tactile"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>{isBn ? 'আরেকটি শিফট যোগ করুন' : 'Add Another Shift'}</span>
+              </button>
+            )}
           </div>
 
           {/* Weekly Off-days */}
@@ -378,36 +493,42 @@ export const DutyStatusModal: React.FC<DutyStatusModalProps> = ({ open, onClose 
               </span>
             </div>
 
-            <div className="space-y-1.5 max-h-44 overflow-y-auto pr-0.5">
+            <div className="space-y-1.5 max-h-48 overflow-y-auto pr-0.5">
               {teamEvaluations.map(({ member, sched, ev }) => {
                 const isSelf = member.id === currentMember?.id;
+                const memberSlots = getDutySlots(sched);
                 return (
                   <div
                     key={member.id}
-                    className={`px-3 py-2 rounded-2xl border flex items-center justify-between gap-2.5 ${
+                    className={`px-3 py-2 rounded-2xl border flex items-start justify-between gap-2.5 ${
                       ev.isOnDuty
                         ? 'bg-emerald-500/8 border-emerald-500/25'
                         : 'bg-slate-50 dark:bg-slate-800/60 border-slate-200 dark:border-slate-700/70'
                     }`}
                   >
-                    <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="flex items-start gap-2.5 min-w-0 flex-1">
                       <span
-                        className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+                        className={`w-2.5 h-2.5 rounded-full shrink-0 mt-1 ${
                           ev.isOnDuty
                             ? 'bg-emerald-500 shadow-[0_0_8px_2px_rgba(16,185,129,0.55)] animate-pulse'
                             : 'bg-slate-400 dark:bg-slate-500'
                         }`}
                       />
-                      <div className="min-w-0">
+                      <div className="min-w-0 flex-1">
                         <div className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate flex items-center gap-1.5">
-                          <span>{member.name}</span>
+                          <span className="truncate">{member.name}</span>
                           {isSelf && (
-                            <span className="text-[10px] font-bold text-[var(--primary)]">
+                            <span className="text-[10px] font-bold text-[var(--primary)] shrink-0">
                               ({isBn ? 'আপনি' : 'You'})
                             </span>
                           )}
+                          {sched.enabled && memberSlots.length > 1 && (
+                            <span className="px-1.5 py-0.2 rounded-md bg-[var(--primary)]/12 text-[var(--primary)] text-[9.5px] font-extrabold shrink-0">
+                              {memberSlots.length} {isBn ? 'শিফট' : 'shifts'}
+                            </span>
+                          )}
                         </div>
-                        <div className="text-[10.5px] text-slate-500 dark:text-slate-400 tabular-nums truncate">
+                        <div className="text-[10.5px] text-slate-500 dark:text-slate-400 tabular-nums mt-0.5 leading-snug">
                           {sched.enabled
                             ? `${formatDutyWindow(sched, lang)} · ${getDutySummaryText(ev, lang)}`
                             : getDutySummaryText(ev, lang)}
@@ -416,11 +537,11 @@ export const DutyStatusModal: React.FC<DutyStatusModalProps> = ({ open, onClose 
                     </div>
 
                     {isOwner && !isSelf ? (
-                      <span className="text-[10px] font-bold text-slate-400 shrink-0">
+                      <span className="text-[10px] font-bold text-slate-400 shrink-0 mt-0.5">
                         {member.role === 'owner' ? 'Owner' : 'Staff'}
                       </span>
                     ) : ev.isOnDuty ? (
-                      <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                      <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
                     ) : null}
                   </div>
                 );

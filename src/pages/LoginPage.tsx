@@ -183,7 +183,10 @@ export const LoginPage: React.FC = () => {
           <button
             type="submit"
             disabled={submitting}
-            className="w-full py-3 rounded-full bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white font-bold text-sm flex items-center justify-center gap-2 cursor-pointer tactile disabled:opacity-60 mt-2 shadow-lg shadow-blue-600/25"
+            style={{
+              background: 'linear-gradient(135deg, var(--primary), var(--accent-indigo))',
+            }}
+            className="w-full py-3 rounded-full text-white font-bold text-sm flex items-center justify-center gap-2 cursor-pointer tactile disabled:opacity-60 mt-2 shadow-lg"
           >
             {submitting ? (
               <Loader2 className="w-4 h-4 animate-spin" />

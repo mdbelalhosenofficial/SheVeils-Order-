@@ -12,12 +12,15 @@ export function normalizeVersion(raw: string): string {
   return cleaned.split(/[-+]/)[0].trim();
 }
 
-export const APP_VERSION = normalizeVersion(PACKAGE_VERSION) || '3.1.1';
+export const APP_VERSION = normalizeVersion(PACKAGE_VERSION) || '3.2.0';
 export const GITHUB_REPO = 'mdbelalhosenofficial/SheVeils-Order-';
 export const GITHUB_RELEASES_ATOM = `https://github.com/${GITHUB_REPO}/releases.atom`;
 export const GITHUB_LATEST_RELEASE_API = `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`;
 export const GITHUB_RELEASES_PAGE = `https://github.com/${GITHUB_REPO}/releases`;
 export const GITHUB_LATEST_RELEASE_PAGE = `https://github.com/${GITHUB_REPO}/releases/latest`;
+
+const UPDATE_CACHE_KEY = 'sheveils_update_check_cache_v2';
+const AUTO_CHECK_TTL_MS = 4 * 60 * 60 * 1000; // 4 hours (Google/Meta-style throttled check)
 
 export interface AppUpdateInfo {
   hasUpdate: boolean;
@@ -30,6 +33,7 @@ export interface AppUpdateInfo {
   apkName: string | null;
   apkSize: number | null;
   publishedAt: string | null;
+  checkedAt?: string;
   source?: 'atom' | 'api';
 }
 
@@ -187,6 +191,7 @@ export function parseReleasesAtom(
       apkName: null,
       apkSize: null,
       publishedAt: null,
+      checkedAt: new Date().toISOString(),
       source: 'atom',
     };
   }
@@ -209,7 +214,7 @@ export function parseReleasesAtom(
   const latestTag = rawTag.trim();
   const latestVersion = normalizeVersion(latestTag) || currentVersion;
   const hasUpdate = compareVersions(latestVersion, currentVersion) > 0;
-  const apkUrl = buildApkDownloadUrl(latestTag);
+  const apkUrl = hasUpdate ? buildApkDownloadUrl(latestTag) : null;
 
   return {
     hasUpdate,
@@ -219,9 +224,10 @@ export function parseReleasesAtom(
     releaseNotes: stripHtml(contentText),
     releaseUrl: linkHref || GITHUB_LATEST_RELEASE_PAGE,
     apkUrl,
-    apkName: 'SheVeils.apk',
+    apkName: hasUpdate ? 'SheVeils.apk' : null,
     apkSize: null,
     publishedAt: updatedText || null,
+    checkedAt: new Date().toISOString(),
     source: 'atom',
   };
 }
@@ -240,7 +246,7 @@ function fetchTextNative(url: string): Promise<string> {
       if (window.__onSheVeilsFetchResult === handler) {
         window.__onSheVeilsFetchResult = prevHandler;
       }
-      reject(new Error('Native Atom fetch timed out'));
+      reject(new Error('Native fetch timed out'));
     }, 12000);
 
     const handler = (payload: NativeFetchResult) => {
@@ -291,6 +297,7 @@ async function fetchReleasesAtom(currentVersion: string): Promise<AppUpdateInfo>
       apkName: null,
       apkSize: null,
       publishedAt: null,
+      checkedAt: new Date().toISOString(),
       source: 'atom',
     };
   }
@@ -350,6 +357,7 @@ async function fetchLatestReleaseApi(currentVersion: string): Promise<AppUpdateI
         apkName: null,
         apkSize: null,
         publishedAt: null,
+        checkedAt: new Date().toISOString(),
         source: 'api',
       };
     }
@@ -377,22 +385,105 @@ async function fetchLatestReleaseApi(currentVersion: string): Promise<AppUpdateI
     releaseName: String(data.name || `v${latestVersion}`),
     releaseNotes: String(data.body || ''),
     releaseUrl: String(data.html_url || GITHUB_LATEST_RELEASE_PAGE),
-    apkUrl: apkAsset?.browser_download_url || null,
-    apkName: apkAsset?.name || (apkAsset ? 'SheVeils.apk' : null),
+    apkUrl: hasUpdate ? apkAsset?.browser_download_url || null : null,
+    apkName: hasUpdate ? apkAsset?.name || (apkAsset ? 'SheVeils.apk' : null) : null,
     apkSize: typeof apkAsset?.size === 'number' ? apkAsset.size : null,
     publishedAt: data.published_at || null,
+    checkedAt: new Date().toISOString(),
     source: 'api',
   };
 }
 
-export async function checkForAppUpdate(): Promise<AppUpdateInfo> {
-  const currentVersion = await getInstalledAppVersion();
-  // 1. Primary: GitHub REST API resolves exact APK filename (SheVeils.apk / SheVeils-release.apk) and file size
+export function readCachedUpdateCheck(currentVersion: string): AppUpdateInfo | null {
   try {
-    return await fetchLatestReleaseApi(currentVersion);
+    const raw = localStorage.getItem(UPDATE_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as AppUpdateInfo & { savedAtMs?: number };
+    if (!parsed || typeof parsed !== 'object') return null;
+
+    // Auto-invalidate whenever installed app version has changed (prevents post-update stale banner!)
+    if (normalizeVersion(parsed.currentVersion) !== normalizeVersion(currentVersion)) {
+      localStorage.removeItem(UPDATE_CACHE_KEY);
+      return null;
+    }
+
+    const latestNorm = normalizeVersion(parsed.latestVersion) || currentVersion;
+    const stillHasUpdate = compareVersions(latestNorm, currentVersion) > 0;
+    return {
+      ...parsed,
+      currentVersion,
+      latestVersion: latestNorm,
+      hasUpdate: stillHasUpdate,
+      apkUrl: stillHasUpdate ? parsed.apkUrl : null,
+    };
   } catch {
-    // 2. Fallback: Rate-limit-free GitHub releases.atom feed
-    return await fetchReleasesAtom(currentVersion);
+    return null;
+  }
+}
+
+function writeCachedUpdateCheck(info: AppUpdateInfo): void {
+  try {
+    localStorage.setItem(
+      UPDATE_CACHE_KEY,
+      JSON.stringify({
+        ...info,
+        savedAtMs: Date.now(),
+      }),
+    );
+  } catch {
+    // ignore storage errors
+  }
+}
+
+let inFlightCheck: Promise<AppUpdateInfo> | null = null;
+
+export async function checkForAppUpdate(): Promise<AppUpdateInfo> {
+  if (inFlightCheck) return inFlightCheck;
+
+  inFlightCheck = (async () => {
+    const currentVersion = await getInstalledAppVersion();
+    let result: AppUpdateInfo;
+    try {
+      result = await fetchLatestReleaseApi(currentVersion);
+    } catch {
+      result = await fetchReleasesAtom(currentVersion);
+    }
+    writeCachedUpdateCheck(result);
+    return result;
+  })();
+
+  try {
+    return await inFlightCheck;
+  } finally {
+    inFlightCheck = null;
+  }
+}
+
+export async function checkForAppUpdateSmart(force = false): Promise<AppUpdateInfo | null> {
+  const currentVersion = await getInstalledAppVersion();
+  if (!force) {
+    try {
+      const raw = localStorage.getItem(UPDATE_CACHE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as AppUpdateInfo & { savedAtMs?: number };
+        const ageMs = Date.now() - (Number(parsed.savedAtMs) || 0);
+        if (
+          normalizeVersion(parsed.currentVersion) === normalizeVersion(currentVersion) &&
+          ageMs >= 0 &&
+          ageMs < AUTO_CHECK_TTL_MS
+        ) {
+          return readCachedUpdateCheck(currentVersion);
+        }
+      }
+    } catch {
+      // fall through to network check
+    }
+  }
+
+  try {
+    return await checkForAppUpdate();
+  } catch {
+    return readCachedUpdateCheck(currentVersion);
   }
 }
 
@@ -445,7 +536,6 @@ export async function applyAppUpdate(
     return 'apk_download';
   }
 
-  // Web / PWA: trigger Service Worker update & clear caches, then reload cleanly
   try {
     if ('serviceWorker' in navigator) {
       const reg = await navigator.serviceWorker.getRegistration();

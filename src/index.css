@@ -91,6 +91,73 @@
   --card-muted: #94a3b8;
 }
 
+/* Rose Velvet (Boutique Signature Light) */
+[data-theme="rose"] {
+  --primary: #be185d;
+  --primary-dark: #9d174d;
+  --accent-indigo: #db2777;
+  --bg-color: #fdf2f8;
+  --mesh-bg:
+    radial-gradient(at 8% 6%, rgba(251, 207, 232, 0.72) 0px, transparent 52%),
+    radial-gradient(at 92% 8%, rgba(254, 205, 211, 0.65) 0px, transparent 48%),
+    radial-gradient(at 82% 86%, rgba(245, 208, 254, 0.52) 0px, transparent 52%),
+    radial-gradient(at 14% 88%, rgba(255, 228, 230, 0.58) 0px, transparent 50%),
+    linear-gradient(160deg, #fff7fb 0%, #fdf2f8 52%, #fff1f5 100%);
+  --surface-2: rgba(253, 242, 248, 0.72);
+  --surface-pill: rgba(252, 231, 243, 0.8);
+}
+
+/* Emerald Sage (Calm Mint Light) */
+[data-theme="emerald"] {
+  --primary: #059669;
+  --primary-dark: #047857;
+  --accent-indigo: #0d9488;
+  --bg-color: #ecfdf5;
+  --mesh-bg:
+    radial-gradient(at 8% 6%, rgba(167, 243, 208, 0.68) 0px, transparent 52%),
+    radial-gradient(at 92% 8%, rgba(153, 246, 228, 0.58) 0px, transparent 48%),
+    radial-gradient(at 82% 86%, rgba(186, 230, 253, 0.52) 0px, transparent 52%),
+    radial-gradient(at 14% 88%, rgba(209, 250, 229, 0.6) 0px, transparent 50%),
+    linear-gradient(160deg, #f4fdf9 0%, #ecfdf5 52%, #f0fdfa 100%);
+  --surface-2: rgba(236, 253, 245, 0.74);
+  --surface-pill: rgba(209, 250, 229, 0.78);
+}
+
+/* Royal Plum (Lavender Silk Light) */
+[data-theme="plum"] {
+  --primary: #7c3aed;
+  --primary-dark: #6d28d9;
+  --accent-indigo: #9333ea;
+  --bg-color: #f5f3ff;
+  --mesh-bg:
+    radial-gradient(at 8% 6%, rgba(221, 214, 254, 0.75) 0px, transparent 52%),
+    radial-gradient(at 92% 8%, rgba(245, 208, 254, 0.6) 0px, transparent 48%),
+    radial-gradient(at 82% 86%, rgba(199, 210, 254, 0.55) 0px, transparent 52%),
+    radial-gradient(at 14% 88%, rgba(237, 233, 254, 0.65) 0px, transparent 50%),
+    linear-gradient(160deg, #faf8ff 0%, #f5f3ff 52%, #faf5ff 100%);
+  --surface-2: rgba(245, 243, 255, 0.74);
+  --surface-pill: rgba(237, 233, 254, 0.8);
+}
+
+/* Noir Gold (Luxury Obsidian Dark) */
+[data-theme="noir-gold"] {
+  --primary: #f59e0b;
+  --primary-dark: #d97706;
+  --accent-indigo: #ea580c;
+  --bg-color: #0c0b09;
+  --mesh-bg:
+    radial-gradient(at 10% 8%, rgba(180, 83, 9, 0.24) 0px, transparent 52%),
+    radial-gradient(at 90% 10%, rgba(161, 98, 7, 0.2) 0px, transparent 50%),
+    radial-gradient(at 80% 88%, rgba(120, 53, 15, 0.18) 0px, transparent 52%),
+    radial-gradient(at 15% 88%, rgba(87, 83, 78, 0.22) 0px, transparent 52%),
+    linear-gradient(160deg, #0b0a08 0%, #14120f 55%, #0e0c09 100%);
+  --surface: rgba(24, 21, 18, 0.74);
+  --surface-strong: rgba(24, 21, 18, 0.9);
+  --surface-2: rgba(38, 33, 27, 0.64);
+  --surface-pill: rgba(41, 37, 36, 0.78);
+  --input-bg: rgba(24, 21, 18, 0.72);
+}
+
 * {
   box-sizing: border-box;
   -webkit-tap-highlight-color: transparent;

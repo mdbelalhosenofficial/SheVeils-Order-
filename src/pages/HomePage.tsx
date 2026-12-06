@@ -46,6 +46,8 @@ import {
 import {
   evaluateDutyStatus,
   formatDutyWindow,
+  formatSlotWindow,
+  getDutySlots,
   getDutySummaryText,
   resolveStaffDutySchedule,
   useDhakaClock,
@@ -118,18 +120,27 @@ function getOrderProductWithSizeLabel(order: Order, lang: 'bn' | 'en'): string {
 
 function buildReviewRequestMessage(order: Order, companyName: string, lang: 'bn' | 'en'): string {
   const prod = getOrderProductLabel(order, lang);
-  const brand = companyName || 'SheVeils';
+  const brand = (companyName || 'SheVeils').trim();
+  const customerName = (order.name || '').trim() || (lang === 'bn' ? 'সম্মানিত কাস্টমার' : 'Valued Customer');
+
   if (lang === 'bn') {
-    return `আসসালামু আলাইকুম ${order.name} 🌸
-আপনি আমাদের ${brand} পেজ থেকে ${prod} অর্ডার করেছিলেন। আশা করি পার্সেলটি হাতে পেয়েছেন।
-${prod} কাপড় ও ফিনিশিং কেমন লেগেছে একটু জানাবেন কি? আপনার মতামত আমাদের জন্য অনেক মূল্যবান।
+    return `আসসালামু আলাইকুম ${customerName} 🌸
+
+আপনি আমাদের ${brand} পেজ থেকে ${prod} অর্ডার করেছিলেন। আশা করি, পার্সেলটি নিরাপদে হাতে পেয়েছেন।
+
+${prod}-এর কাপড় ও ফিনিশিং আপনার কাছে কেমন লেগেছে, তা একটু জানাবেন কি? আপনার মূল্যবান মতামত আমাদের আরও ভালো সেবা দিতে অনুপ্রাণিত করে।
+
 ধন্যবাদ,
 ${brand}
 Your Modesty, Our Elegance`;
   }
-  return `Assalamu Alaikum ${order.name} 🌸
-You ordered ${prod} from our ${brand} page. Hope you have received your parcel.
-Could you please let us know how you liked the fabric & finishing of ${prod}? Your feedback is very valuable to us.
+
+  return `Assalamu Alaikum ${customerName} 🌸
+
+You ordered ${prod} from our ${brand} page. We hope you have received your parcel safely.
+
+Could you please let us know how you liked the fabric and finishing of ${prod}? Your feedback means a lot to us.
+
 Thank you,
 ${brand}
 Your Modesty, Our Elegance`;
@@ -137,7 +148,8 @@ Your Modesty, Our Elegance`;
 
 function buildPendingFollowupMessage(order: Order, companyName: string, lang: 'bn' | 'en'): string {
   const prodWithSize = getOrderProductWithSizeLabel(order, lang);
-  const brand = companyName || 'SheVeils';
+  const brand = (companyName || 'SheVeils').trim();
+  const customerName = (order.name || '').trim() || (lang === 'bn' ? 'সম্মানিত কাস্টমার' : 'Valued Customer');
   const dateStr = formatDateShort(order.created_at, lang);
   const chargeNum = Math.max(0, Number(order.delivery_charge) || 0);
   const deliveryStr = order.is_free_delivery
@@ -157,27 +169,37 @@ function buildPendingFollowupMessage(order: Order, companyName: string, lang: 'b
   const totalStr = (Number(order.total) || 0).toLocaleString('en-IN');
 
   if (lang === 'bn') {
-    return `আসসালামু আলাইকুম ${order.name},
+    return `আসসালামু আলাইকুম ${customerName},
+
 ${brand}-এ আপনার অর্ডারটি (তারিখ: ${dateStr}) সফলভাবে কনফার্ম করা হয়েছে।
+
 📦 অর্ডারের বিবরণ:
 • প্রোডাক্ট: ${prodWithSize}
 • ডেলিভারি চার্জ: ${deliveryStr}${discountLine}
-• সর্বমোট: ${totalStr} টাকা
-আপনার অর্ডারটি ডেলিভারিতে পাঠানোর জন্য আপনাকে ফোন দেওয়া হচ্ছে, কিন্তু আপনার পক্ষ থেকে কোনো রেসপন্স পাওয়া যাচ্ছে না। তাই অর্ডারটি পাঠানো সম্ভব হচ্ছে না।
-অনুগ্রহ করে এই মেসেজটি দেখে হলেও একটু রিপ্লাই দিন অথবা ফোনটি রিসিভ করুন, যাতে আমরা দ্রুত আপনার পার্সেলটি পাঠিয়ে দিতে পারি। 🌸
+• সর্বমোট বিল: ${totalStr} টাকা
+
+আপনার অর্ডারটি ডেলিভারিতে পাঠানোর জন্য আপনাকে ফোন দেওয়া হচ্ছে, কিন্তু আপনার পক্ষ থেকে কোনো সাড়া পাওয়া যাচ্ছে না। তাই পার্সেলটি এখনো পাঠানো সম্ভব হয়নি।
+
+অনুগ্রহ করে এই মেসেজটি দেখে একটু রিপ্লাই দিন অথবা আমাদের কলটি রিসিভ করুন, যাতে আমরা দ্রুত আপনার পার্সেলটি পাঠিয়ে দিতে পারি। 🌸
+
 ধন্যবাদ,
 ${brand}
 Your Modesty, Our Elegance`;
   }
 
-  return `Assalamu Alaikum ${order.name},
+  return `Assalamu Alaikum ${customerName},
+
 Your order at ${brand} (Date: ${dateStr}) has been successfully confirmed.
+
 📦 Order Details:
 • Product: ${prodWithSize}
 • Delivery Charge: ${deliveryStr}${discountLine}
-• Total: ${totalStr} Tk
-We have been trying to call you to dispatch your order, but we have not received any response yet, so we could not send the parcel.
+• Total Bill: ${totalStr} Tk
+
+We have been trying to call you to dispatch your order, but have not received any response yet, so we could not send the parcel.
+
 Please reply to this message or receive our call so we can dispatch your parcel quickly. 🌸
+
 Thank you,
 ${brand}
 Your Modesty, Our Elegance`;
@@ -339,12 +361,12 @@ export const HomePage: React.FC = () => {
 
     // Prefer accurate server today revenue & count once loaded, keep 0ms local fallback immediately
     return {
-      todayOrders: todaySales ? todaySales.totals.total_orders : todayCountLocal,
-      pendingOrders: pendingLocal,
+      todayOrders: (todaySales ? todaySales.totals.total_orders : todayCountLocal) + queueOrders.length,
+      pendingOrders: pendingLocal + queueOrders.length,
       todaySalesAmount: todaySales ? todaySales.totals.revenue : todaySalesLocal,
       totalDueAmount: totalDueLocal,
     };
-  }, [orders, todayRange.startMs, todaySales]);
+  }, [orders, queueOrders.length, todayRange.startMs, todaySales]);
 
   const recentOrders = useMemo(() => {
     const merged = [...queueOrders, ...orders];
@@ -489,7 +511,10 @@ export const HomePage: React.FC = () => {
             triggerHaptic('light');
             navigate('/new');
           }}
-          className="px-3.5 py-2 rounded-full bg-gradient-to-r from-blue-600 to-indigo-600 text-white text-xs font-bold shadow-md shadow-blue-600/20 cursor-pointer tactile shrink-0"
+          style={{
+            background: 'linear-gradient(135deg, var(--primary), var(--accent-indigo))',
+          }}
+          className="px-3.5 py-2 rounded-full text-white text-xs font-bold shadow-md cursor-pointer tactile shrink-0"
         >
           + {t('nav_new')}
         </button>
@@ -530,6 +555,12 @@ export const HomePage: React.FC = () => {
           <div className="flex items-stretch gap-2 overflow-x-auto no-scrollbar pb-0.5">
             {teamDutyRows.map(({ member, sched, ev }) => {
               const isSelf = member.id === (user?.id || staff?.id);
+              const memberSlots = getDutySlots(sched);
+              const shiftPreview = ev.activeSlot
+                ? formatSlotWindow(ev.activeSlot, lang)
+                : ev.nextSlot && memberSlots.length > 1
+                  ? formatSlotWindow(ev.nextSlot, lang)
+                  : formatDutyWindow(sched, lang);
               return (
                 <button
                   key={member.id}
@@ -538,29 +569,34 @@ export const HomePage: React.FC = () => {
                     triggerHaptic('light');
                     setDutyModalOpen(true);
                   }}
-                  className={`min-w-[148px] max-w-[200px] shrink-0 px-3 py-2 rounded-2xl border text-left cursor-pointer tactile ${
+                  className={`min-w-[154px] max-w-[220px] shrink-0 px-3 py-2 rounded-2xl border text-left cursor-pointer tactile ${
                     ev.isOnDuty
                       ? 'bg-emerald-500/10 border-emerald-500/35'
                       : 'glass-sub border-[var(--border-subtle)]'
                   }`}
                 >
-                  <div className="flex items-center gap-1.5 min-w-0">
-                    <span
-                      className={`w-2 h-2 rounded-full shrink-0 ${
-                        ev.isOnDuty
-                          ? 'bg-emerald-500 shadow-[0_0_7px_2px_rgba(16,185,129,0.65)] animate-pulse'
-                          : 'bg-slate-400 dark:bg-slate-500'
-                      }`}
-                    />
-                    <span className="text-xs font-extrabold text-[var(--text)] truncate">
-                      {member.name}
-                      {isSelf ? (lang === 'bn' ? ' (আপনি)' : ' (You)') : ''}
-                    </span>
+                  <div className="flex items-center justify-between gap-1.5 min-w-0">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span
+                        className={`w-2 h-2 rounded-full shrink-0 ${
+                          ev.isOnDuty
+                            ? 'bg-emerald-500 shadow-[0_0_7px_2px_rgba(16,185,129,0.65)] animate-pulse'
+                            : 'bg-slate-400 dark:bg-slate-500'
+                        }`}
+                      />
+                      <span className="text-xs font-extrabold text-[var(--text)] truncate">
+                        {member.name}
+                        {isSelf ? (lang === 'bn' ? ' (আপনি)' : ' (You)') : ''}
+                      </span>
+                    </div>
+                    {sched.enabled && memberSlots.length > 1 && (
+                      <span className="px-1.5 py-0.2 rounded-md bg-[var(--primary)]/12 text-[var(--primary)] text-[9.5px] font-extrabold shrink-0">
+                        {memberSlots.length}×
+                      </span>
+                    )}
                   </div>
                   <div className="text-[10.5px] font-semibold text-[var(--text-soft)] truncate tabular-nums mt-0.5">
-                    {sched.enabled
-                      ? formatDutyWindow(sched, lang)
-                      : getDutySummaryText(ev, lang)}
+                    {sched.enabled ? shiftPreview : getDutySummaryText(ev, lang)}
                   </div>
                 </button>
               );

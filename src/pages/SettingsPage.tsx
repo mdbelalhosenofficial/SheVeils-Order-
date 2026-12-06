@@ -13,10 +13,12 @@ import {
   Lock,
   LogOut,
   Moon,
+  Palette,
   Pencil,
   Plus,
   RefreshCw,
   Save,
+  ShieldCheck,
   Smartphone,
   Sun,
   Trash2,
@@ -26,7 +28,7 @@ import {
 } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useI18n } from '@/i18n';
-import { useTheme } from '@/hooks/useTheme';
+import { APP_THEMES, useTheme } from '@/hooks/useTheme';
 import { useAuth } from '@/hooks/useAuth';
 import { useToast } from '@/hooks/useToast';
 import {
@@ -44,8 +46,13 @@ import {
   DUTY_PRESETS,
   WEEKDAYS,
   evaluateDutyStatus,
+  formatDurationShort,
   formatDutyWindow,
+  formatSlotWindow,
+  getDutySlots,
   getDutySummaryText,
+  getSlotDurationMinutes,
+  getTotalDutyMinutes,
   normalizeDutySchedule,
   resolveStaffDutySchedule,
   useDhakaClock,
@@ -64,14 +71,16 @@ import {
   GITHUB_LATEST_RELEASE_PAGE,
   applyAppUpdate,
   checkForAppUpdate,
+  checkForAppUpdateSmart,
   getInstalledAppVersion,
   openLatestReleaseInBrowser,
+  readCachedUpdateCheck,
   subscribeNativeUpdateEvents,
   type AppUpdateInfo,
 } from '@/lib/appUpdater';
 import { isNativeApp } from '@/lib/native';
 import { PWAInstallButton } from '@/components/PWAInstallButton';
-import type { DutyManualMode, DutySchedule, Product, WageItem } from '@/types';
+import type { DutyManualMode, DutySchedule, DutySlot, Product, WageItem } from '@/types';
 
 import { AboutDeveloperModal, DEFAULT_DEVELOPER_PHOTO } from '@/components/AboutDeveloperModal';
 
@@ -95,7 +104,7 @@ function parseCommaList(raw: string): string[] {
 
 export const SettingsPage: React.FC = () => {
   const { lang, setLang, t } = useI18n();
-  const { theme, toggleTheme } = useTheme();
+  const { theme, themeId, setThemeId, toggleTheme } = useTheme();
   const { hapticEnabled, toggleHaptic } = useHapticSetting();
   const { user, staff, isOwner, signOut } = useAuth();
   const { showToast } = useToast();
@@ -148,10 +157,12 @@ export const SettingsPage: React.FC = () => {
   const [newSizeName, setNewSizeName] = useState('');
   const [busy, setBusy] = useState(false);
 
-  // App Update Checker state
+  // App Update Checker state (Google/Meta-style cache hydration + background smart check)
   const [currentVersion, setCurrentVersion] = useState<string>(APP_VERSION);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
-  const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(null);
+  const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(() =>
+    readCachedUpdateCheck(APP_VERSION),
+  );
   const [downloadingUpdate, setDownloadingUpdate] = useState(false);
   const [downloadProgress, setDownloadProgress] = useState<number>(0);
   const [updateFallbackModalOpen, setUpdateFallbackModalOpen] = useState(false);
@@ -167,7 +178,16 @@ export const SettingsPage: React.FC = () => {
   useEffect(() => {
     let mounted = true;
     getInstalledAppVersion().then((ver) => {
-      if (mounted && ver) setCurrentVersion(ver);
+      if (!mounted || !ver) return;
+      setCurrentVersion(ver);
+      const cached = readCachedUpdateCheck(ver);
+      if (cached) setUpdateInfo(cached);
+      checkForAppUpdateSmart(false).then((smartRes) => {
+        if (mounted && smartRes) {
+          setCurrentVersion(smartRes.currentVersion);
+          setUpdateInfo(smartRes);
+        }
+      });
     });
     return () => {
       mounted = false;
@@ -805,10 +825,17 @@ export const SettingsPage: React.FC = () => {
                                     : `${member.created_at ? formatDateShort(member.created_at, lang) : ''} · ID: ${member.id.slice(0, 6)}`}
                                 </div>
                               )}
-                              <div className="text-[10.5px] text-[var(--text-soft)] tabular-nums truncate">
-                                {sched.enabled
-                                  ? `${formatDutyWindow(sched, lang)} · ${getDutySummaryText(ev, lang)}`
-                                  : getDutySummaryText(ev, lang)}
+                              <div className="text-[10.5px] text-[var(--text-soft)] tabular-nums truncate flex items-center gap-1.5">
+                                <span className="truncate">
+                                  {sched.enabled
+                                    ? `${formatDutyWindow(sched, lang)} · ${getDutySummaryText(ev, lang)}`
+                                    : getDutySummaryText(ev, lang)}
+                                </span>
+                                {sched.enabled && getDutySlots(sched).length > 1 && (
+                                  <span className="px-1.5 py-0.2 rounded-md bg-[var(--primary)]/12 text-[var(--primary)] text-[9.5px] font-extrabold shrink-0">
+                                    {getDutySlots(sched).length}×
+                                  </span>
+                                )}
                               </div>
                             </div>
                           </div>
@@ -947,158 +974,280 @@ export const SettingsPage: React.FC = () => {
                           </div>
                         )}
 
-                        {isEditingMember && (
-                          <div className="p-2.5 rounded-xl glass-card border border-[var(--primary)]/25 space-y-2.5">
-                            <div className="grid grid-cols-3 gap-1 p-1 rounded-xl glass-sub">
-                              {(
-                                [
-                                  ['auto', lang === 'bn' ? 'অটো' : 'Auto'],
-                                  ['on', lang === 'bn' ? 'অন' : 'Force ON'],
-                                  ['off', lang === 'bn' ? 'অফ' : 'Force OFF'],
-                                ] as Array<[DutyManualMode, string]>
-                              ).map(([m, label]) => (
-                                <button
-                                  key={m}
-                                  type="button"
-                                  onClick={() =>
-                                    setStaffDutyDraft((prev) => ({
-                                      ...prev,
-                                      enabled: true,
-                                      manualMode: m,
-                                    }))
-                                  }
-                                  className={`py-1.5 rounded-lg text-[11px] font-bold cursor-pointer tactile ${
-                                    staffDutyDraft.manualMode === m
-                                      ? m === 'on'
-                                        ? 'bg-emerald-600 text-white'
-                                        : m === 'off'
-                                          ? 'bg-slate-600 text-white'
-                                          : 'bg-[var(--primary)] text-white'
-                                      : 'text-[var(--text-soft)]'
-                                  }`}
-                                >
-                                  {label}
-                                </button>
-                              ))}
-                            </div>
-
-                            <div className="flex flex-wrap gap-1">
-                              {DUTY_PRESETS.map((p) => {
-                                const isPresetActive =
-                                  staffDutyDraft.startTime === p.startTime &&
-                                  staffDutyDraft.endTime === p.endTime;
-                                return (
+                        {isEditingMember && (() => {
+                          const memberDraftSlots = getDutySlots(staffDutyDraft);
+                          const memberTotalMins = getTotalDutyMinutes(memberDraftSlots);
+                          const applyMemberSlots = (nextSlots: DutySlot[]) => {
+                            const safe =
+                              nextSlots.length > 0
+                                ? nextSlots.slice(0, 6)
+                                : [{ startTime: '08:00', endTime: '15:00' }];
+                            setStaffDutyDraft((prev) => ({
+                              ...prev,
+                              enabled: true,
+                              manualMode: 'auto',
+                              startTime: safe[0].startTime,
+                              endTime: safe[0].endTime,
+                              slots: safe,
+                            }));
+                          };
+                          return (
+                            <div className="p-2.5 rounded-xl glass-card border border-[var(--primary)]/25 space-y-2.5">
+                              <div className="grid grid-cols-3 gap-1 p-1 rounded-xl glass-sub">
+                                {(
+                                  [
+                                    ['auto', lang === 'bn' ? 'অটো' : 'Auto'],
+                                    ['on', lang === 'bn' ? 'অন' : 'Force ON'],
+                                    ['off', lang === 'bn' ? 'অফ' : 'Force OFF'],
+                                  ] as Array<[DutyManualMode, string]>
+                                ).map(([m, label]) => (
                                   <button
-                                    key={p.id}
+                                    key={m}
                                     type="button"
                                     onClick={() =>
                                       setStaffDutyDraft((prev) => ({
                                         ...prev,
                                         enabled: true,
-                                        manualMode: 'auto',
-                                        startTime: p.startTime,
-                                        endTime: p.endTime,
+                                        manualMode: m,
                                       }))
                                     }
-                                    className={`px-2 py-0.5 rounded-lg border text-[10.5px] font-bold inline-flex items-center gap-1 cursor-pointer tactile ${
-                                      isPresetActive
-                                        ? 'bg-[var(--primary)] text-white border-[var(--primary)] shadow-xs'
-                                        : 'bg-white/85 dark:bg-slate-800/75 border-slate-200/90 dark:border-slate-700/80 text-[var(--text)]'
+                                    className={`py-1.5 rounded-lg text-[11px] font-bold cursor-pointer tactile ${
+                                      staffDutyDraft.manualMode === m
+                                        ? m === 'on'
+                                          ? 'bg-emerald-600 text-white'
+                                          : m === 'off'
+                                            ? 'bg-slate-600 text-white'
+                                            : 'bg-[var(--primary)] text-white'
+                                        : 'text-[var(--text-soft)]'
                                     }`}
                                   >
-                                    {isPresetActive && <Check className="w-2.5 h-2.5 stroke-[3]" />}
-                                    <span>{lang === 'bn' ? p.labelBn : p.labelEn}</span>
+                                    {label}
                                   </button>
-                                );
-                              })}
-                            </div>
+                                ))}
+                              </div>
 
-                            <div className="grid grid-cols-2 gap-2">
-                              <input
-                                type="time"
-                                value={staffDutyDraft.startTime}
-                                onChange={(e) =>
-                                  setStaffDutyDraft((prev) => ({
-                                    ...prev,
-                                    enabled: true,
-                                    startTime: e.target.value || '10:00',
-                                  }))
-                                }
-                                className="px-2.5 py-1.5 rounded-xl glass-input text-xs font-bold tabular-nums"
-                              />
-                              <input
-                                type="time"
-                                value={staffDutyDraft.endTime}
-                                onChange={(e) =>
-                                  setStaffDutyDraft((prev) => ({
-                                    ...prev,
-                                    enabled: true,
-                                    endTime: e.target.value || '22:00',
-                                  }))
-                                }
-                                className="px-2.5 py-1.5 rounded-xl glass-input text-xs font-bold tabular-nums"
-                              />
-                            </div>
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-[10.5px] font-bold text-[var(--text-soft)]">
+                                  {lang === 'bn'
+                                    ? 'শিফট ট্যাপ করে যোগ/বাদ দিন:'
+                                    : 'Tap to toggle split shifts:'}
+                                </span>
+                                <span className="px-2 py-0.5 rounded-full bg-[var(--primary)]/12 text-[var(--primary)] text-[10px] font-extrabold tabular-nums">
+                                  {memberDraftSlots.length} {lang === 'bn' ? 'শিফট' : 'shifts'} ·{' '}
+                                  {formatDurationShort(memberTotalMins, lang)}
+                                </span>
+                              </div>
 
-                            <div className="flex flex-wrap gap-1">
-                              {WEEKDAYS.map((wd) => {
-                                const isOff = (staffDutyDraft.offDays || []).includes(wd.day);
-                                return (
+                              <div className="flex flex-wrap gap-1">
+                                {DUTY_PRESETS.map((p) => {
+                                  const isPresetActive = memberDraftSlots.some(
+                                    (s) => s.startTime === p.startTime && s.endTime === p.endTime,
+                                  );
+                                  return (
+                                    <button
+                                      key={p.id}
+                                      type="button"
+                                      onClick={() => {
+                                        triggerHaptic('light');
+                                        const idx = memberDraftSlots.findIndex(
+                                          (s) => s.startTime === p.startTime && s.endTime === p.endTime,
+                                        );
+                                        if (idx >= 0) {
+                                          if (memberDraftSlots.length > 1) {
+                                            applyMemberSlots(
+                                              memberDraftSlots.filter((_, i) => i !== idx),
+                                            );
+                                          }
+                                          return;
+                                        }
+                                        const isUntouchedDefault =
+                                          !staffDutyDraft.enabled &&
+                                          memberDraftSlots.length === 1 &&
+                                          memberDraftSlots[0].startTime === '10:00' &&
+                                          memberDraftSlots[0].endTime === '22:00' &&
+                                          p.id !== 'full_day';
+                                        if (isUntouchedDefault || p.id === 'full_day') {
+                                          applyMemberSlots([
+                                            { startTime: p.startTime, endTime: p.endTime },
+                                          ]);
+                                        } else if (memberDraftSlots.length < 6) {
+                                          applyMemberSlots([
+                                            ...memberDraftSlots,
+                                            { startTime: p.startTime, endTime: p.endTime },
+                                          ]);
+                                        }
+                                      }}
+                                      className={`px-2 py-0.5 rounded-lg border text-[10.5px] font-bold inline-flex items-center gap-1 cursor-pointer tactile ${
+                                        isPresetActive
+                                          ? 'bg-[var(--primary)] text-white border-[var(--primary)] shadow-xs'
+                                          : 'bg-white/85 dark:bg-slate-800/75 border-slate-200/90 dark:border-slate-700/80 text-[var(--text)]'
+                                      }`}
+                                    >
+                                      {isPresetActive && <Check className="w-2.5 h-2.5 stroke-[3]" />}
+                                      <span>{lang === 'bn' ? p.labelBn : p.labelEn}</span>
+                                    </button>
+                                  );
+                                })}
+                              </div>
+
+                              <div className="space-y-1.5">
+                                {memberDraftSlots.map((slot, sIdx) => (
+                                  <div
+                                    key={`${sIdx}-${slot.startTime}-${slot.endTime}`}
+                                    className="p-2 rounded-xl glass-sub space-y-1.5"
+                                  >
+                                    <div className="flex items-center justify-between gap-2">
+                                      <span className="text-[10.5px] font-extrabold text-[var(--text)] tabular-nums">
+                                        {lang === 'bn' ? `শিফট ${sIdx + 1}` : `Shift ${sIdx + 1}`} ·{' '}
+                                        <span className="font-semibold text-[var(--text-soft)]">
+                                          {formatSlotWindow(slot, lang)} (
+                                          {formatDurationShort(getSlotDurationMinutes(slot), lang)})
+                                        </span>
+                                      </span>
+                                      {memberDraftSlots.length > 1 && (
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            triggerHaptic('warning');
+                                            applyMemberSlots(
+                                              memberDraftSlots.filter((_, i) => i !== sIdx),
+                                            );
+                                          }}
+                                          aria-label={lang === 'bn' ? 'শিফট মুছুন' : 'Remove shift'}
+                                          className="w-6 h-6 rounded-lg bg-red-500/12 text-[var(--danger)] flex items-center justify-center cursor-pointer tactile shrink-0"
+                                        >
+                                          <Trash2 className="w-3 h-3" />
+                                        </button>
+                                      )}
+                                    </div>
+                                    <div className="grid grid-cols-2 gap-2">
+                                      <input
+                                        type="time"
+                                        value={slot.startTime}
+                                        onChange={(e) => {
+                                          const next = memberDraftSlots.map((it, i) =>
+                                            i === sIdx
+                                              ? { ...it, startTime: e.target.value || '08:00' }
+                                              : it,
+                                          );
+                                          applyMemberSlots(next);
+                                        }}
+                                        className="px-2.5 py-1.5 rounded-xl glass-input text-xs font-bold tabular-nums"
+                                      />
+                                      <input
+                                        type="time"
+                                        value={slot.endTime}
+                                        onChange={(e) => {
+                                          const next = memberDraftSlots.map((it, i) =>
+                                            i === sIdx
+                                              ? { ...it, endTime: e.target.value || '15:00' }
+                                              : it,
+                                          );
+                                          applyMemberSlots(next);
+                                        }}
+                                        className="px-2.5 py-1.5 rounded-xl glass-input text-xs font-bold tabular-nums"
+                                      />
+                                    </div>
+                                  </div>
+                                ))}
+
+                                {memberDraftSlots.length < 6 && (
                                   <button
-                                    key={wd.day}
                                     type="button"
                                     onClick={() => {
-                                      const s = new Set(staffDutyDraft.offDays || []);
-                                      if (s.has(wd.day)) s.delete(wd.day);
-                                      else s.add(wd.day);
-                                      setStaffDutyDraft((prev) => ({
-                                        ...prev,
-                                        offDays: Array.from(s),
-                                      }));
+                                      triggerHaptic('light');
+                                      const last = memberDraftSlots[memberDraftSlots.length - 1];
+                                      const nextStart =
+                                        last?.endTime === '15:00'
+                                          ? '18:00'
+                                          : last?.endTime === '18:00'
+                                            ? '21:00'
+                                            : '18:00';
+                                      const nextEnd =
+                                        nextStart === '18:00'
+                                          ? '21:00'
+                                          : nextStart === '21:00'
+                                            ? '00:00'
+                                            : '21:00';
+                                      applyMemberSlots([
+                                        ...memberDraftSlots,
+                                        { startTime: nextStart, endTime: nextEnd },
+                                      ]);
                                     }}
-                                    className={`px-2 py-0.5 rounded-lg border text-[10px] font-bold cursor-pointer ${
-                                      isOff
-                                        ? 'bg-rose-500/16 border-rose-500/40 text-rose-700 dark:text-rose-300'
-                                        : 'glass-sub border-[var(--border-subtle)] text-[var(--text-soft)]'
-                                    }`}
+                                    className="w-full py-1.5 rounded-xl border border-dashed border-[var(--primary)]/45 bg-[var(--primary)]/6 hover:bg-[var(--primary)]/12 text-[var(--primary)] text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer tactile"
                                   >
-                                    {lang === 'bn' ? wd.bn : wd.en}
+                                    <Plus className="w-3.5 h-3.5" />
+                                    <span>
+                                      {lang === 'bn' ? 'আরেকটি শিফট যোগ করুন' : 'Add Another Shift'}
+                                    </span>
                                   </button>
-                                );
-                              })}
-                            </div>
+                                )}
+                              </div>
 
-                            <button
-                              type="button"
-                              disabled={updateDuty.isPending}
-                              onClick={() => {
-                                triggerHaptic('success');
-                                updateDuty.mutate(
-                                  {
-                                    staffId: member.id,
-                                    schedule: { ...staffDutyDraft, enabled: true },
-                                  },
-                                  {
-                                    onSuccess: () => {
-                                      setEditingStaffDutyId(null);
-                                      showToast(
-                                        lang === 'bn'
-                                          ? `${member.name}-এর ডিউটি টাইম সেভ হয়েছে`
-                                          : `Saved duty schedule for ${member.name}`,
-                                      );
+                              <div className="flex flex-wrap gap-1">
+                                {WEEKDAYS.map((wd) => {
+                                  const isOff = (staffDutyDraft.offDays || []).includes(wd.day);
+                                  return (
+                                    <button
+                                      key={wd.day}
+                                      type="button"
+                                      onClick={() => {
+                                        const s = new Set(staffDutyDraft.offDays || []);
+                                        if (s.has(wd.day)) s.delete(wd.day);
+                                        else s.add(wd.day);
+                                        setStaffDutyDraft((prev) => ({
+                                          ...prev,
+                                          offDays: Array.from(s),
+                                        }));
+                                      }}
+                                      className={`px-2 py-0.5 rounded-lg border text-[10px] font-bold cursor-pointer ${
+                                        isOff
+                                          ? 'bg-rose-500/16 border-rose-500/40 text-rose-700 dark:text-rose-300'
+                                          : 'glass-sub border-[var(--border-subtle)] text-[var(--text-soft)]'
+                                      }`}
+                                    >
+                                      {lang === 'bn' ? wd.bn : wd.en}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+
+                              <button
+                                type="button"
+                                disabled={updateDuty.isPending}
+                                onClick={() => {
+                                  triggerHaptic('success');
+                                  const clean = normalizeDutySchedule({
+                                    ...staffDutyDraft,
+                                    enabled: true,
+                                  });
+                                  updateDuty.mutate(
+                                    {
+                                      staffId: member.id,
+                                      schedule: clean,
                                     },
-                                    onError: (err) =>
-                                      showToast((err as Error).message, { variant: 'error' }),
-                                  },
-                                );
-                              }}
-                              className="w-full py-2 rounded-xl bg-[var(--primary)] text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer tactile"
-                            >
-                              <Save className="w-3.5 h-3.5" />
-                              <span>{t('save')}</span>
-                            </button>
-                          </div>
-                        )}
+                                    {
+                                      onSuccess: () => {
+                                        setEditingStaffDutyId(null);
+                                        showToast(
+                                          lang === 'bn'
+                                            ? `${member.name}-এর ডিউটি টাইম সেভ হয়েছে`
+                                            : `Saved duty schedule for ${member.name}`,
+                                        );
+                                      },
+                                      onError: (err) =>
+                                        showToast((err as Error).message, { variant: 'error' }),
+                                    },
+                                  );
+                                }}
+                                className="w-full py-2 rounded-xl bg-[var(--primary)] text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer tactile"
+                              >
+                                <Save className="w-3.5 h-3.5" />
+                                <span>{t('save')}</span>
+                              </button>
+                            </div>
+                          );
+                        })()}
                       </div>
                     );
                   })}
@@ -1110,7 +1259,7 @@ export const SettingsPage: React.FC = () => {
         );
       })()}
 
-      {/* Check for Updates Card (In-App Seamless APK / Web Update) */}
+      {/* Smart App Updater Card (Google / Meta Style Auto-Check + Integrity Verified APK) */}
       <section className="glass-panel rounded-3xl p-2.5 space-y-2">
         <button
           type="button"
@@ -1119,33 +1268,43 @@ export const SettingsPage: React.FC = () => {
           className="w-full p-2 rounded-2xl flex items-center justify-between gap-2.5 cursor-pointer tactile disabled:opacity-70 text-left"
         >
           <span className="flex items-center gap-3 min-w-0">
-            <span className="w-10 h-10 rounded-2xl bg-[var(--primary)]/12 text-[var(--primary)] flex items-center justify-center shrink-0">
+            <span
+              className={`w-10 h-10 rounded-2xl flex items-center justify-center shrink-0 ${
+                updateInfo?.hasUpdate
+                  ? 'bg-[var(--primary)]/14 text-[var(--primary)]'
+                  : updateInfo && !updateInfo.hasUpdate
+                    ? 'bg-emerald-500/14 text-emerald-600 dark:text-emerald-400'
+                    : 'bg-[var(--primary)]/12 text-[var(--primary)]'
+              }`}
+            >
               {checkingUpdate ? (
                 <Loader2 className="w-5 h-5 animate-spin" />
+              ) : updateInfo && !updateInfo.hasUpdate ? (
+                <ShieldCheck className="w-5 h-5" />
               ) : (
                 <Smartphone className="w-5 h-5" />
               )}
             </span>
             <span className="min-w-0">
               <span className="block text-sm font-bold text-[var(--text)] truncate">
-                {lang === 'bn' ? 'আপডেট চেক করুন' : 'Check for Updates'}
+                {lang === 'bn' ? 'অ্যাপ আপডেট ও ভার্সন' : 'App Updates & Version'}
               </span>
-              <span className="block text-[11px] text-[var(--text-soft)] truncate">
+              <span className="block text-[11px] text-[var(--text-soft)] truncate tabular-nums">
                 {checkingUpdate
                   ? lang === 'bn'
-                    ? 'সর্বশেষ ভার্সন খোঁজা হচ্ছে...'
+                    ? 'সর্বশেষ ভার্সন যাচাই করা হচ্ছে...'
                     : 'Checking latest release...'
                   : updateInfo?.hasUpdate
                     ? lang === 'bn'
-                      ? `নতুন ভার্সন v${updateInfo.latestVersion} প্রস্তুত`
-                      : `New version v${updateInfo.latestVersion} ready`
+                      ? `নতুন আপডেট v${updateInfo.latestVersion} প্রস্তুত (বর্তমান: v${currentVersion})`
+                      : `Update v${updateInfo.latestVersion} available (Current: v${currentVersion})`
                     : updateInfo && !updateInfo.hasUpdate
                       ? lang === 'bn'
-                        ? 'আপনি সর্বশেষ ভার্সনটিই ব্যবহার করছেন!'
-                        : 'You are using the latest version!'
+                        ? `সর্বশেষ ভার্সনে আছেন · ইনস্টলড v${currentVersion}`
+                        : `Up to date · Installed v${currentVersion}`
                       : lang === 'bn'
-                        ? 'অ্যাপ আনইনস্টল ছাড়াই সরাসরি আপডেট'
-                        : 'In-app update without uninstalling'}
+                        ? `বর্তমান ভার্সন v${currentVersion} · ট্যাপ করে চেক করুন`
+                        : `Installed v${currentVersion} · Tap to check`}
               </span>
             </span>
           </span>
@@ -1154,7 +1313,7 @@ export const SettingsPage: React.FC = () => {
             <span
               className={`px-2.5 py-1 rounded-full text-[11px] font-bold tabular-nums ${
                 updateInfo?.hasUpdate
-                  ? 'bg-blue-500/15 text-blue-700 dark:text-blue-300 border border-blue-500/35'
+                  ? 'bg-[var(--primary)]/14 text-[var(--primary)] border border-[var(--primary)]/35'
                   : updateInfo && !updateInfo.hasUpdate
                     ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/35'
                     : 'bg-[var(--primary)]/12 text-[var(--primary)]'
@@ -1164,7 +1323,7 @@ export const SettingsPage: React.FC = () => {
                 ? `New • v${updateInfo.latestVersion}`
                 : updateInfo && !updateInfo.hasUpdate
                   ? `Up to date • v${currentVersion}`
-                  : `Update • v${currentVersion}`}
+                  : `v${currentVersion}`}
             </span>
             <ChevronRight className="w-4 h-4 text-[var(--text-soft)]" />
           </span>
@@ -1264,9 +1423,64 @@ export const SettingsPage: React.FC = () => {
 
       {/* Theme, Language & Install App */}
       <section className="glass-panel rounded-3xl p-3.5 space-y-3">
-        <h2 className="text-[11px] font-bold text-[var(--text-soft)] uppercase tracking-wider">
-          {t('theme_design')}
-        </h2>
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="text-[11px] font-bold text-[var(--text-soft)] uppercase tracking-wider flex items-center gap-1.5">
+            <Palette className="w-3.5 h-3.5 text-[var(--primary)]" />
+            <span>{t('theme_design')}</span>
+          </h2>
+          <span className="text-[10.5px] font-bold text-[var(--text-soft)]">
+            {lang === 'bn' ? '৬টি থিম কালার' : '6 Curated Themes'}
+          </span>
+        </div>
+
+        {/* 6 Curated Color Themes Grid */}
+        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+          {APP_THEMES.map((opt) => {
+            const active = themeId === opt.id;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => {
+                  triggerHaptic('light');
+                  setThemeId(opt.id);
+                }}
+                aria-pressed={active}
+                className={`px-2.5 py-2 rounded-2xl border flex items-center justify-between gap-2 text-left cursor-pointer tactile transition-all ${
+                  active
+                    ? 'bg-[var(--primary)]/12 border-[var(--primary)] ring-1 ring-[var(--primary)]/35 shadow-xs'
+                    : 'glass-sub border-[var(--border-subtle)] hover:border-[var(--primary)]/40'
+                }`}
+              >
+                <span className="flex items-center gap-2 min-w-0">
+                  <span
+                    className="w-5 h-5 rounded-full shrink-0 border border-white/60 shadow-xs"
+                    style={{
+                      background: `linear-gradient(135deg, ${opt.primary}, ${opt.accent})`,
+                    }}
+                  />
+                  <span className="min-w-0">
+                    <span className="block text-[11px] font-bold text-[var(--text)] truncate">
+                      {lang === 'bn' ? opt.nameBn : opt.nameEn}
+                    </span>
+                    <span className="block text-[9.5px] font-semibold text-[var(--text-soft)] uppercase">
+                      {opt.mode === 'dark'
+                        ? lang === 'bn'
+                          ? 'ডার্ক'
+                          : 'Dark'
+                        : lang === 'bn'
+                          ? 'লাইট'
+                          : 'Light'}
+                    </span>
+                  </span>
+                </span>
+                {active && (
+                  <Check className="w-3.5 h-3.5 text-[var(--primary)] shrink-0 stroke-[2.75]" />
+                )}
+              </button>
+            );
+          })}
+        </div>
 
         <div className="flex items-center justify-between gap-2">
           <button
@@ -2162,7 +2376,7 @@ export const SettingsPage: React.FC = () => {
                       openLatestReleaseInBrowser();
                       setUpdateFallbackModalOpen(false);
                     }}
-                    className="w-full h-11 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold flex items-center justify-center gap-2 cursor-pointer tactile shadow-md"
+                    className="w-full h-11 rounded-2xl bg-[var(--primary)] hover:bg-[var(--primary-dark)] text-white text-xs font-bold flex items-center justify-center gap-2 cursor-pointer tactile shadow-md"
                   >
                     <ExternalLink className="w-4 h-4" />
                     <span>
@@ -2178,7 +2392,7 @@ export const SettingsPage: React.FC = () => {
                       triggerHaptic('light');
                       setUpdateFallbackModalOpen(false);
                     }}
-                    className="w-full h-11 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold flex items-center justify-center gap-2 cursor-pointer tactile shadow-md no-underline"
+                    className="w-full h-11 rounded-2xl bg-[var(--primary)] hover:bg-[var(--primary-dark)] text-white text-xs font-bold flex items-center justify-center gap-2 cursor-pointer tactile shadow-md no-underline"
                   >
                     <ExternalLink className="w-4 h-4" />
                     <span>
