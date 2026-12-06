@@ -8,16 +8,42 @@ import { ThemeProvider } from '@/hooks/useTheme';
 import { I18nProvider } from '@/i18n';
 import { ToastProvider } from '@/hooks/useToast';
 import { AuthProvider } from '@/hooks/useAuth';
+import { isNativeApp } from '@/lib/native';
 import App from './App';
 import './index.css';
 
-// Register PWA service worker cleanly with automatic prompt/update handling
-registerSW({
-  immediate: true,
-  onOfflineReady() {
-    // Cached app shell ready for offline use
-  },
-});
+if (isNativeApp()) {
+  // Native APK bundles dist/ locally; stale PWA service workers block APK UI updates
+  if ('serviceWorker' in navigator) {
+    const hadController = Boolean(navigator.serviceWorker.controller);
+    navigator.serviceWorker
+      .getRegistrations()
+      .then(async (regs) => {
+        if (regs.length > 0) {
+          await Promise.all(regs.map((r) => r.unregister()));
+        }
+        if ('caches' in window) {
+          const keys = await caches.keys();
+          await Promise.all(keys.map((k) => caches.delete(k)));
+        }
+        if (hadController && !sessionStorage.getItem('sheveils_sw_purged')) {
+          sessionStorage.setItem('sheveils_sw_purged', '1');
+          window.location.reload();
+        }
+      })
+      .catch(() => {
+        // ignore cleanup errors on restricted webviews
+      });
+  }
+} else {
+  // Register PWA service worker cleanly for browser/PWA users
+  registerSW({
+    immediate: true,
+    onOfflineReady() {
+      // Cached app shell ready for offline use
+    },
+  });
+}
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

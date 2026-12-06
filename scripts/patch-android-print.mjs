@@ -8,7 +8,7 @@ function cleanSemver(raw) {
   return m ? m[1] : '';
 }
 
-let appVersion = '3.1.0';
+let appVersion = '3.1.1';
 try {
   const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
   const pkgVer = cleanSemver(pkg?.version);
@@ -87,19 +87,21 @@ if (fs.existsSync(path.resolve(process.cwd(), 'android/app/src/main/res'))) {
   console.log('[patch-android] Wrote res/xml/sheveils_file_paths.xml.');
 }
 
-// 3. Patch android/app/build.gradle versionCode & versionName so APK upgrades always succeed in-place
-const appGradlePath = path.resolve(process.cwd(), 'android/app/build.gradle');
-if (fs.existsSync(appGradlePath)) {
+// 3. Patch android/app/build.gradle(.kts) versionCode & versionName so APK upgrades always succeed in-place
+for (const gradleRel of ['android/app/build.gradle', 'android/app/build.gradle.kts']) {
+  const appGradlePath = path.resolve(process.cwd(), gradleRel);
+  if (!fs.existsSync(appGradlePath)) continue;
   let gradle = fs.readFileSync(appGradlePath, 'utf8');
-  const existingMatch = gradle.match(/versionCode\s+(\d+)/);
+  const existingMatch = gradle.match(/versionCode\s*=?\s*(\d+)/);
   const existingCode = existingMatch ? Number.parseInt(existingMatch[1], 10) : 1;
   const finalVersionCode = Math.max(computedVersionCode, existingCode + 1);
+  const isKts = gradleRel.endsWith('.kts');
   gradle = gradle
-    .replace(/versionCode\s+\d+/, `versionCode ${finalVersionCode}`)
-    .replace(/versionName\s+"[^"]*"/, `versionName "${appVersion}"`);
+    .replace(/versionCode\s*=?\s*\d+/, isKts ? `versionCode = ${finalVersionCode}` : `versionCode ${finalVersionCode}`)
+    .replace(/versionName\s*=?\s*["'][^"']*["']/, isKts ? `versionName = "${appVersion}"` : `versionName "${appVersion}"`);
   fs.writeFileSync(appGradlePath, gradle, 'utf8');
   console.log(
-    `[patch-android] Patched build.gradle versionCode=${finalVersionCode}, versionName="${appVersion}".`,
+    `[patch-android] Patched ${gradleRel} versionCode=${finalVersionCode}, versionName="${appVersion}".`,
   );
 }
 
@@ -118,6 +120,8 @@ const javaSource = `package com.sheveils.orders;
 
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.PackageInfo;
 import android.media.AudioAttributes;
 import android.net.Uri;
 import android.os.Build;
@@ -178,6 +182,22 @@ public class MainActivity extends BridgeActivity {
         WebView webView = this.getBridge().getWebView();
         if (webView == null) return;
         bridgesAttached = true;
+
+        try {
+            PackageInfo pInfo = getPackageManager().getPackageInfo(getPackageName(), 0);
+            long vCode = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                    ? pInfo.getLongVersionCode()
+                    : pInfo.versionCode;
+            String currentSig = vCode + ":" + (pInfo.versionName != null ? pInfo.versionName : "");
+            SharedPreferences prefs = getSharedPreferences("sheveils_updater_prefs", Context.MODE_PRIVATE);
+            String lastSig = prefs.getString("last_apk_sig", "");
+            if (!currentSig.equals(lastSig)) {
+                webView.clearCache(true);
+                prefs.edit().putString("last_apk_sig", currentSig).apply();
+            }
+        } catch (Exception ignored) {
+        }
+
         webView.setHapticFeedbackEnabled(true);
         webView.addJavascriptInterface(new AndroidPrintBridge(), "AndroidPrint");
         webView.addJavascriptInterface(new AndroidHapticsBridge(), "AndroidHaptics");
@@ -339,7 +359,7 @@ public class MainActivity extends BridgeActivity {
                         conn.setConnectTimeout(12000);
                         conn.setReadTimeout(12000);
                         conn.setRequestProperty("User-Agent", "SheVeils-Android-Updater");
-                        conn.setRequestProperty("Accept", "application/atom+xml, application/xml, text/xml");
+                        conn.setRequestProperty("Accept", "application/vnd.github+json, application/atom+xml, application/xml, text/xml, */*");
                         int code = conn.getResponseCode();
                         if (code == HttpURLConnection.HTTP_MOVED_TEMP
                                 || code == HttpURLConnection.HTTP_MOVED_PERM

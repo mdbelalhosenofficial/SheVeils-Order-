@@ -12,7 +12,7 @@ export function normalizeVersion(raw: string): string {
   return cleaned.split(/[-+]/)[0].trim();
 }
 
-export const APP_VERSION = normalizeVersion(PACKAGE_VERSION) || '3.1.0';
+export const APP_VERSION = normalizeVersion(PACKAGE_VERSION) || '3.1.1';
 export const GITHUB_REPO = 'mdbelalhosenofficial/SheVeils-Order-';
 export const GITHUB_RELEASES_ATOM = `https://github.com/${GITHUB_REPO}/releases.atom`;
 export const GITHUB_LATEST_RELEASE_API = `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`;
@@ -64,7 +64,9 @@ export async function getInstalledAppVersion(): Promise<string> {
     try {
       const info = await App.getInfo();
       const nativeVer = normalizeVersion(info?.version || '');
-      if (nativeVer) return nativeVer;
+      if (nativeVer) {
+        return compareVersions(APP_VERSION, nativeVer) > 0 ? APP_VERSION : nativeVer;
+      }
     } catch {
       // fall back to package.json version when native App plugin is unavailable
     }
@@ -113,7 +115,7 @@ export function subscribeNativeUpdateEvents(
 }
 
 export function buildApkDownloadUrl(tag: string): string {
-  const cleanTag = tag.startsWith('v') || tag.startsWith('V') ? tag : `v${tag}`;
+  const cleanTag = String(tag || '').trim() || `v${APP_VERSION}`;
   return `https://github.com/${GITHUB_REPO}/releases/download/${encodeURIComponent(cleanTag)}/SheVeils.apk`;
 }
 
@@ -317,40 +319,56 @@ interface GithubReleaseResponse {
 }
 
 async function fetchLatestReleaseApi(currentVersion: string): Promise<AppUpdateInfo> {
-  const res = await fetch(GITHUB_LATEST_RELEASE_API, {
-    headers: {
-      Accept: 'application/vnd.github+json',
-    },
-    cache: 'no-store',
-  });
+  let data: GithubReleaseResponse | null = null;
 
-  if (res.status === 404) {
-    return {
-      hasUpdate: false,
-      currentVersion,
-      latestVersion: currentVersion,
-      releaseName: `v${currentVersion}`,
-      releaseNotes: '',
-      releaseUrl: GITHUB_LATEST_RELEASE_PAGE,
-      apkUrl: null,
-      apkName: null,
-      apkSize: null,
-      publishedAt: null,
-      source: 'api',
-    };
+  if (typeof window !== 'undefined' && typeof window.AndroidUpdater?.fetchText === 'function') {
+    try {
+      const raw = await fetchTextNative(GITHUB_LATEST_RELEASE_API);
+      data = JSON.parse(raw) as GithubReleaseResponse;
+    } catch {
+      // fall through to standard browser fetch
+    }
   }
 
-  if (!res.ok) {
-    throw new Error(`GitHub Release check failed (${res.status})`);
+  if (!data) {
+    const res = await fetch(GITHUB_LATEST_RELEASE_API, {
+      headers: {
+        Accept: 'application/vnd.github+json',
+      },
+      cache: 'no-store',
+    });
+
+    if (res.status === 404) {
+      return {
+        hasUpdate: false,
+        currentVersion,
+        latestVersion: currentVersion,
+        releaseName: `v${currentVersion}`,
+        releaseNotes: '',
+        releaseUrl: GITHUB_LATEST_RELEASE_PAGE,
+        apkUrl: null,
+        apkName: null,
+        apkSize: null,
+        publishedAt: null,
+        source: 'api',
+      };
+    }
+
+    if (!res.ok) {
+      throw new Error(`GitHub Release check failed (${res.status})`);
+    }
+
+    data = (await res.json()) as GithubReleaseResponse;
   }
 
-  const data = (await res.json()) as GithubReleaseResponse;
   const rawTag = String(data.tag_name || data.name || currentVersion).trim();
   const latestVersion = normalizeVersion(rawTag) || currentVersion;
   const hasUpdate = compareVersions(latestVersion, currentVersion) > 0;
   const assets = Array.isArray(data.assets) ? data.assets : [];
   const apkAsset =
-    assets.find((a) => String(a.name || '').toLowerCase().endsWith('.apk')) || null;
+    assets.find((a) => String(a.name || '').toLowerCase() === 'sheveils.apk') ||
+    assets.find((a) => String(a.name || '').toLowerCase().endsWith('.apk')) ||
+    null;
 
   return {
     hasUpdate,
@@ -359,8 +377,8 @@ async function fetchLatestReleaseApi(currentVersion: string): Promise<AppUpdateI
     releaseName: String(data.name || `v${latestVersion}`),
     releaseNotes: String(data.body || ''),
     releaseUrl: String(data.html_url || GITHUB_LATEST_RELEASE_PAGE),
-    apkUrl: apkAsset?.browser_download_url || buildApkDownloadUrl(rawTag),
-    apkName: apkAsset?.name || 'SheVeils.apk',
+    apkUrl: apkAsset?.browser_download_url || null,
+    apkName: apkAsset?.name || (apkAsset ? 'SheVeils.apk' : null),
     apkSize: typeof apkAsset?.size === 'number' ? apkAsset.size : null,
     publishedAt: data.published_at || null,
     source: 'api',
@@ -369,12 +387,12 @@ async function fetchLatestReleaseApi(currentVersion: string): Promise<AppUpdateI
 
 export async function checkForAppUpdate(): Promise<AppUpdateInfo> {
   const currentVersion = await getInstalledAppVersion();
-  // 1. Primary: Rate-limit-free GitHub releases.atom feed
+  // 1. Primary: GitHub REST API resolves exact APK filename (SheVeils.apk / SheVeils-release.apk) and file size
   try {
-    return await fetchReleasesAtom(currentVersion);
-  } catch {
-    // 2. Fallback: GitHub REST API
     return await fetchLatestReleaseApi(currentVersion);
+  } catch {
+    // 2. Fallback: Rate-limit-free GitHub releases.atom feed
+    return await fetchReleasesAtom(currentVersion);
   }
 }
 
@@ -399,15 +417,27 @@ export async function applyAppUpdate(
   info: AppUpdateInfo,
 ): Promise<'native_bridge' | 'apk_download' | 'web_reload'> {
   if (isNativeApp()) {
-    const targetUrl = info.apkUrl || info.releaseUrl;
+    const targetUrl = info.apkUrl || info.releaseUrl || GITHUB_LATEST_RELEASE_PAGE;
     const fileName = info.apkName || 'SheVeils.apk';
     if (info.apkUrl && hasNativeUpdaterBridge() && window.AndroidUpdater) {
       window.AndroidUpdater.downloadAndInstall(info.apkUrl, fileName);
       return 'native_bridge';
     }
+    if (
+      !info.apkUrl &&
+      typeof window !== 'undefined' &&
+      typeof window.AndroidUpdater?.openExternalUrl === 'function'
+    ) {
+      window.AndroidUpdater.openExternalUrl(targetUrl);
+      return 'apk_download';
+    }
     const a = document.createElement('a');
     a.href = targetUrl;
-    a.download = fileName;
+    if (info.apkUrl) {
+      a.download = fileName;
+    } else {
+      a.target = '_blank';
+    }
     a.rel = 'noopener noreferrer';
     document.body.appendChild(a);
     a.click();

@@ -338,7 +338,7 @@ export const Layout: React.FC = () => {
         >
           <nav
             aria-label="Primary Navigation"
-            className="flex-1 rounded-full glass-panel px-1.5 py-1.5 grid grid-cols-4 gap-0.5"
+            className="flex-1 rounded-full bg-white/95 dark:bg-slate-900/95 backdrop-blur-xl border border-slate-200/90 dark:border-slate-700/85 shadow-[0_8px_28px_-6px_rgba(15,23,42,0.14)] px-1.5 py-1.5 grid grid-cols-4 gap-0.5"
           >
             {[
               { to: '/', label: t('nav_home'), icon: Home, end: true },

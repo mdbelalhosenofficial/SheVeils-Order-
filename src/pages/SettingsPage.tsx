@@ -197,9 +197,20 @@ export const SettingsPage: React.FC = () => {
         );
       } else if (ev.state === 'error') {
         setDownloadingUpdate(false);
-        showToast(ev.message || (lang === 'bn' ? 'আপডেট ডাউনলোড ব্যর্থ' : 'Update download failed'), {
-          variant: 'error',
-        });
+        const rawErr = String(ev.message || '');
+        if (rawErr.includes('404')) {
+          showToast(
+            lang === 'bn'
+              ? 'এই রিলিজে APK ফাইল পাওয়া যায়নি (বিল্ড চলতে পারে) — রিলিজ পেজ খুলুন'
+              : 'APK not uploaded to this release yet — open GitHub Release',
+            { variant: 'error', durationMs: 4500 },
+          );
+          setUpdateFallbackModalOpen(true);
+        } else {
+          showToast(rawErr || (lang === 'bn' ? 'আপডেট ডাউনলোড ব্যর্থ' : 'Update download failed'), {
+            variant: 'error',
+          });
+        }
       }
     });
     return unsub;
@@ -1162,11 +1173,18 @@ export const SettingsPage: React.FC = () => {
         {updateInfo?.hasUpdate && (
           <div className="p-3 rounded-2xl glass-sub space-y-2.5">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-extrabold text-emerald-700 dark:text-emerald-300">
-                {updateInfo.releaseName}
-              </span>
+              <div className="min-w-0">
+                <span className="block text-xs font-extrabold text-emerald-700 dark:text-emerald-300 truncate">
+                  {updateInfo.releaseName}
+                </span>
+                <span className="block text-[10.5px] font-semibold text-[var(--text-soft)] tabular-nums">
+                  {lang === 'bn'
+                    ? `ইনস্টলড: v${currentVersion} → নতুন: v${updateInfo.latestVersion}`
+                    : `Installed: v${currentVersion} → New: v${updateInfo.latestVersion}`}
+                </span>
+              </div>
               {updateInfo.apkSize && (
-                <span className="text-[11px] font-semibold text-[var(--text-soft)] tabular-nums">
+                <span className="text-[11px] font-semibold text-[var(--text-soft)] tabular-nums shrink-0">
                   {(updateInfo.apkSize / (1024 * 1024)).toFixed(1)} MB
                 </span>
               )}
@@ -1193,33 +1211,53 @@ export const SettingsPage: React.FC = () => {
               </div>
             )}
 
-            <button
-              type="button"
-              disabled={downloadingUpdate}
-              onClick={handleInstallUpdate}
-              className="w-full py-2.5 rounded-2xl bg-[var(--primary)] hover:bg-[var(--primary-dark)] text-white text-xs font-bold flex items-center justify-center gap-2 cursor-pointer tactile shadow-sm disabled:opacity-60"
-            >
-              {downloadingUpdate ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
-              ) : isNativeApp() ? (
-                <Download className="w-4 h-4" />
-              ) : (
-                <RefreshCw className="w-4 h-4" />
-              )}
-              <span>
-                {downloadingUpdate
-                  ? lang === 'bn'
-                    ? `ডাউনলোড হচ্ছে (${downloadProgress}%)...`
-                    : `Downloading (${downloadProgress}%)...`
-                  : isNativeApp()
+            {isNativeApp() && !updateInfo.apkUrl ? (
+              <div className="space-y-2">
+                <p className="text-[11px] font-semibold text-amber-700 dark:text-amber-300 m-0">
+                  {lang === 'bn'
+                    ? 'রিলিজ তৈরি হয়েছে, তবে APK ফাইল এখনো আপলোড হয়নি (GitHub Actions-এ বিল্ড চলতে পারে)। কয়েক মিনিট পর আবার চেক করুন অথবা রিলিজ পেজ দেখুন।'
+                    : 'Release is published, but the APK file is not attached yet (build may still be running). Check again shortly or open the release page.'}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => openLatestReleaseInBrowser()}
+                  className="w-full py-2.5 rounded-2xl bg-[var(--primary)] hover:bg-[var(--primary-dark)] text-white text-xs font-bold flex items-center justify-center gap-2 cursor-pointer tactile shadow-sm"
+                >
+                  <ExternalLink className="w-4 h-4" />
+                  <span>
+                    {lang === 'bn' ? 'GitHub Release পেজ দেখুন' : 'View GitHub Release'}
+                  </span>
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                disabled={downloadingUpdate}
+                onClick={handleInstallUpdate}
+                className="w-full py-2.5 rounded-2xl bg-[var(--primary)] hover:bg-[var(--primary-dark)] text-white text-xs font-bold flex items-center justify-center gap-2 cursor-pointer tactile shadow-sm disabled:opacity-60"
+              >
+                {downloadingUpdate ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : isNativeApp() ? (
+                  <Download className="w-4 h-4" />
+                ) : (
+                  <RefreshCw className="w-4 h-4" />
+                )}
+                <span>
+                  {downloadingUpdate
                     ? lang === 'bn'
-                      ? `v${updateInfo.latestVersion} ডাউনলোড ও ইনস্টল করুন`
-                      : `Download & Install v${updateInfo.latestVersion}`
-                    : lang === 'bn'
-                      ? 'এখনই আপডেট ও রিলোড করুন'
-                      : 'Update & Reload Now'}
-              </span>
-            </button>
+                      ? `ডাউনলোড হচ্ছে (${downloadProgress}%)...`
+                      : `Downloading (${downloadProgress}%)...`
+                    : isNativeApp()
+                      ? lang === 'bn'
+                        ? `v${updateInfo.latestVersion} ডাউনলোড ও ইনস্টল করুন`
+                        : `Download & Install v${updateInfo.latestVersion}`
+                      : lang === 'bn'
+                        ? 'এখনই আপডেট ও রিলোড করুন'
+                        : 'Update & Reload Now'}
+                </span>
+              </button>
+            )}
           </div>
         )}
       </section>
