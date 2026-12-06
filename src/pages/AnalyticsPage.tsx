@@ -9,7 +9,7 @@ import {
 import { useI18n } from '@/i18n';
 import { useAuth } from '@/hooks/useAuth';
 import { useOwnerSettings, useProfitSummary, useSalesSummary } from '@/hooks/useAppData';
-import { filterExpensesByRange, fmtBDT, formatDateShort } from '@/lib/format';
+import { filterExpensesByRange, fmtBDT, formatDateShort, getDhakaTodayStr } from '@/lib/format';
 import { ORDER_STATUSES, getOrderStatusLabel } from '@/lib/orderStatus';
 import { SourceIcon, getSourceLabel } from '@/components/SourceBadge';
 
@@ -50,8 +50,8 @@ export const AnalyticsPage: React.FC = () => {
   const { isOwner } = useAuth();
 
   const [period, setPeriod] = useState<PeriodKind>('month');
-  const [customFrom, setCustomFrom] = useState(() => new Date().toISOString().slice(0, 10));
-  const [customTo, setCustomTo] = useState(() => new Date().toISOString().slice(0, 10));
+  const [customFrom, setCustomFrom] = useState(() => getDhakaTodayStr());
+  const [customTo, setCustomTo] = useState(() => getDhakaTodayStr());
   const [expandedProduct, setExpandedProduct] = useState<string | null>(null);
 
   const { pFrom, pTo } = useMemo(
@@ -213,37 +213,42 @@ export const AnalyticsPage: React.FC = () => {
               </div>
             </div>
 
-            {/* 10 Status Breakdown & Dhaka Split Chips */}
-            <div className="flex flex-wrap gap-1.5 text-[11px] font-bold tabular-nums">
-              {ORDER_STATUSES.map((st) => {
-                const countMap: Record<string, number> = {
-                  order_placed: sales.totals.placed_orders ?? sales.totals.pending_orders ?? 0,
-                  order_confirmed: sales.totals.confirmed_orders ?? 0,
-                  order_shipped: sales.totals.shipped_orders ?? 0,
-                  order_delivered: sales.totals.delivered_orders ?? 0,
-                  order_completed: sales.totals.completed_orders ?? 0,
-                  order_cancelled: sales.totals.cancelled_orders ?? 0,
-                  order_returned: sales.totals.returned_orders ?? 0,
-                  on_hold: sales.totals.on_hold_orders ?? 0,
-                  payment_onprocess: sales.totals.payment_onprocess_orders ?? 0,
-                  payment_failed: sales.totals.payment_failed_orders ?? 0,
-                };
-                return (
-                  <span
-                    key={st.value}
-                    className={`px-2.5 py-1 rounded-full border inline-flex items-center gap-1.5 ${st.pillClass}`}
-                  >
-                    <span className={`w-1.5 h-1.5 rounded-full ${st.dotClass}`} />
-                    <span>
-                      {lang === 'bn' ? st.labelBn : st.labelEn}: {countMap[st.value] || 0}
-                    </span>
-                  </span>
-                );
-              })}
-              <span className="px-2.5 py-1 rounded-full glass-sub text-[var(--text-soft)]">
-                {t('inside_short')}: {sales.totals.inside_count} · {t('outside_short')}:{' '}
-                {sales.totals.outside_count}
-              </span>
+            {/* Organized Status Breakdown & Dhaka Zone Summary */}
+            <div className="space-y-2 pt-1">
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5 text-[11px] font-bold tabular-nums">
+                {ORDER_STATUSES.map((st) => {
+                  const countMap: Record<string, number> = {
+                    order_placed: sales.totals.placed_orders ?? sales.totals.pending_orders ?? 0,
+                    order_confirmed: sales.totals.confirmed_orders ?? 0,
+                    order_shipped: sales.totals.shipped_orders ?? 0,
+                    order_delivered: sales.totals.delivered_orders ?? 0,
+                    order_completed: sales.totals.completed_orders ?? 0,
+                    order_cancelled: sales.totals.cancelled_orders ?? 0,
+                    order_returned: sales.totals.returned_orders ?? 0,
+                    on_hold: sales.totals.on_hold_orders ?? 0,
+                    payment_onprocess: sales.totals.payment_onprocess_orders ?? 0,
+                    payment_failed: sales.totals.payment_failed_orders ?? 0,
+                  };
+                  const count = countMap[st.value] || 0;
+                  return (
+                    <div
+                      key={st.value}
+                      className={`px-2.5 py-2 rounded-2xl border flex items-center justify-between gap-2 ${st.pillClass}`}
+                    >
+                      <span className="inline-flex items-center gap-1.5 min-w-0">
+                        <span className={`w-2 h-2 rounded-full shrink-0 ${st.dotClass}`} />
+                        <span className="truncate">{lang === 'bn' ? st.labelBn : st.labelEn}</span>
+                      </span>
+                      <span className="font-extrabold shrink-0">{count}</span>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="px-3 py-2 rounded-2xl glass-sub flex items-center justify-between text-[11px] font-bold text-[var(--text-soft)] tabular-nums">
+                <span>{t('inside_short')}: <strong className="text-[var(--text)]">{sales.totals.inside_count}</strong></span>
+                <span>{t('outside_short')}: <strong className="text-[var(--text)]">{sales.totals.outside_count}</strong></span>
+              </div>
             </div>
           </section>
 

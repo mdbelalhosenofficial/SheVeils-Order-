@@ -27,6 +27,7 @@ import {
   usePendingQueueOrders,
   useSalesSummary,
   useSettings,
+  useStaffList,
 } from '@/hooks/useAppData';
 import {
   getOrderStatusLabel,
@@ -42,6 +43,13 @@ import {
   formatTimeShort,
   getPaymentBreakdown,
 } from '@/lib/format';
+import {
+  evaluateDutyStatus,
+  formatDutyWindow,
+  getDutySummaryText,
+  resolveStaffDutySchedule,
+  useDhakaClock,
+} from '@/lib/duty';
 import { getTelHref } from '@/lib/phone';
 import { exportOrdersCSV } from '@/lib/exportData';
 import { copyTextNativeOrWeb, isNativeApp } from '@/lib/native';
@@ -57,6 +65,9 @@ import type { Order } from '@/types';
 import { OrderDetailModal } from '@/components/OrderDetailModal';
 
 const NativePrintPreviewModal = lazy(() => import('@/components/NativePrintPreviewModal'));
+const DutyStatusModal = lazy(() =>
+  import('@/components/DutyStatusModal').then((m) => ({ default: m.DutyStatusModal })),
+);
 
 const DEFAULT_COMPANY = {
   name: 'SheVeils',
@@ -145,12 +156,26 @@ export const HomePage: React.FC = () => {
 
   const { data: todaySales } = useSalesSummary(todayRange.startIso, todayRange.endIso);
   const { data: followupOrders = [] } = useFollowupOrders();
+  const { data: staffList = [] } = useStaffList();
   const markReviewRequested = useMarkReviewRequested();
+  const clock = useDhakaClock();
 
   const [detailOrder, setDetailOrder] = useState<Order | null>(null);
   const [nativePrintHtml, setNativePrintHtml] = useState<string | null>(null);
+  const [dutyModalOpen, setDutyModalOpen] = useState(false);
   const [radarTab, setRadarTab] = useState<'review' | 'pending' | null>(null);
   const [radarExpanded, setRadarExpanded] = useState(false);
+
+  const teamDutyRows = useMemo(() => {
+    const list = staffList.length > 0 ? staffList : staff ? [staff] : [];
+    return list.map((member) => {
+      const sched = resolveStaffDutySchedule(member, settings);
+      const ev = evaluateDutyStatus(sched, clock);
+      return { member, sched, ev };
+    });
+  }, [clock, settings, staff, staffList]);
+
+  const activeDutyCount = teamDutyRows.filter((x) => x.ev.isOnDuty).length;
 
   const orders = useMemo(() => {
     const userId = user?.id || '';
@@ -387,6 +412,80 @@ export const HomePage: React.FC = () => {
           + {t('nav_new')}
         </button>
       </section>
+
+      {/* Live Team Duty Strip (সবুজ বাতি) */}
+      {teamDutyRows.length > 0 && (
+        <section className="glass-card rounded-3xl p-3 space-y-2">
+          <div className="flex items-center justify-between gap-2 px-0.5">
+            <div className="flex items-center gap-2 min-w-0">
+              <span
+                className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+                  activeDutyCount > 0
+                    ? 'bg-emerald-500 shadow-[0_0_8px_2px_rgba(16,185,129,0.6)] animate-pulse'
+                    : 'bg-slate-400 dark:bg-slate-500'
+                }`}
+              />
+              <span className="text-[11px] font-extrabold uppercase tracking-wider text-[var(--text)] truncate">
+                {lang === 'bn' ? 'টিম লাইভ ডিউটি' : 'Team Live Duty'}
+              </span>
+              <span className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 tabular-nums shrink-0">
+                {activeDutyCount}/{teamDutyRows.length} {lang === 'bn' ? 'অন' : 'On'}
+              </span>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic('light');
+                setDutyModalOpen(true);
+              }}
+              className="px-2.5 py-1 rounded-xl glass-sub text-[11px] font-bold text-[var(--primary)] cursor-pointer tactile shrink-0"
+            >
+              {lang === 'bn' ? 'ডিউটি টাইম সেট' : 'Set Shift'}
+            </button>
+          </div>
+
+          <div className="flex items-stretch gap-2 overflow-x-auto no-scrollbar pb-0.5">
+            {teamDutyRows.map(({ member, sched, ev }) => {
+              const isSelf = member.id === (user?.id || staff?.id);
+              return (
+                <button
+                  key={member.id}
+                  type="button"
+                  onClick={() => {
+                    triggerHaptic('light');
+                    setDutyModalOpen(true);
+                  }}
+                  className={`min-w-[148px] max-w-[200px] shrink-0 px-3 py-2 rounded-2xl border text-left cursor-pointer tactile ${
+                    ev.isOnDuty
+                      ? 'bg-emerald-500/10 border-emerald-500/35'
+                      : 'glass-sub border-[var(--border-subtle)]'
+                  }`}
+                >
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span
+                      className={`w-2 h-2 rounded-full shrink-0 ${
+                        ev.isOnDuty
+                          ? 'bg-emerald-500 shadow-[0_0_7px_2px_rgba(16,185,129,0.65)] animate-pulse'
+                          : 'bg-slate-400 dark:bg-slate-500'
+                      }`}
+                    />
+                    <span className="text-xs font-extrabold text-[var(--text)] truncate">
+                      {member.name}
+                      {isSelf ? (lang === 'bn' ? ' (আপনি)' : ' (You)') : ''}
+                    </span>
+                  </div>
+                  <div className="text-[10.5px] font-semibold text-[var(--text-soft)] truncate tabular-nums mt-0.5">
+                    {sched.enabled
+                      ? formatDutyWindow(sched, lang)
+                      : getDutySummaryText(ev, lang)}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      )}
 
       {/* 2x2 Frosted Glass Today Summary Grid */}
       <section className="grid grid-cols-2 gap-2.5">
@@ -902,6 +1001,15 @@ export const HomePage: React.FC = () => {
                 lang,
               });
             }}
+          />
+        </Suspense>
+      )}
+
+      {dutyModalOpen && (
+        <Suspense fallback={null}>
+          <DutyStatusModal
+            open={dutyModalOpen}
+            onClose={() => setDutyModalOpen(false)}
           />
         </Suspense>
       )}

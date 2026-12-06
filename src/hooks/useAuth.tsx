@@ -97,11 +97,21 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const cached = readCachedStaff(authUser.id);
       if (cached) setStaff(cached);
 
-      const { data, error } = await supabase
+      let { data, error } = await supabase
         .from('staff')
-        .select('id, name, role, created_at')
+        .select('id, name, role, duty_schedule, created_at')
         .eq('id', authUser.id)
         .maybeSingle();
+
+      if (error && (error.code === '42703' || /duty_schedule|42703/i.test(String(error.message || '')))) {
+        const retry = await supabase
+          .from('staff')
+          .select('id, name, role, created_at')
+          .eq('id', authUser.id)
+          .maybeSingle();
+        data = retry.data as typeof data;
+        error = retry.error;
+      }
 
       if (error) {
         setAuthError(error.message);

@@ -11,6 +11,7 @@ import {
   filterExpensesByRange,
   fmtBDT,
   formatDateShort,
+  getDhakaTodayStr,
   getExpenseCategoryLabel,
 } from '@/lib/format';
 import type { ExpenseCategory, ExpenseEntry, OwnerSettings } from '@/types';
@@ -32,7 +33,7 @@ export const ExpenseManagerPanel: React.FC<ExpenseManagerPanelProps> = ({
   const qc = useQueryClient();
   const { data: ownerSettings } = useOwnerSettings();
 
-  const todayStr = new Date().toISOString().slice(0, 10);
+  const todayStr = getDhakaTodayStr();
   const [date, setDate] = useState(todayStr);
   const [category, setCategory] = useState<ExpenseCategory>('packaging');
   const [amount, setAmount] = useState('');
@@ -217,25 +218,31 @@ export const ExpenseManagerPanel: React.FC<ExpenseManagerPanelProps> = ({
                   text: 'text-blue-800 dark:text-blue-200',
                   check: 'text-blue-600 dark:text-blue-400',
                 },
-                packaging: {
-                  dot: 'bg-amber-500',
-                  bg: 'bg-amber-50 dark:bg-amber-500/20',
-                  text: 'text-amber-800 dark:text-amber-200',
-                  check: 'text-amber-600 dark:text-amber-400',
-                },
-                courier_return: {
-                  dot: 'bg-red-600',
-                  bg: 'bg-red-50 dark:bg-red-500/20',
-                  text: 'text-red-800 dark:text-red-200',
-                  check: 'text-red-600 dark:text-red-400',
-                },
                 salary: {
                   dot: 'bg-indigo-600',
                   bg: 'bg-indigo-50 dark:bg-indigo-500/20',
                   text: 'text-indigo-800 dark:text-indigo-200',
                   check: 'text-indigo-600 dark:text-indigo-400',
                 },
-                rent: {
+                packaging: {
+                  dot: 'bg-amber-500',
+                  bg: 'bg-amber-50 dark:bg-amber-500/20',
+                  text: 'text-amber-800 dark:text-amber-200',
+                  check: 'text-amber-600 dark:text-amber-400',
+                },
+                sourcing: {
+                  dot: 'bg-emerald-600',
+                  bg: 'bg-emerald-50 dark:bg-emerald-500/20',
+                  text: 'text-emerald-800 dark:text-emerald-200',
+                  check: 'text-emerald-600 dark:text-emerald-400',
+                },
+                delivery_loss: {
+                  dot: 'bg-red-600',
+                  bg: 'bg-red-50 dark:bg-red-500/20',
+                  text: 'text-red-800 dark:text-red-200',
+                  check: 'text-red-600 dark:text-red-400',
+                },
+                office: {
                   dot: 'bg-purple-600',
                   bg: 'bg-purple-50 dark:bg-purple-500/20',
                   text: 'text-purple-800 dark:text-purple-200',

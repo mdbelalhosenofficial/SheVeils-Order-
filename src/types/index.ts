@@ -25,10 +25,24 @@ export type PaymentStatus = 'unpaid' | 'partial' | 'paid';
 
 export type OrderLocation = 'inside' | 'outside';
 
+export type DutyManualMode = 'auto' | 'on' | 'off';
+
+export interface DutySchedule {
+  enabled: boolean;
+  startTime: string; // "HH:mm" (24h Asia/Dhaka)
+  endTime: string; // "HH:mm" (24h Asia/Dhaka)
+  offDays?: number[]; // 0=Sun .. 6=Sat
+  manualMode: DutyManualMode;
+  label?: string;
+  updatedAt?: string;
+}
+
 export interface StaffMember {
   id: string;
   name: string;
   role: UserRole;
+  email?: string | null;
+  duty_schedule?: DutySchedule | null;
   created_at?: string;
 }
 
@@ -137,6 +151,7 @@ export interface CompanySettings {
   logo_path?: string;
   developer_photo_path?: string;
   product_sizes?: Record<string, string[]>;
+  duty_schedules?: Record<string, DutySchedule>;
 }
 
 export interface DeliverySettings {

@@ -24,12 +24,21 @@ import {
   useSyncStore,
 } from '@/hooks/useAppData';
 import { useQueryClient } from '@tanstack/react-query';
+import { useAuth } from '@/hooks/useAuth';
 import { useToast } from '@/hooks/useToast';
 import { isNativeApp, subscribeNativeKeyboard } from '@/lib/native';
 import { triggerHaptic } from '@/lib/haptics';
+import {
+  evaluateDutyStatus,
+  resolveStaffDutySchedule,
+  useDhakaClock,
+} from '@/lib/duty';
 
 const SyncStatusModal = lazy(() =>
   import('./SyncStatusModal').then((m) => ({ default: m.SyncStatusModal })),
+);
+const DutyStatusModal = lazy(() =>
+  import('./DutyStatusModal').then((m) => ({ default: m.DutyStatusModal })),
 );
 
 function isTextInputElement(el: EventTarget | null): boolean {
@@ -53,12 +62,22 @@ export const Layout: React.FC = () => {
   // Warm up core catalog & staff caches globally in 0ms
   useProducts();
   useSizes();
-  useSettings();
-  useStaffList();
+  const { data: settings } = useSettings();
+  const { data: staffList = [] } = useStaffList();
+  const { user, staff } = useAuth();
   const qc = useQueryClient();
   const { showToast } = useToast();
   const [syncModalOpen, setSyncModalOpen] = useState(false);
+  const [dutyModalOpen, setDutyModalOpen] = useState(false);
   const [keyboardOpen, setKeyboardOpen] = useState(false);
+  const clock = useDhakaClock();
+
+  const currentMember =
+    staffList.find((m) => m.id === (user?.id || staff?.id)) || staff || null;
+  const ownDuty = evaluateDutyStatus(
+    resolveStaffDutySchedule(currentMember, settings),
+    clock,
+  );
 
   const blurTimerRef = useRef<number | null>(null);
   const nativeKbRef = useRef(false);
@@ -178,6 +197,47 @@ export const Layout: React.FC = () => {
         </NavLink>
 
         <div className="flex items-center gap-1.5 shrink-0">
+          {/* Live Duty Green Indicator Button (সবুজ বাতি) */}
+          <button
+            type="button"
+            onClick={() => {
+              triggerHaptic('light');
+              setDutyModalOpen(true);
+            }}
+            title={
+              ownDuty.isOnDuty
+                ? lang === 'bn'
+                  ? 'অন ডিউটি (সবুজ বাতি চালু)'
+                  : 'On Duty (Live)'
+                : lang === 'bn'
+                  ? 'ডিউটি টাইম সেট করুন'
+                  : 'Set Duty Time'
+            }
+            aria-label={lang === 'bn' ? 'ডিউটি স্ট্যাটাস' : 'Duty Status'}
+            className={`h-9 px-2.5 rounded-2xl border flex items-center gap-1.5 cursor-pointer tactile shrink-0 transition-colors ${
+              ownDuty.isOnDuty
+                ? 'border-emerald-500/40 bg-emerald-500/14 text-emerald-700 dark:text-emerald-300'
+                : 'glass-sub border-[var(--border-subtle)] text-[var(--text-soft)]'
+            }`}
+          >
+            <span
+              className={`w-2.5 h-2.5 rounded-full shrink-0 transition-all ${
+                ownDuty.isOnDuty
+                  ? 'bg-emerald-500 shadow-[0_0_8px_2px_rgba(16,185,129,0.65)] animate-pulse'
+                  : 'bg-slate-400 dark:bg-slate-500'
+              }`}
+            />
+            <span className="hidden sm:inline text-[11px] font-extrabold whitespace-nowrap">
+              {ownDuty.isOnDuty
+                ? lang === 'bn'
+                  ? 'অন ডিউটি'
+                  : 'On Duty'
+                : lang === 'bn'
+                  ? 'ডিউটি'
+                  : 'Duty'}
+            </span>
+          </button>
+
           <button
             type="button"
             onClick={() => {
@@ -339,6 +399,15 @@ export const Layout: React.FC = () => {
             open={syncModalOpen}
             onClose={() => setSyncModalOpen(false)}
             onSyncNow={syncNow}
+          />
+        </Suspense>
+      )}
+
+      {dutyModalOpen && (
+        <Suspense fallback={null}>
+          <DutyStatusModal
+            open={dutyModalOpen}
+            onClose={() => setDutyModalOpen(false)}
           />
         </Suspense>
       )}

@@ -1,9 +1,12 @@
 import React, { Suspense, lazy, useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
+  AlertTriangle,
   ChevronRight,
+  Clock,
   Download,
   ExternalLink,
+  GitMerge,
   ImagePlus,
   Loader2,
   Lock,
@@ -16,6 +19,7 @@ import {
   Smartphone,
   Sun,
   Trash2,
+  Users,
   Vibrate,
   X,
 } from 'lucide-react';
@@ -25,12 +29,26 @@ import { useTheme } from '@/hooks/useTheme';
 import { useAuth } from '@/hooks/useAuth';
 import { useToast } from '@/hooks/useToast';
 import {
+  useMergeAndRemoveStaff,
   useOwnerSettings,
   useProductCosts,
   useProducts,
   useSettings,
   useSizes,
+  useStaffList,
+  useTeamMembersWithEmail,
+  useUpdateStaffDutySchedule,
 } from '@/hooks/useAppData';
+import {
+  DUTY_PRESETS,
+  WEEKDAYS,
+  evaluateDutyStatus,
+  formatDutyWindow,
+  getDutySummaryText,
+  normalizeDutySchedule,
+  resolveStaffDutySchedule,
+  useDhakaClock,
+} from '@/lib/duty';
 import { getMediaUrl, supabase } from '@/lib/supabase';
 import {
   removeMediaPath,
@@ -39,7 +57,7 @@ import {
 } from '@/lib/image';
 import { exportFullBackup } from '@/lib/exportData';
 import { triggerHaptic, useHapticSetting } from '@/lib/haptics';
-import { fmtBDT, getProductSizes } from '@/lib/format';
+import { fmtBDT, formatDateShort, getProductSizes } from '@/lib/format';
 import {
   APP_VERSION,
   GITHUB_LATEST_RELEASE_PAGE,
@@ -52,12 +70,15 @@ import {
 } from '@/lib/appUpdater';
 import { isNativeApp } from '@/lib/native';
 import { PWAInstallButton } from '@/components/PWAInstallButton';
-import type { Product, WageItem } from '@/types';
+import type { DutyManualMode, DutySchedule, Product, WageItem } from '@/types';
 
 import { AboutDeveloperModal, DEFAULT_DEVELOPER_PHOTO } from '@/components/AboutDeveloperModal';
 
 const ExpenseManagerPanel = lazy(() =>
   import('@/components/ExpenseManagerPanel').then((m) => ({ default: m.ExpenseManagerPanel })),
+);
+const DutyStatusModal = lazy(() =>
+  import('@/components/DutyStatusModal').then((m) => ({ default: m.DutyStatusModal })),
 );
 
 function parseCommaList(raw: string): string[] {
@@ -84,6 +105,11 @@ export const SettingsPage: React.FC = () => {
   const { data: sizes = [] } = useSizes();
   const { data: productCosts = [] } = useProductCosts();
   const { data: ownerSettings } = useOwnerSettings();
+  const { data: staffList = [] } = useStaffList();
+  const { data: teamAdminList } = useTeamMembersWithEmail();
+  const updateDuty = useUpdateStaffDutySchedule();
+  const mergeRemoveStaff = useMergeAndRemoveStaff();
+  const clock = useDhakaClock();
 
   const [compName, setCompName] = useState('SheVeils');
   const [compAddr, setCompAddr] = useState('Dhaka, Bangladesh');
@@ -129,6 +155,13 @@ export const SettingsPage: React.FC = () => {
   const [downloadProgress, setDownloadProgress] = useState<number>(0);
   const [updateFallbackModalOpen, setUpdateFallbackModalOpen] = useState(false);
   const [aboutModalOpen, setAboutModalOpen] = useState(false);
+  const [dutyModalOpen, setDutyModalOpen] = useState(false);
+  const [editingStaffDutyId, setEditingStaffDutyId] = useState<string | null>(null);
+  const [staffDutyDraft, setStaffDutyDraft] = useState<DutySchedule>(() =>
+    normalizeDutySchedule(null),
+  );
+  const [removingStaffId, setRemovingStaffId] = useState<string | null>(null);
+  const [mergeTargetStaffId, setMergeTargetStaffId] = useState<string>('');
 
   useEffect(() => {
     let mounted = true;
@@ -629,6 +662,431 @@ export const SettingsPage: React.FC = () => {
           {isOwner ? 'Owner' : 'Staff'}
         </span>
       </section>
+
+      {/* Duty Time & Live Green Indicator Card (সবুজ বাতি) */}
+      {(() => {
+        const selfMember = staffList.find((m) => m.id === (user?.id || staff?.id)) || staff;
+        const selfSched = resolveStaffDutySchedule(selfMember, settings);
+        const selfEval = evaluateDutyStatus(selfSched, clock);
+
+        return (
+          <section className="glass-panel rounded-3xl p-3.5 space-y-3">
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <span
+                  className={`w-10 h-10 rounded-2xl border flex items-center justify-center shrink-0 ${
+                    selfEval.isOnDuty
+                      ? 'bg-emerald-500/14 border-emerald-500/35'
+                      : 'glass-sub border-[var(--border-subtle)]'
+                  }`}
+                >
+                  <span
+                    className={`w-3.5 h-3.5 rounded-full ${
+                      selfEval.isOnDuty
+                        ? 'bg-emerald-500 shadow-[0_0_10px_3px_rgba(16,185,129,0.65)] animate-pulse'
+                        : 'bg-slate-400 dark:bg-slate-500'
+                    }`}
+                  />
+                </span>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <span className="text-sm font-extrabold text-[var(--text)] truncate">
+                      {lang === 'bn' ? 'ডিউটি টাইম ও লাইভ স্ট্যাটাস' : 'Duty Time & Live Status'}
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-[var(--text-soft)] tabular-nums truncate">
+                    {selfSched.enabled ? `${formatDutyWindow(selfSched, lang)} · ` : ''}
+                    {getDutySummaryText(selfEval, lang)}
+                  </div>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  triggerHaptic('light');
+                  setDutyModalOpen(true);
+                }}
+                className="px-3 py-2 rounded-2xl bg-[var(--primary)]/12 text-[var(--primary)] text-xs font-bold inline-flex items-center gap-1 cursor-pointer tactile shrink-0"
+              >
+                <Clock className="w-3.5 h-3.5" />
+                <span>{lang === 'bn' ? 'সেট / পরিবর্তন' : 'Manage'}</span>
+              </button>
+            </div>
+
+            {isOwner && staffList.length > 0 && (() => {
+              const adminEmailMap = new Map(
+                (teamAdminList || []).map((m) => [m.id, m]),
+              );
+              const mergedTeam = staffList.map((m) => ({
+                ...m,
+                email: adminEmailMap.get(m.id)?.email || m.email || null,
+                created_at: adminEmailMap.get(m.id)?.created_at || m.created_at,
+              }));
+              const nameCounts = new Map<string, number>();
+              for (const m of mergedTeam) {
+                const key = (m.name || '').trim().toLowerCase();
+                nameCounts.set(key, (nameCounts.get(key) || 0) + 1);
+              }
+              const hasDuplicateNames = Array.from(nameCounts.values()).some((c) => c > 1);
+
+              return (
+              <div className="pt-2.5 border-t border-dashed border-[var(--border-subtle)] space-y-2">
+                <div className="flex items-center justify-between text-[11px] font-bold text-[var(--text-soft)] uppercase tracking-wider">
+                  <span className="inline-flex items-center gap-1.5">
+                    <Users className="w-3.5 h-3.5 text-[var(--primary)]" />
+                    <span>{lang === 'bn' ? 'টিম শিডিউল ও সদস্য (Owner)' : 'Team Duty & Members'}</span>
+                  </span>
+                  <span className="tabular-nums text-[10.5px]">
+                    {mergedTeam.length} {lang === 'bn' ? 'জন' : 'members'}
+                  </span>
+                </div>
+
+                {hasDuplicateNames && (
+                  <div className="p-2.5 rounded-2xl bg-amber-500/12 border border-amber-500/35 text-[11px] text-amber-900 dark:text-amber-200 flex items-start gap-2">
+                    <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                    <span>
+                      {lang === 'bn'
+                        ? 'একই নামে একাধিক অ্যাকাউন্ট আছে। পুরাতন ডুপ্লিকেট অ্যাকাউন্টের পাশে ডিলিট বাটনে চেপে সব পুরাতন অর্ডার আসল অ্যাকাউন্টে মার্জ করে সরিয়ে ফেলতে পারেন।'
+                        : 'Duplicate team names detected. Tap the delete icon on any old duplicate account to merge its orders into the active account and remove it.'}
+                    </span>
+                  </div>
+                )}
+
+                <div className="space-y-1.5">
+                  {mergedTeam.map((member) => {
+                    const sched = resolveStaffDutySchedule(member, settings);
+                    const ev = evaluateDutyStatus(sched, clock);
+                    const isEditingMember = editingStaffDutyId === member.id;
+                    const isRemovingMember = removingStaffId === member.id;
+                    const isSelf = member.id === user?.id;
+                    const isDuplicateName = (nameCounts.get((member.name || '').trim().toLowerCase()) || 0) > 1;
+                    const otherMembers = mergedTeam.filter((x) => x.id !== member.id);
+
+                    return (
+                      <div key={member.id} className="rounded-2xl glass-sub p-2.5 space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span
+                              className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+                                ev.isOnDuty
+                                  ? 'bg-emerald-500 shadow-[0_0_8px_2px_rgba(16,185,129,0.6)] animate-pulse'
+                                  : 'bg-slate-400 dark:bg-slate-500'
+                              }`}
+                            />
+                            <div className="min-w-0">
+                              <div className="text-xs font-bold text-[var(--text)] truncate flex items-center gap-1.5">
+                                <span className="truncate">{member.name}</span>
+                                <span className="text-[10px] font-semibold text-[var(--text-soft)] shrink-0">
+                                  ({member.role === 'owner' ? 'Owner' : 'Staff'})
+                                </span>
+                                {isSelf && (
+                                  <span className="text-[10px] font-extrabold text-[var(--primary)] shrink-0">
+                                    · {lang === 'bn' ? 'আপনি' : 'You'}
+                                  </span>
+                                )}
+                              </div>
+                              {(member.email || isDuplicateName) && (
+                                <div className="text-[10px] font-semibold text-[var(--text-soft)] tabular-nums truncate">
+                                  {member.email
+                                    ? member.email
+                                    : `${member.created_at ? formatDateShort(member.created_at, lang) : ''} · ID: ${member.id.slice(0, 6)}`}
+                                </div>
+                              )}
+                              <div className="text-[10.5px] text-[var(--text-soft)] tabular-nums truncate">
+                                {sched.enabled
+                                  ? `${formatDutyWindow(sched, lang)} · ${getDutySummaryText(ev, lang)}`
+                                  : getDutySummaryText(ev, lang)}
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                triggerHaptic('light');
+                                setRemovingStaffId(null);
+                                if (isEditingMember) {
+                                  setEditingStaffDutyId(null);
+                                } else {
+                                  setEditingStaffDutyId(member.id);
+                                  setStaffDutyDraft(normalizeDutySchedule(sched));
+                                }
+                              }}
+                              className="px-2.5 py-1 rounded-xl glass-card text-[11px] font-bold text-[var(--primary)] cursor-pointer tactile shrink-0"
+                            >
+                              {isEditingMember
+                                ? t('cancel')
+                                : lang === 'bn'
+                                  ? 'সময় দিন'
+                                  : 'Edit'}
+                            </button>
+
+                            {!isSelf && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  triggerHaptic('warning');
+                                  setEditingStaffDutyId(null);
+                                  if (isRemovingMember) {
+                                    setRemovingStaffId(null);
+                                  } else {
+                                    const sameNameMatch = otherMembers.find(
+                                      (x) =>
+                                        (x.name || '').trim().toLowerCase() ===
+                                        (member.name || '').trim().toLowerCase(),
+                                    );
+                                    setRemovingStaffId(member.id);
+                                    setMergeTargetStaffId(sameNameMatch?.id || otherMembers[0]?.id || '');
+                                  }
+                                }}
+                                title={lang === 'bn' ? 'ডুপ্লিকেট সরান / মার্জ' : 'Merge & Remove'}
+                                aria-label={lang === 'bn' ? 'ডুপ্লিকেট সরান' : 'Remove member'}
+                                className={`w-7 h-7 rounded-xl flex items-center justify-center cursor-pointer tactile shrink-0 ${
+                                  isRemovingMember
+                                    ? 'bg-red-600 text-white'
+                                    : isDuplicateName
+                                      ? 'bg-red-500/15 text-[var(--danger)] border border-red-500/30'
+                                      : 'bg-red-500/10 text-[var(--danger)]'
+                                }`}
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        {isRemovingMember && !isSelf && (
+                          <div className="p-2.5 rounded-xl bg-red-500/8 border border-red-500/30 space-y-2">
+                            <div className="text-[11px] font-bold text-[var(--danger)] flex items-center gap-1.5">
+                              <GitMerge className="w-3.5 h-3.5 shrink-0" />
+                              <span>
+                                {lang === 'bn'
+                                  ? `${member.name}-এর এই ডুপ্লিকেট অ্যাকাউন্টটি সরাবেন?`
+                                  : `Remove this ${member.name} account?`}
+                              </span>
+                            </div>
+
+                            {otherMembers.length > 0 && (
+                              <div className="space-y-1">
+                                <label className="block text-[10.5px] font-semibold text-[var(--text-soft)]">
+                                  {lang === 'bn'
+                                    ? 'পুরাতন অর্ডারগুলো কোন অ্যাকাউন্টে মার্জ হবে:'
+                                    : 'Transfer existing orders to:'}
+                                </label>
+                                <select
+                                  value={mergeTargetStaffId}
+                                  onChange={(e) => setMergeTargetStaffId(e.target.value)}
+                                  className="w-full px-2.5 py-1.5 rounded-xl glass-input text-xs font-bold text-[var(--text)]"
+                                >
+                                  {otherMembers.map((opt) => (
+                                    <option key={opt.id} value={opt.id}>
+                                      {opt.name} ({opt.role === 'owner' ? 'Owner' : 'Staff'})
+                                      {opt.email ? ` · ${opt.email}` : ` · ${opt.id.slice(0, 6)}`}
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+                            )}
+
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                disabled={mergeRemoveStaff.isPending}
+                                onClick={() => {
+                                  triggerHaptic('warning');
+                                  mergeRemoveStaff.mutate(
+                                    {
+                                      removeId: member.id,
+                                      keepId: mergeTargetStaffId || null,
+                                    },
+                                    {
+                                      onSuccess: () => {
+                                        setRemovingStaffId(null);
+                                        triggerHaptic('success');
+                                        showToast(
+                                          lang === 'bn'
+                                            ? 'অর্ডার মার্জ করে ডুপ্লিকেট অ্যাকাউন্ট সরানো হয়েছে'
+                                            : 'Orders merged and duplicate account removed',
+                                        );
+                                      },
+                                      onError: (err) =>
+                                        showToast((err as Error).message, { variant: 'error' }),
+                                    },
+                                  );
+                                }}
+                                className="flex-1 py-2 rounded-xl bg-red-600 text-white text-[11px] font-bold cursor-pointer tactile disabled:opacity-60"
+                              >
+                                {mergeRemoveStaff.isPending
+                                  ? '...'
+                                  : lang === 'bn'
+                                    ? 'মার্জ করে ডিলিট করুন'
+                                    : 'Merge & Remove'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setRemovingStaffId(null)}
+                                className="px-3 py-2 rounded-xl glass-card text-[11px] font-bold text-[var(--text-soft)] cursor-pointer tactile"
+                              >
+                                {t('cancel')}
+                              </button>
+                            </div>
+                          </div>
+                        )}
+
+                        {isEditingMember && (
+                          <div className="p-2.5 rounded-xl glass-card border border-[var(--primary)]/25 space-y-2.5">
+                            <div className="grid grid-cols-3 gap-1 p-1 rounded-xl glass-sub">
+                              {(
+                                [
+                                  ['auto', lang === 'bn' ? 'অটো' : 'Auto'],
+                                  ['on', lang === 'bn' ? 'অন' : 'Force ON'],
+                                  ['off', lang === 'bn' ? 'অফ' : 'Force OFF'],
+                                ] as Array<[DutyManualMode, string]>
+                              ).map(([m, label]) => (
+                                <button
+                                  key={m}
+                                  type="button"
+                                  onClick={() =>
+                                    setStaffDutyDraft((prev) => ({
+                                      ...prev,
+                                      enabled: true,
+                                      manualMode: m,
+                                    }))
+                                  }
+                                  className={`py-1.5 rounded-lg text-[11px] font-bold cursor-pointer tactile ${
+                                    staffDutyDraft.manualMode === m
+                                      ? m === 'on'
+                                        ? 'bg-emerald-600 text-white'
+                                        : m === 'off'
+                                          ? 'bg-slate-600 text-white'
+                                          : 'bg-[var(--primary)] text-white'
+                                      : 'text-[var(--text-soft)]'
+                                  }`}
+                                >
+                                  {label}
+                                </button>
+                              ))}
+                            </div>
+
+                            <div className="flex flex-wrap gap-1">
+                              {DUTY_PRESETS.map((p) => (
+                                <button
+                                  key={p.id}
+                                  type="button"
+                                  onClick={() =>
+                                    setStaffDutyDraft((prev) => ({
+                                      ...prev,
+                                      enabled: true,
+                                      manualMode: 'auto',
+                                      startTime: p.startTime,
+                                      endTime: p.endTime,
+                                    }))
+                                  }
+                                  className="px-2 py-0.5 rounded-lg glass-sub text-[10.5px] font-bold text-[var(--text)] cursor-pointer tactile"
+                                >
+                                  {lang === 'bn' ? p.labelBn : p.labelEn}
+                                </button>
+                              ))}
+                            </div>
+
+                            <div className="grid grid-cols-2 gap-2">
+                              <input
+                                type="time"
+                                value={staffDutyDraft.startTime}
+                                onChange={(e) =>
+                                  setStaffDutyDraft((prev) => ({
+                                    ...prev,
+                                    enabled: true,
+                                    startTime: e.target.value || '10:00',
+                                  }))
+                                }
+                                className="px-2.5 py-1.5 rounded-xl glass-input text-xs font-bold tabular-nums"
+                              />
+                              <input
+                                type="time"
+                                value={staffDutyDraft.endTime}
+                                onChange={(e) =>
+                                  setStaffDutyDraft((prev) => ({
+                                    ...prev,
+                                    enabled: true,
+                                    endTime: e.target.value || '22:00',
+                                  }))
+                                }
+                                className="px-2.5 py-1.5 rounded-xl glass-input text-xs font-bold tabular-nums"
+                              />
+                            </div>
+
+                            <div className="flex flex-wrap gap-1">
+                              {WEEKDAYS.map((wd) => {
+                                const isOff = (staffDutyDraft.offDays || []).includes(wd.day);
+                                return (
+                                  <button
+                                    key={wd.day}
+                                    type="button"
+                                    onClick={() => {
+                                      const s = new Set(staffDutyDraft.offDays || []);
+                                      if (s.has(wd.day)) s.delete(wd.day);
+                                      else s.add(wd.day);
+                                      setStaffDutyDraft((prev) => ({
+                                        ...prev,
+                                        offDays: Array.from(s),
+                                      }));
+                                    }}
+                                    className={`px-2 py-0.5 rounded-lg border text-[10px] font-bold cursor-pointer ${
+                                      isOff
+                                        ? 'bg-rose-500/16 border-rose-500/40 text-rose-700 dark:text-rose-300'
+                                        : 'glass-sub border-[var(--border-subtle)] text-[var(--text-soft)]'
+                                    }`}
+                                  >
+                                    {lang === 'bn' ? wd.bn : wd.en}
+                                  </button>
+                                );
+                              })}
+                            </div>
+
+                            <button
+                              type="button"
+                              disabled={updateDuty.isPending}
+                              onClick={() => {
+                                triggerHaptic('success');
+                                updateDuty.mutate(
+                                  {
+                                    staffId: member.id,
+                                    schedule: { ...staffDutyDraft, enabled: true },
+                                  },
+                                  {
+                                    onSuccess: () => {
+                                      setEditingStaffDutyId(null);
+                                      showToast(
+                                        lang === 'bn'
+                                          ? `${member.name}-এর ডিউটি টাইম সেভ হয়েছে`
+                                          : `Saved duty schedule for ${member.name}`,
+                                      );
+                                    },
+                                    onError: (err) =>
+                                      showToast((err as Error).message, { variant: 'error' }),
+                                  },
+                                );
+                              }}
+                              className="w-full py-2 rounded-xl bg-[var(--primary)] text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer tactile"
+                            >
+                              <Save className="w-3.5 h-3.5" />
+                              <span>{t('save')}</span>
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+              );
+            })()}
+          </section>
+        );
+      })()}
 
       {/* Check for Updates Card (In-App Seamless APK / Web Update) */}
       <section className="glass-panel rounded-3xl p-2.5 space-y-2">
@@ -1579,6 +2037,15 @@ export const SettingsPage: React.FC = () => {
         isOwner={isOwner}
         appVersion={currentVersion}
       />
+
+      {dutyModalOpen && (
+        <Suspense fallback={null}>
+          <DutyStatusModal
+            open={dutyModalOpen}
+            onClose={() => setDutyModalOpen(false)}
+          />
+        </Suspense>
+      )}
 
       {/* Fallback Browser Update Dialog (if both releases.atom & API are blocked/rate-limited) */}
       {updateFallbackModalOpen &&

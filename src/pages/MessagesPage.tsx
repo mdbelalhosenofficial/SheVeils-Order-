@@ -32,6 +32,7 @@ export const MessagesPage: React.FC = () => {
   const [editBody, setEditBody] = useState('');
   const [adding, setAdding] = useState(false);
   const [savingEdit, setSavingEdit] = useState(false);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const swapVersionRef = useRef(0);
 
   const invalidate = () => qc.invalidateQueries({ queryKey: ['saved_messages'] });
@@ -264,35 +265,64 @@ export const MessagesPage: React.FC = () => {
                   >
                     <ArrowDown className="w-3.5 h-3.5" />
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setEditing(m);
-                      setEditTitle(m.title);
-                      setEditBody(m.body);
-                    }}
-                    className="w-7 h-7 rounded-xl bg-[var(--primary)]/12 text-[var(--primary)] flex items-center justify-center cursor-pointer tactile"
-                  >
-                    <Pencil className="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleDelete(m.id)}
-                    className="w-7 h-7 rounded-xl bg-red-500/12 text-[var(--danger)] flex items-center justify-center cursor-pointer tactile"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
+                  {confirmDeleteId === m.id ? (
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setConfirmDeleteId(null);
+                          handleDelete(m.id);
+                        }}
+                        className="px-2 py-1 rounded-xl bg-red-600 text-white text-[10.5px] font-bold cursor-pointer tactile"
+                      >
+                        {lang === 'bn' ? 'মুছুন' : 'Delete'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteId(null)}
+                        className="px-2 py-1 rounded-xl glass-sub text-[10.5px] font-bold text-[var(--text-soft)] cursor-pointer tactile"
+                      >
+                        {t('cancel')}
+                      </button>
+                    </div>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditing(m);
+                          setEditTitle(m.title);
+                          setEditBody(m.body);
+                        }}
+                        aria-label={t('edit')}
+                        className="w-8 h-8 rounded-xl bg-[var(--primary)]/12 text-[var(--primary)] flex items-center justify-center cursor-pointer tactile"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          triggerHaptic('warning');
+                          setConfirmDeleteId(m.id);
+                        }}
+                        aria-label={t('delete')}
+                        className="w-8 h-8 rounded-xl bg-red-500/12 text-[var(--danger)] flex items-center justify-center cursor-pointer tactile"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </>
+                  )}
                 </div>
               </div>
 
-              <pre className="glass-sub rounded-2xl p-2.5 text-xs whitespace-pre-wrap font-sans text-[var(--text)]">
+              <pre className="glass-sub rounded-2xl p-3 text-xs whitespace-pre-wrap font-sans text-[var(--text)] leading-relaxed">
                 {m.body}
               </pre>
 
               <button
                 type="button"
                 onClick={() => handleCopy(m.body)}
-                className="w-full py-2 rounded-full bg-[var(--primary)]/12 text-[var(--primary)] text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer tactile"
+                className="w-full py-2.5 rounded-2xl bg-[var(--primary)]/12 hover:bg-[var(--primary)]/18 text-[var(--primary)] text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer tactile"
               >
                 <Copy className="w-3.5 h-3.5" />
                 <span>{t('copy_message')}</span>

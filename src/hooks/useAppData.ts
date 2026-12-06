@@ -34,9 +34,11 @@ import {
   writeLocalJson,
 } from '@/lib/localCache';
 import { queryClient as globalQueryClient } from '@/lib/queryClient';
+import { writeLocalDutySchedule } from '@/lib/duty';
 import type {
   AppSettings,
   CustomerLookupResult,
+  DutySchedule,
   Order,
   OrderEvent,
   OrderSource,
@@ -388,14 +390,44 @@ async function fetchSavedMessagesQuery(): Promise<SavedMessage[]> {
   return rows;
 }
 
+let supportsDutyColumn = true;
+
 async function fetchStaffListQuery(): Promise<StaffMember[]> {
-  const { data, error } = await supabase
-    .from('staff')
-    .select('id, name, role, created_at')
-    .order('role', { ascending: true })
-    .order('name', { ascending: true });
-  if (error) throw error;
-  const rows = (data || []) as StaffMember[];
+  let rows: StaffMember[] = [];
+
+  if (supportsDutyColumn) {
+    const first = await supabase
+      .from('staff')
+      .select('id, name, role, duty_schedule, created_at')
+      .order('role', { ascending: true })
+      .order('name', { ascending: true });
+
+    if (
+      first.error &&
+      (first.error.code === '42703' || /duty_schedule|42703/i.test(String(first.error.message || '')))
+    ) {
+      supportsDutyColumn = false;
+    } else {
+      if (first.error) throw first.error;
+      rows = (first.data || []) as StaffMember[];
+    }
+  }
+
+  if (!supportsDutyColumn) {
+    const fallback = await supabase
+      .from('staff')
+      .select('id, name, role, created_at')
+      .order('role', { ascending: true })
+      .order('name', { ascending: true });
+    if (fallback.error) throw fallback.error;
+    rows = (fallback.data || []) as StaffMember[];
+  }
+
+  for (const row of rows) {
+    if (row.duty_schedule && typeof row.duty_schedule === 'object' && Object.keys(row.duty_schedule).length > 0) {
+      writeLocalDutySchedule(row.id, row.duty_schedule);
+    }
+  }
   writeLocalJson('staff', rows);
   return rows;
 }
@@ -1248,11 +1280,25 @@ export function useUpdateOrder() {
       payload: Record<string, unknown>;
       optimisticOrder?: Partial<Order>;
     }) => {
-      const { data, error } = await supabase.rpc('update_order', {
+      const expectedTs = params.expectedUpdatedAt?.trim() || null;
+      let { data, error } = await supabase.rpc('update_order', {
         p_order_id: params.orderId,
-        p_expected_updated_at: params.expectedUpdatedAt,
+        p_expected_updated_at: expectedTs,
         payload: params.payload,
       });
+      if (
+        error &&
+        expectedTs &&
+        /CONFLICT|22007|invalid input syntax for type timestamp/i.test(String(error.message || ''))
+      ) {
+        const retry = await supabase.rpc('update_order', {
+          p_order_id: params.orderId,
+          p_expected_updated_at: null,
+          payload: params.payload,
+        });
+        data = retry.data;
+        error = retry.error;
+      }
       if (error) throw new Error(error.message);
       return mapOrderRow(data as Record<string, unknown>);
     },
@@ -1271,6 +1317,8 @@ export function useUpdateOrder() {
 
 export function useUpdateOrderStatus() {
   const qc = useQueryClient();
+  const { user } = useAuth();
+
   return useMutation({
     onMutate: async (params: {
       orderId: string;
@@ -1298,37 +1346,127 @@ export function useUpdateOrderStatus() {
       cancelReason?: string | null;
       expectedUpdatedAt?: string | null;
     }) => {
-      const { data, error } = await supabase.rpc('update_order_status', {
+      if (params.orderId.startsWith('local-')) {
+        throw new Error(
+          'অর্ডারটি এখনো সার্ভারে সিঙ্ক হয়নি — ইন্টারনেট সংযোগ পেলে আপডেট করা যাবে।',
+        );
+      }
+
+      const cleanReason = params.cancelReason?.trim() || null;
+      const expectedTs = params.expectedUpdatedAt?.trim() || null;
+
+      const directUpdateStatus = async (targetStatus: string, prevStatus?: string) => {
+        const { error: updErr } = await supabase
+          .from('orders')
+          .update({
+            status: targetStatus,
+            cancel_reason: targetStatus === 'order_cancelled' || targetStatus === 'cancelled' ? cleanReason : null,
+            updated_by: user?.id ?? null,
+          })
+          .eq('id', params.orderId);
+        if (updErr) return { data: null, error: updErr };
+
+        if (user?.id) {
+          await supabase.from('order_events').insert({
+            order_id: params.orderId,
+            staff_id: user.id,
+            action: 'status_changed',
+            detail: {
+              from: prevStatus || '',
+              to: targetStatus,
+              cancel_reason: cleanReason,
+            },
+          });
+        }
+
+        const fetchFresh = (selectCols: string) =>
+          supabase
+            .from('orders')
+            .select(selectCols)
+            .eq('id', params.orderId)
+            .single();
+
+        let { data: fresh, error: fetchErr } = await fetchFresh(getOrderSelectColumns());
+        if (fetchErr && supportsReviewColumns && isMissingReviewColumnError(fetchErr)) {
+          supportsReviewColumns = false;
+          const retry = await fetchFresh(ORDER_SELECT_BASE);
+          fresh = retry.data;
+          fetchErr = retry.error;
+        }
+        if (fetchErr) return { data: null, error: fetchErr };
+        return { data: mapOrderRow(fresh as unknown as Record<string, unknown>), error: null };
+      };
+
+      let { data, error } = await supabase.rpc('update_order_status', {
         p_order_id: params.orderId,
         p_status: params.status,
-        p_cancel_reason: params.cancelReason ?? null,
-        p_expected_updated_at: params.expectedUpdatedAt ?? null,
+        p_cancel_reason: cleanReason,
+        p_expected_updated_at: expectedTs,
       });
+
+      // Stale/optimistic updated_at timestamp conflict or invalid syntax -> retry cleanly without timestamp lock
+      if (
+        error &&
+        expectedTs &&
+        /CONFLICT|22007|invalid input syntax for type timestamp/i.test(String(error.message || ''))
+      ) {
+        const retryNoLock = await supabase.rpc('update_order_status', {
+          p_order_id: params.orderId,
+          p_status: params.status,
+          p_cancel_reason: cleanReason,
+          p_expected_updated_at: null,
+        });
+        data = retryNoLock.data;
+        error = retryNoLock.error;
+      }
+
       if (error) {
         const msg = String(error.message || '');
+        const isMissingRpc =
+          error.code === '42883' ||
+          /Could not find the function|function public\.update_order_status|does not exist/i.test(msg);
+
+        if (isMissingRpc || /CONFLICT/i.test(msg)) {
+          const direct = await directUpdateStatus(params.status);
+          if (!direct.error && direct.data) {
+            return direct.data;
+          }
+          if (direct.error) {
+            error = direct.error;
+          }
+        }
+
+        const errMsg = String(error?.message || '');
         const isConstraintOrValidation =
-          error.code === '23514' ||
-          /Invalid status|orders_status_check|23514/i.test(msg);
+          error?.code === '23514' ||
+          /Invalid status|orders_status_check|23514/i.test(errMsg);
+
         if (isConstraintOrValidation) {
           const legacyStatus = toLegacyStatusFallback(params.status);
           if (legacyStatus) {
-            const retry = await supabase.rpc('update_order_status', {
+            const retryLegacyRpc = await supabase.rpc('update_order_status', {
               p_order_id: params.orderId,
               p_status: legacyStatus,
-              p_cancel_reason: params.cancelReason ?? null,
-              p_expected_updated_at: params.expectedUpdatedAt ?? null,
+              p_cancel_reason: cleanReason,
+              p_expected_updated_at: null,
             });
-            if (!retry.error) {
-              return mapOrderRow(retry.data as Record<string, unknown>);
+            if (!retryLegacyRpc.error && retryLegacyRpc.data) {
+              return mapOrderRow(retryLegacyRpc.data as Record<string, unknown>);
             }
-            throw new Error(retry.error.message);
+            const directLegacy = await directUpdateStatus(legacyStatus);
+            if (!directLegacy.error && directLegacy.data) {
+              return directLegacy.data;
+            }
+            throw new Error(directLegacy.error?.message || retryLegacyRpc.error?.message || errMsg);
           }
           throw new Error(
             `নতুন "${getOrderStatusLabel(params.status, 'bn')}" স্ট্যাটাস চালু করতে Supabase-এ 007_order_statuses_and_profile.sql রান করুন।`,
           );
         }
-        throw new Error(error.message);
+
+        throw new Error(errMsg || 'Failed to update status');
       }
+
       return mapOrderRow(data as Record<string, unknown>);
     },
     onError: (_err, _vars, ctx) => {
@@ -1631,6 +1769,202 @@ export function useUpdateOrderPayment() {
   });
 }
 
+export function useUpdateStaffDutySchedule() {
+  const qc = useQueryClient();
+  const { user, isOwner, refreshProfile } = useAuth();
+
+  return useMutation({
+    onMutate: async (params: { staffId?: string; schedule: DutySchedule }) => {
+      const targetId = params.staffId || user?.id || '';
+      if (!targetId) return {};
+      const stamped: DutySchedule = {
+        ...params.schedule,
+        updatedAt: new Date().toISOString(),
+      };
+      writeLocalDutySchedule(targetId, stamped);
+
+      qc.setQueryData<StaffMember[]>(['staff_list'], (old) => {
+        if (!old) return old;
+        const next = old.map((s) => (s.id === targetId ? { ...s, duty_schedule: stamped } : s));
+        writeLocalJson('staff', next);
+        return next;
+      });
+
+      qc.setQueryData<AppSettings>(['settings'], (old) => {
+        if (!old) return old;
+        const next: AppSettings = {
+          ...old,
+          company: {
+            ...old.company,
+            duty_schedules: {
+              ...(old.company?.duty_schedules || {}),
+              [targetId]: stamped,
+            },
+          },
+        };
+        writeLocalJson('settings', next);
+        return next;
+      });
+
+      return { targetId, stamped };
+    },
+    mutationFn: async (params: { staffId?: string; schedule: DutySchedule }) => {
+      const targetId = params.staffId || user?.id || '';
+      if (!targetId) throw new Error('Staff ID is missing');
+      const stamped: DutySchedule = {
+        ...params.schedule,
+        updatedAt: new Date().toISOString(),
+      };
+      writeLocalDutySchedule(targetId, stamped);
+
+      if (!isSupabaseConfigured || !navigator.onLine) {
+        return { staffId: targetId, schedule: stamped, syncedToDb: false };
+      }
+
+      const { error: rpcErr } = await supabase.rpc('update_staff_duty_schedule', {
+        p_staff_id: targetId,
+        p_schedule: stamped,
+      });
+
+      let syncedToDb = !rpcErr;
+
+      // Mirror into settings.company.duty_schedules when Owner updates (ensures live sync even before 008 migration)
+      if (isOwner) {
+        const curSettings = qc.getQueryData<AppSettings>(['settings']);
+        const baseCompany = curSettings?.company || {
+          name: 'SheVeils',
+          address: 'Dhaka, Bangladesh',
+          phone: '',
+        };
+        const { error: settingsErr } = await supabase
+          .from('settings')
+          .update({
+            company: {
+              ...baseCompany,
+              duty_schedules: {
+                ...(baseCompany.duty_schedules || {}),
+                [targetId]: stamped,
+              },
+            },
+          })
+          .eq('id', 1);
+        if (!settingsErr) syncedToDb = true;
+      }
+
+      if (rpcErr && !syncedToDb) {
+        const msg = String(rpcErr.message || '');
+        const isMissingMigration =
+          rpcErr.code === '42883' ||
+          rpcErr.code === '42703' ||
+          /update_staff_duty_schedule|duty_schedule|does not exist|Could not find the function/i.test(msg);
+        if (!isMissingMigration) {
+          throw new Error(msg);
+        }
+      }
+
+      return { staffId: targetId, schedule: stamped, syncedToDb };
+    },
+    onSuccess: (_res, vars) => {
+      qc.invalidateQueries({ queryKey: ['staff_list'] });
+      if (isOwner) qc.invalidateQueries({ queryKey: ['settings'] });
+      if (!vars.staffId || vars.staffId === user?.id) {
+        void refreshProfile();
+      }
+    },
+  });
+}
+
+export function useTeamMembersWithEmail() {
+  const { user, isOwner } = useAuth();
+  return useQuery<StaffMember[] | null>({
+    queryKey: ['team_admin_list'],
+    enabled: Boolean(user) && isOwner && isSupabaseConfigured,
+    staleTime: 60_000,
+    queryFn: async () => {
+      const { data, error } = await supabase.rpc('get_team_members_with_email');
+      if (error) {
+        const msg = String(error.message || '');
+        if (
+          error.code === '42883' ||
+          /get_team_members_with_email|Could not find the function|does not exist/i.test(msg)
+        ) {
+          return null;
+        }
+        throw new Error(msg);
+      }
+      return Array.isArray(data) ? (data as StaffMember[]) : null;
+    },
+  });
+}
+
+export function useMergeAndRemoveStaff() {
+  const { user, isOwner } = useAuth();
+  const qc = useQueryClient();
+
+  return useMutation({
+    mutationFn: async (params: { removeId: string; keepId?: string | null }) => {
+      if (!isOwner) throw new Error('Only owner can manage team members');
+      if (params.removeId === user?.id) {
+        throw new Error('Cannot remove your own active account');
+      }
+
+      const { error: rpcErr } = await supabase.rpc('merge_and_remove_staff', {
+        p_remove_id: params.removeId,
+        p_keep_id: params.keepId || null,
+      });
+
+      if (rpcErr) {
+        const msg = String(rpcErr.message || '');
+        const missingRpc =
+          rpcErr.code === '42883' ||
+          /merge_and_remove_staff|Could not find the function|does not exist/i.test(msg);
+        if (!missingRpc) {
+          throw new Error(msg);
+        }
+
+        // Direct fallback via Owner RLS if 009 migration hasn't been run yet
+        if (params.keepId && params.keepId !== params.removeId) {
+          const { error: createdErr } = await supabase
+            .from('orders')
+            .update({ created_by: params.keepId })
+            .eq('created_by', params.removeId);
+          if (createdErr) throw createdErr;
+
+          const { error: updatedErr } = await supabase
+            .from('orders')
+            .update({ updated_by: params.keepId })
+            .eq('updated_by', params.removeId);
+          if (updatedErr) throw updatedErr;
+        }
+
+        const { error: delErr } = await supabase
+          .from('staff')
+          .delete()
+          .eq('id', params.removeId);
+        if (delErr) throw delErr;
+      }
+
+      return params;
+    },
+    onSuccess: (res) => {
+      qc.setQueryData<StaffMember[]>(['staff_list'], (old) => {
+        if (!old) return old;
+        const next = old.filter((s) => s.id !== res.removeId);
+        writeLocalJson('staff', next);
+        return next;
+      });
+      qc.setQueryData<StaffMember[] | null>(['team_admin_list'], (old) => {
+        if (!old) return old;
+        return old.filter((s) => s.id !== res.removeId);
+      });
+      qc.invalidateQueries({ queryKey: ['staff_list'] });
+      qc.invalidateQueries({ queryKey: ['team_admin_list'] });
+      qc.invalidateQueries({ queryKey: ['orders'] });
+      qc.invalidateQueries({ queryKey: ['sales_summary'] });
+    },
+  });
+}
+
 // ============================================================================
 // Global Sync Function + Realtime Hook (mount ONCE in Layout shell only)
 // ============================================================================
@@ -1644,7 +1978,7 @@ export async function triggerSyncNow(): Promise<void> {
 }
 
 export function useRealtimeAndOfflineSync() {
-  const { user, staff, isOwner } = useAuth();
+  const { user, staff, isOwner, refreshProfile } = useAuth();
   const qc = useQueryClient();
   const { showToast } = useToast();
   const { t } = useI18n();
@@ -1752,6 +2086,25 @@ export function useRealtimeAndOfflineSync() {
           }
         },
       )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'staff' },
+        (payload) => {
+          qc.invalidateQueries({ queryKey: ['staff_list'] });
+          qc.invalidateQueries({ queryKey: ['team_admin_list'] });
+          const newRow = payload.new as { id?: string } | undefined;
+          if (newRow?.id === user.id) {
+            void refreshProfile();
+          }
+        },
+      )
+      .on(
+        'postgres_changes',
+        { event: 'UPDATE', schema: 'public', table: 'settings' },
+        () => {
+          qc.invalidateQueries({ queryKey: ['settings'] });
+        },
+      )
       .subscribe((status) => {
         updateSyncSnapshot({ realtimeConnected: status === 'SUBSCRIBED' });
       });
@@ -1763,7 +2116,7 @@ export function useRealtimeAndOfflineSync() {
       }
       supabase.removeChannel(channel);
     };
-  }, [isOwner, qc, showToast, staff, t, user]);
+  }, [isOwner, qc, refreshProfile, showToast, staff, t, user]);
 
   return { syncNow };
 }

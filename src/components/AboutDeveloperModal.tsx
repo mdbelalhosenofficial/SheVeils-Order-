@@ -231,47 +231,47 @@ export const AboutDeveloperModal: React.FC<AboutDeveloperModalProps> = ({
 
         {/* Phone & Gmail */}
         <div className="space-y-2">
-          <a
-            href={`tel:${DEVELOPER_PHONE}`}
-            onClick={() => triggerHaptic('light')}
-            className="w-full px-3.5 py-2.5 rounded-2xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 flex items-center justify-between gap-2.5 text-xs font-bold text-slate-800 dark:text-slate-100 no-underline tactile"
-          >
-            <span className="flex items-center gap-2.5 min-w-0">
+          <div className="w-full px-3.5 py-2 rounded-2xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 flex items-center justify-between gap-2.5">
+            <a
+              href={`tel:${DEVELOPER_PHONE}`}
+              onClick={() => triggerHaptic('light')}
+              className="flex-1 min-w-0 flex items-center gap-2.5 py-0.5 text-xs font-bold text-slate-800 dark:text-slate-100 no-underline tactile"
+            >
               <span className="w-8 h-8 rounded-xl bg-emerald-500/12 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
                 <Phone className="w-4 h-4" />
               </span>
               <span className="tabular-nums truncate">{DEVELOPER_PHONE}</span>
-            </span>
+            </a>
             <button
               type="button"
               onClick={(e) => handleCopy(e, DEVELOPER_PHONE, 'নম্বর', 'Phone')}
               aria-label={isBn ? 'নম্বর কপি' : 'Copy phone'}
-              className="w-7 h-7 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-300 flex items-center justify-center shrink-0 cursor-pointer"
+              className="w-8 h-8 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-300 flex items-center justify-center shrink-0 cursor-pointer tactile"
             >
               <Copy className="w-3.5 h-3.5" />
             </button>
-          </a>
+          </div>
 
-          <a
-            href={`mailto:${DEVELOPER_EMAIL}`}
-            onClick={() => triggerHaptic('light')}
-            className="w-full px-3.5 py-2.5 rounded-2xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 flex items-center justify-between gap-2.5 text-xs font-bold text-slate-800 dark:text-slate-100 no-underline tactile"
-          >
-            <span className="flex items-center gap-2.5 min-w-0">
+          <div className="w-full px-3.5 py-2 rounded-2xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 flex items-center justify-between gap-2.5">
+            <a
+              href={`mailto:${DEVELOPER_EMAIL}`}
+              onClick={() => triggerHaptic('light')}
+              className="flex-1 min-w-0 flex items-center gap-2.5 py-0.5 text-xs font-bold text-slate-800 dark:text-slate-100 no-underline tactile"
+            >
               <span className="w-8 h-8 rounded-xl bg-blue-500/12 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
                 <Mail className="w-4 h-4" />
               </span>
               <span className="truncate">{DEVELOPER_EMAIL}</span>
-            </span>
+            </a>
             <button
               type="button"
               onClick={(e) => handleCopy(e, DEVELOPER_EMAIL, 'জিমেইল', 'Email')}
               aria-label={isBn ? 'জিমেইল কপি' : 'Copy email'}
-              className="w-7 h-7 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-300 flex items-center justify-center shrink-0 cursor-pointer"
+              className="w-8 h-8 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-300 flex items-center justify-center shrink-0 cursor-pointer tactile"
             >
               <Copy className="w-3.5 h-3.5" />
             </button>
-          </a>
+          </div>
         </div>
 
         {/* Close Button */}

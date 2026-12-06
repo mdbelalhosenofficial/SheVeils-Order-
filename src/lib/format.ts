@@ -209,6 +209,11 @@ function toDhakaDateKey(iso: string): string {
   return new Date(dhakaMs).toISOString().slice(0, 10);
 }
 
+export function getDhakaTodayStr(date: Date = new Date()): string {
+  const dhakaMs = date.getTime() + 6 * 60 * 60 * 1000;
+  return new Date(dhakaMs).toISOString().slice(0, 10);
+}
+
 export function filterExpensesByRange(
   entries: ExpenseEntry[] | undefined | null,
   pFrom: string | null,

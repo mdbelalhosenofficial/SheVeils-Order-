@@ -220,10 +220,10 @@ export const OrderCard = React.memo<OrderCardProps>(({
       {/* Line 2: Left Name + Dhaka Zone Tag | Right Phone + Copy & Call */}
       <div className="flex items-center justify-between gap-2 min-w-0">
         <div className="flex items-center gap-1.5 min-w-0 flex-1">
-          <span className="font-bold text-[13px] text-[var(--card-navy)] truncate">
+          <span className="font-bold text-[13.5px] text-[var(--card-navy)] truncate">
             {order.name}
           </span>
-          <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full glass-sub text-[10px] font-semibold text-[var(--card-muted)] shrink-0">
+          <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-[var(--primary)]/8 text-[10px] font-bold text-[var(--card-muted)] shrink-0">
             <MapPin className="w-2.5 h-2.5 shrink-0 text-[var(--primary)]" />
             <span>{order.location === 'inside' ? t('inside_short') : t('outside_short')}</span>
           </span>
@@ -241,17 +241,17 @@ export const OrderCard = React.memo<OrderCardProps>(({
             onClick={handleCopyPhone}
             title={t('copy')}
             aria-label={`${t('copy')} ${order.phone}`}
-            className="w-6 h-6 rounded-lg glass-sub text-[var(--primary)] inline-flex items-center justify-center cursor-pointer tactile shrink-0"
+            className="w-7 h-7 rounded-xl glass-sub text-[var(--primary)] inline-flex items-center justify-center cursor-pointer tactile shrink-0"
           >
-            <Copy className="w-3 h-3" />
+            <Copy className="w-3.5 h-3.5" />
           </button>
           <a
             href={getTelHref(order.phone)}
             title={t('call')}
             aria-label={`${t('call')} ${order.phone}`}
-            className="w-6 h-6 rounded-lg bg-emerald-500/14 border border-emerald-500/25 text-emerald-700 dark:text-emerald-400 inline-flex items-center justify-center tactile shrink-0"
+            className="w-7 h-7 rounded-xl bg-emerald-500/14 border border-emerald-500/25 text-emerald-700 dark:text-emerald-400 inline-flex items-center justify-center tactile shrink-0"
           >
-            <Phone className="w-3 h-3" />
+            <Phone className="w-3.5 h-3.5" />
           </a>
         </div>
       </div>
@@ -273,10 +273,10 @@ export const OrderCard = React.memo<OrderCardProps>(({
         </button>
       </div>
 
-      {/* Line 4: Compact Product Code Pill + Date/Time */}
+      {/* Line 4: Compact Product Summary + Date/Time */}
       <div className="flex items-center justify-between gap-2 pt-0.5 min-w-0">
         {productSummaryLine ? (
-          <span className="glass-sub rounded-full px-2.5 py-0.5 text-[11px] font-bold text-[var(--card-navy)] truncate max-w-[66%] tabular-nums">
+          <span className="rounded-lg bg-[var(--primary)]/8 px-2 py-0.5 text-[11px] font-bold text-[var(--card-navy)] truncate max-w-[66%] tabular-nums">
             {productSummaryLine}
           </span>
         ) : (

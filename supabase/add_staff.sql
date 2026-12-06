@@ -1,29 +1,29 @@
 -- ============================================================================
--- SheVeils — 3 জন টিম মেম্বার (1 Owner + 2 Staff) যোগ করার SQL
+-- SheVeils — টিম মেম্বার (Belal Owner, Azmir Owner, Sajid Staff) সিঙ্ক SQL
 -- ============================================================================
 -- নির্দেশনা:
--- ১. প্রথমে Supabase Dashboard -> Authentication -> Users -> "Add user" থেকে
---    ৩ জনের Email ও Password দিয়ে অ্যাকাউন্ট বানান (Auto Confirm User চালু রাখুন)।
--- ২. নিচের ইমেইল ও নামগুলো আপনার আসল ৩ জন টিম মেম্বারের ইমেইল/নাম দিয়ে বদলে
---    Supabase SQL Editor-এ Run করুন।
+-- ১. নিশ্চিত করুন Supabase Dashboard -> Authentication -> Users-এ এই ৩টি ইমেইল
+--    তৈরি আছে।
+-- ২. নিচের SQL-টি Supabase SQL Editor-এ Run করলে ডুপ্লিকেট অ্যাকাউন্টগুলো পরিষ্কার
+--    হয়ে শুধু আসল ৩টি অ্যাকাউন্ট থাকবে এবং পুরাতন অর্ডারগুলো আসল অ্যাকাউন্টে যুক্ত হবে।
 -- ============================================================================
 
 insert into public.staff (id, name, role)
-select id, 'Owner Name', 'owner'
+select id, 'Belal', 'owner'
 from auth.users
-where email = 'owner@sheveils.com'
+where lower(email) = 'mdbelalhosen5432@gmail.com'
 on conflict (id) do update set name = excluded.name, role = excluded.role;
 
 insert into public.staff (id, name, role)
-select id, 'Staff 1', 'staff'
+select id, 'Azmir', 'owner'
 from auth.users
-where email = 'staff1@sheveils.com'
+where lower(email) = 'azmir@gmail.com'
 on conflict (id) do update set name = excluded.name, role = excluded.role;
 
 insert into public.staff (id, name, role)
-select id, 'Staff 2', 'staff'
+select id, 'Sajid', 'staff'
 from auth.users
-where email = 'staff2@sheveils.com'
+where lower(email) = 'sajid@gmail.com'
 on conflict (id) do update set name = excluded.name, role = excluded.role;
 
 -- যাচাই করুন:

@@ -78,6 +78,7 @@ create table if not exists public.staff (
   id uuid primary key references auth.users(id) on delete cascade,
   name text not null,
   role text not null default 'staff' check (role in ('owner', 'staff')),
+  duty_schedule jsonb not null default '{}'::jsonb,
   created_at timestamptz not null default now()
 );
 
@@ -691,6 +692,7 @@ create policy owner_settings_owner_all on public.owner_settings
 -- ----------------------------------------------------------------------------
 
 alter table public.orders replica identity full;
+alter table public.staff replica identity full;
 
 do $$
 begin
@@ -701,6 +703,24 @@ begin
       and tablename = 'orders'
   ) then
     alter publication supabase_realtime add table public.orders;
+  end if;
+
+  if not exists (
+    select 1 from pg_publication_tables
+    where pubname = 'supabase_realtime'
+      and schemaname = 'public'
+      and tablename = 'staff'
+  ) then
+    alter publication supabase_realtime add table public.staff;
+  end if;
+
+  if not exists (
+    select 1 from pg_publication_tables
+    where pubname = 'supabase_realtime'
+      and schemaname = 'public'
+      and tablename = 'settings'
+  ) then
+    alter publication supabase_realtime add table public.settings;
   end if;
 end;
 $$;
@@ -2044,6 +2064,160 @@ begin
 end;
 $$;
 
+create or replace function public.update_staff_duty_schedule(
+  p_staff_id uuid default null,
+  p_schedule jsonb default '{}'::jsonb
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, auth
+as $$
+declare
+  v_uid uuid := auth.uid();
+  v_target_id uuid;
+  v_clean jsonb;
+  v_row record;
+begin
+  if not public.is_staff() then
+    raise exception 'UNAUTHORIZED: Staff access required';
+  end if;
+
+  v_target_id := coalesce(p_staff_id, v_uid);
+
+  if v_target_id is distinct from v_uid and not public.is_owner() then
+    raise exception 'UNAUTHORIZED: Only owner can update another team member duty schedule';
+  end if;
+
+  if p_schedule is null or jsonb_typeof(p_schedule) <> 'object' then
+    v_clean := '{}'::jsonb;
+  else
+    v_clean := p_schedule;
+  end if;
+
+  update public.staff
+  set duty_schedule = v_clean
+  where id = v_target_id
+  returning id, name, role, duty_schedule, created_at
+  into v_row;
+
+  if not found then
+    raise exception 'NOT_FOUND: Staff member not found';
+  end if;
+
+  return to_jsonb(v_row);
+end;
+$$;
+
+create or replace function public.get_team_members_with_email()
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = public, auth
+as $$
+begin
+  if not public.is_owner() then
+    raise exception 'FORBIDDEN: Owner access only';
+  end if;
+
+  return coalesce((
+    select jsonb_agg(
+      jsonb_build_object(
+        'id', s.id,
+        'name', s.name,
+        'role', s.role,
+        'email', coalesce(u.email, ''),
+        'duty_schedule', coalesce(s.duty_schedule, '{}'::jsonb),
+        'created_at', s.created_at
+      )
+      order by s.role asc, s.name asc, s.created_at asc
+    )
+    from public.staff s
+    left join auth.users u on u.id = s.id
+  ), '[]'::jsonb);
+end;
+$$;
+
+create or replace function public.merge_and_remove_staff(
+  p_remove_id uuid,
+  p_keep_id uuid default null
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, auth
+as $$
+declare
+  v_uid uuid := auth.uid();
+  v_remove_row record;
+  v_keep_row record;
+begin
+  if not public.is_owner() then
+    raise exception 'FORBIDDEN: Owner access only';
+  end if;
+
+  if p_remove_id is null then
+    raise exception 'VALIDATION_ERROR: Target staff ID is required';
+  end if;
+
+  if p_remove_id = v_uid then
+    raise exception 'VALIDATION_ERROR: You cannot remove your own active account';
+  end if;
+
+  select * into v_remove_row from public.staff where id = p_remove_id;
+  if not found then
+    raise exception 'NOT_FOUND: Staff member not found';
+  end if;
+
+  if p_keep_id is not null then
+    if p_keep_id = p_remove_id then
+      raise exception 'VALIDATION_ERROR: Target keep ID must be different from removed ID';
+    end if;
+
+    select * into v_keep_row from public.staff where id = p_keep_id;
+    if not found then
+      raise exception 'NOT_FOUND: Target account to keep was not found';
+    end if;
+
+    update public.orders
+    set created_by = p_keep_id
+    where created_by = p_remove_id;
+
+    update public.orders
+    set updated_by = p_keep_id
+    where updated_by = p_remove_id;
+
+    update public.order_events
+    set staff_id = p_keep_id
+    where staff_id = p_remove_id;
+
+    if coalesce(v_keep_row.duty_schedule, '{}'::jsonb) = '{}'::jsonb
+       and coalesce(v_remove_row.duty_schedule, '{}'::jsonb) <> '{}'::jsonb then
+      update public.staff
+      set duty_schedule = v_remove_row.duty_schedule
+      where id = p_keep_id;
+    end if;
+  end if;
+
+  update public.settings
+  set company = jsonb_set(
+    company,
+    '{duty_schedules}',
+    coalesce(company->'duty_schedules', '{}'::jsonb) - p_remove_id::text
+  )
+  where id = 1
+    and company ? 'duty_schedules';
+
+  delete from public.staff where id = p_remove_id;
+
+  return jsonb_build_object(
+    'removed_id', p_remove_id,
+    'kept_id', p_keep_id
+  );
+end;
+$$;
+
 -- Grant RPC execution to authenticated users (internal checks enforce staff/owner roles)
 revoke all on function public.create_order(jsonb) from public;
 revoke all on function public.update_order(uuid, timestamptz, jsonb) from public;
@@ -2052,6 +2226,9 @@ revoke all on function public.update_order_payment(uuid, numeric, text, text) fr
 revoke all on function public.soft_delete_order(uuid) from public;
 revoke all on function public.restore_order(uuid) from public;
 revoke all on function public.mark_order_review_requested(uuid) from public;
+revoke all on function public.update_staff_duty_schedule(uuid, jsonb) from public;
+revoke all on function public.get_team_members_with_email() from public;
+revoke all on function public.merge_and_remove_staff(uuid, uuid) from public;
 revoke all on function public.customer_lookup(text) from public;
 revoke all on function public.sales_summary(timestamptz, timestamptz) from public;
 revoke all on function public.profit_summary(timestamptz, timestamptz) from public;
@@ -2063,6 +2240,9 @@ grant execute on function public.update_order_payment(uuid, numeric, text, text)
 grant execute on function public.soft_delete_order(uuid) to authenticated;
 grant execute on function public.restore_order(uuid) to authenticated;
 grant execute on function public.mark_order_review_requested(uuid) to authenticated;
+grant execute on function public.update_staff_duty_schedule(uuid, jsonb) to authenticated;
+grant execute on function public.get_team_members_with_email() to authenticated;
+grant execute on function public.merge_and_remove_staff(uuid, uuid) to authenticated;
 grant execute on function public.customer_lookup(text) to authenticated;
 grant execute on function public.sales_summary(timestamptz, timestamptz) to authenticated;
 grant execute on function public.profit_summary(timestamptz, timestamptz) to authenticated;
