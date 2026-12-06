@@ -65,9 +65,34 @@ jobs:
           npx @capacitor/assets generate --android --iconBackgroundColor '#000000' --splashBackgroundColor '#000000'
           npx cap sync android
 
-      - name: Add Google Maven Central Mirror
+      - name: Cache Gradle packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: sheveils-gradle-${{ runner.os }}-${{ hashFiles('package.json') }}
+          restore-keys: |
+            sheveils-gradle-${{ runner.os }}-
+
+      - name: Configure Google Maven Central Mirrors
         run: |
-          find android -name "*.gradle" -exec sed -i 's|mavenCentral()|maven { url "https://maven-central.storage-download.googleapis.com/maven2/" }\n        mavenCentral()|g' {} +
+          mkdir -p ~/.gradle/init.d
+          cat <<'EOF' > ~/.gradle/init.d/01-maven-mirror.gradle
+          gradle.beforeProject { proj ->
+              proj.buildscript.repositories.google()
+              proj.buildscript.repositories.maven {
+                  name = 'GoogleMavenCentralMirror'
+                  url = uri('https://maven-central.storage-download.googleapis.com/maven2/')
+              }
+              proj.buildscript.repositories.maven {
+                  name = 'GoogleMavenCentralEuMirror'
+                  url = uri('https://maven-central-eu.storage-download.googleapis.com/maven2/')
+              }
+          }
+          EOF
+          find android node_modules -maxdepth 6 -name "*.gradle" -exec sed -i 's|mavenCentral()|maven { url "https://maven-central.storage-download.googleapis.com/maven2/" }\n        maven { url "https://maven-central-eu.storage-download.googleapis.com/maven2/" }\n        mavenCentral()|g' {} +
+          find android node_modules -maxdepth 6 -name "*.gradle.kts" -exec sed -i 's|mavenCentral()|maven(url = "https://maven-central.storage-download.googleapis.com/maven2/")\n        maven(url = "https://maven-central-eu.storage-download.googleapis.com/maven2/")\n        mavenCentral()|g' {} +
 
       - name: Patch Native Android Bridges
         env:
@@ -94,8 +119,21 @@ jobs:
         run: |
           chmod +x ./gradlew
           mkdir -p ../apk-out
+          run_gradle() {
+            local task="$1"
+            for attempt in 1 2; do
+              if ./gradlew "$task" --max-workers=2 --no-daemon; then
+                return 0
+              fi
+              if [ "$attempt" -lt 2 ]; then
+                echo "Gradle failed on attempt $attempt; retrying in 15s..."
+                sleep 15
+              fi
+            done
+            return 1
+          }
           if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
-            ./gradlew assembleRelease
+            run_gradle assembleRelease
             echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > release.keystore
             APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name "apksigner" | sort -V | tail -n 1)
             "$APKSIGNER" sign \
@@ -107,7 +145,7 @@ jobs:
               app/build/outputs/apk/release/app-release-unsigned.apk
             rm -f release.keystore
           else
-            ./gradlew assembleDebug
+            run_gradle assembleDebug
             cp app/build/outputs/apk/debug/app-debug.apk ../apk-out/SheVeils.apk
           fi
 
