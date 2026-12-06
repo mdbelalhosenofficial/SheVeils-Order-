@@ -1,13 +1,12 @@
 -- ============================================================================
 -- SheVeils Order Management — 009: Cleanup Duplicate Staff & Team Admin RPCs
--- Safe idempotent script: preserves all order history while removing duplicate
--- staff rows created during re-registration.
+-- Keeps ONLY:
+--   1. mdbelalhosen5432@gmail.com -> Belal (owner)
+--   2. azmir@gmail.com            -> Azmir (owner)
+--   3. sajid@gmail.com            -> Sajid (staff)
+-- Safely transfers all old orders/events before deleting extra accounts.
 -- ============================================================================
 
--- 1. Safely consolidate the 3 active team accounts by exact email:
---    * mdbelalhosen5432@gmail.com -> Belal (owner)
---    * sajid@gmail.com            -> Sajid (staff)
---    * azmir@gmail.com            -> Azmir (owner)
 do $$
 declare
   v_belal_id uuid;
@@ -36,114 +35,84 @@ begin
   order by created_at desc
   limit 1;
 
-  -- Ensure all 3 active accounts exist in public.staff with exact names & roles
-  if v_belal_id is not null then
-    insert into public.staff (id, name, role)
-    values (v_belal_id, 'Belal', 'owner')
-    on conflict (id) do update
-      set name = 'Belal',
-          role = 'owner';
+  if v_belal_id is null or v_sajid_id is null or v_azmir_id is null then
+    raise exception 'Missing one of the 3 required auth.users emails (mdbelalhosen5432@gmail.com, azmir@gmail.com, sajid@gmail.com)';
   end if;
 
-  if v_sajid_id is not null then
-    insert into public.staff (id, name, role)
-    values (v_sajid_id, 'Sajid', 'staff')
-    on conflict (id) do update
-      set name = 'Sajid',
-          role = 'staff';
-  end if;
+  -- 1. Ensure the 3 real accounts exist with exact name & role
+  insert into public.staff (id, name, role)
+  values
+    (v_belal_id, 'Belal', 'owner'),
+    (v_azmir_id, 'Azmir', 'owner'),
+    (v_sajid_id, 'Sajid', 'staff')
+  on conflict (id) do update
+    set name = excluded.name,
+        role = excluded.role;
 
-  if v_azmir_id is not null then
-    insert into public.staff (id, name, role)
-    values (v_azmir_id, 'Azmir', 'owner')
-    on conflict (id) do update
-      set name = 'Azmir',
-          role = 'owner';
-  end if;
-
-  -- Merge & delete any duplicate public.staff rows for Belal / Sajid / Azmir
+  -- 2. Transfer orders/events and delete ALL other staff rows
   for v_dup in
-    select s.id, s.name, s.duty_schedule
+    select s.id, s.name, s.duty_schedule, lower(coalesce(u.email, '')) as email
     from public.staff s
-    where s.id not in (
-      select x.uid
-      from (
-        values (v_belal_id), (v_sajid_id), (v_azmir_id)
-      ) as x(uid)
-      where x.uid is not null
-    )
-    and (
-      lower(btrim(s.name)) in ('belal', 'sajid', 'azmir')
-      or lower(s.name) like '%belal%'
-      or lower(s.name) like '%sajid%'
-      or lower(s.name) like '%azmir%'
-    )
+    left join auth.users u on u.id = s.id
+    where s.id not in (v_belal_id, v_sajid_id, v_azmir_id)
   loop
     v_target_id := case
-      when lower(v_dup.name) like '%azmir%' then v_azmir_id
-      when lower(v_dup.name) like '%sajid%' then v_sajid_id
-      when lower(v_dup.name) like '%belal%' then v_belal_id
-      else null
+      when v_dup.email like '%azmir%' or lower(v_dup.name) like '%azmir%' then v_azmir_id
+      when v_dup.email like '%sajid%' or lower(v_dup.name) like '%sajid%' then v_sajid_id
+      else v_belal_id
     end;
 
-    if v_target_id is not null and v_target_id <> v_dup.id then
-      -- Reassign order ownership and audit logs so zero history is lost
-      update public.orders
-      set created_by = v_target_id
-      where created_by = v_dup.id;
+    update public.orders
+    set created_by = v_target_id
+    where created_by = v_dup.id;
 
-      update public.orders
-      set updated_by = v_target_id
-      where updated_by = v_dup.id;
+    update public.orders
+    set updated_by = v_target_id
+    where updated_by = v_dup.id;
 
-      update public.order_events
-      set staff_id = v_target_id
-      where staff_id = v_dup.id;
+    update public.order_events
+    set staff_id = v_target_id
+    where staff_id = v_dup.id;
 
-      -- Carry over duty_schedule if the active account doesn't have one yet
-      v_dup_sched := coalesce(v_dup.duty_schedule, '{}'::jsonb);
-      select coalesce(duty_schedule, '{}'::jsonb)
-      into v_keep_sched
-      from public.staff
+    v_dup_sched := coalesce(v_dup.duty_schedule, '{}'::jsonb);
+    select coalesce(duty_schedule, '{}'::jsonb)
+    into v_keep_sched
+    from public.staff
+    where id = v_target_id;
+
+    if (v_keep_sched = '{}'::jsonb or v_keep_sched is null) and v_dup_sched <> '{}'::jsonb then
+      update public.staff
+      set duty_schedule = v_dup_sched
       where id = v_target_id;
-
-      if (v_keep_sched = '{}'::jsonb or v_keep_sched is null) and v_dup_sched <> '{}'::jsonb then
-        update public.staff
-        set duty_schedule = v_dup_sched
-        where id = v_target_id;
-      end if;
-
-      -- Remove stale duty_schedules entry from settings JSON if present
-      update public.settings
-      set company = jsonb_set(
-        company,
-        '{duty_schedules}',
-        coalesce(company->'duty_schedules', '{}'::jsonb) - v_dup.id::text
-      )
-      where id = 1
-        and company ? 'duty_schedules';
-
-      -- Delete duplicate staff record
-      delete from public.staff where id = v_dup.id;
-
-      -- Also clean up the orphaned old auth.users record (never touches the 3 active emails)
-      begin
-        delete from auth.users
-        where id = v_dup.id
-          and lower(coalesce(email, '')) not in (
-            'mdbelalhosen5432@gmail.com',
-            'sajid@gmail.com',
-            'azmir@gmail.com'
-          );
-      exception when others then
-        null;
-      end;
     end if;
+
+    update public.settings
+    set company = jsonb_set(
+      company,
+      '{duty_schedules}',
+      coalesce(company->'duty_schedules', '{}'::jsonb) - v_dup.id::text
+    )
+    where id = 1
+      and company ? 'duty_schedules';
+
+    delete from public.staff where id = v_dup.id;
+
+    begin
+      delete from auth.users
+      where id = v_dup.id
+        and lower(coalesce(email, '')) not in (
+          'mdbelalhosen5432@gmail.com',
+          'sajid@gmail.com',
+          'azmir@gmail.com'
+        );
+    exception when others then
+      null;
+    end;
   end loop;
 end;
 $$;
 
--- 2. Owner-only RPC: Fetch staff list along with auth.users email
+-- 3. Owner-only RPC: Fetch staff list along with auth.users email
 create or replace function public.get_team_members_with_email()
 returns jsonb
 language plpgsql
@@ -174,7 +143,7 @@ begin
 end;
 $$;
 
--- 3. Owner-only RPC: Merge a duplicate staff member's orders/events into a kept
+-- 4. Owner-only RPC: Merge a duplicate staff member's orders/events into a kept
 --    staff account and delete the duplicate staff row safely.
 create or replace function public.merge_and_remove_staff(
   p_remove_id uuid,
@@ -259,3 +228,9 @@ revoke all on function public.get_team_members_with_email() from public;
 revoke all on function public.merge_and_remove_staff(uuid, uuid) from public;
 grant execute on function public.get_team_members_with_email() to authenticated;
 grant execute on function public.merge_and_remove_staff(uuid, uuid) to authenticated;
+
+-- 5. Verify final 3 rows:
+select s.id, u.email, s.name, s.role
+from public.staff s
+join auth.users u on u.id = s.id
+order by s.role, s.name;
