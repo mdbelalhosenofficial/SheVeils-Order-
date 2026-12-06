@@ -439,10 +439,11 @@ export const OrdersPage: React.FC = () => {
           }}
           className={`h-8 px-3 rounded-full border text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 tactile ${
             statusFilter === 'all'
-              ? 'bg-[var(--primary)] text-white border-transparent shadow-sm'
-              : 'glass-card text-[var(--text-soft)] border-transparent'
+              ? 'bg-[var(--primary)] text-white border-[var(--primary)] shadow-sm ring-2 ring-[var(--primary)]/20'
+              : 'bg-white/85 dark:bg-slate-800/75 border-slate-200/90 dark:border-slate-700/80 text-[var(--text-soft)] hover:text-[var(--text)]'
           }`}
         >
+          {statusFilter === 'all' && <Check className="w-3 h-3 shrink-0 stroke-[3]" />}
           <span>{lang === 'bn' ? 'সব' : 'All'}</span>
         </button>
 
@@ -457,10 +458,14 @@ export const OrdersPage: React.FC = () => {
                 setStatusFilter(st.value);
               }}
               className={`h-8 px-3 rounded-full border text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 tactile ${
-                isActive ? st.activeClass : st.pillClass
+                isActive ? `${st.activeClass} ring-2 ring-black/10 dark:ring-white/20` : st.pillClass
               }`}
             >
-              {!isActive && <span className={`w-2 h-2 rounded-full shrink-0 ${st.dotClass}`} />}
+              {isActive ? (
+                <Check className="w-3 h-3 shrink-0 stroke-[3]" />
+              ) : (
+                <span className={`w-2 h-2 rounded-full shrink-0 ${st.dotClass}`} />
+              )}
               <span>{lang === 'bn' ? st.labelBn : st.labelEn}</span>
             </button>
           );

@@ -97,22 +97,90 @@ function getOrderProductLabel(order: Order, lang: 'bn' | 'en'): string {
   return names.join(', ');
 }
 
+function getOrderProductWithSizeLabel(order: Order, lang: 'bn' | 'en'): string {
+  const sendItems = (order.items || []).filter((i) => i.kind !== 'return');
+  const target = sendItems.length > 0 ? sendItems : order.items || [];
+  if (target.length === 0) return lang === 'bn' ? 'আপনার পণ্য' : 'your item';
+  return target
+    .map((it) => {
+      const variant = it.variant ? ` (${it.variant})` : '';
+      const rawSize = (it.size || '').trim();
+      const sizePart = rawSize
+        ? lang === 'bn'
+          ? ` — সাইজ: ${rawSize}`
+          : ` — Size: ${rawSize}`
+        : '';
+      const qtyPart = (Number(it.qty) || 1) > 1 ? ` × ${it.qty}` : '';
+      return `${it.name}${variant}${sizePart}${qtyPart}`;
+    })
+    .join(', ');
+}
+
 function buildReviewRequestMessage(order: Order, companyName: string, lang: 'bn' | 'en'): string {
   const prod = getOrderProductLabel(order, lang);
   const brand = companyName || 'SheVeils';
   if (lang === 'bn') {
-    return `আসসালামু আলাইকুম ${order.name}, আশা করি ${brand} থেকে নেওয়া আপনার "${prod}" পার্সেলটি হাতে পেয়েছেন এবং পছন্দ হয়েছে! 💖 আপনার মূল্যবান মতামত ও একটি সুন্দর রিভিউ আমাদের পেজে শেয়ার করলে আমরা ভীষণ খুশি হব। 🌸`;
+    return `আসসালামু আলাইকুম ${order.name} 🌸
+আপনি আমাদের ${brand} পেজ থেকে ${prod} অর্ডার করেছিলেন। আশা করি পার্সেলটি হাতে পেয়েছেন।
+${prod} কাপড় ও ফিনিশিং কেমন লেগেছে একটু জানাবেন কি? আপনার মতামত আমাদের জন্য অনেক মূল্যবান।
+ধন্যবাদ,
+${brand}
+Your Modesty, Our Elegance`;
   }
-  return `Assalamu Alaikum ${order.name}, hope you received your "${prod}" from ${brand} and loved it! 💖 We would truly appreciate it if you could share a quick review or feedback with us. 🌸`;
+  return `Assalamu Alaikum ${order.name} 🌸
+You ordered ${prod} from our ${brand} page. Hope you have received your parcel.
+Could you please let us know how you liked the fabric & finishing of ${prod}? Your feedback is very valuable to us.
+Thank you,
+${brand}
+Your Modesty, Our Elegance`;
 }
 
 function buildPendingFollowupMessage(order: Order, companyName: string, lang: 'bn' | 'en'): string {
-  const prod = getOrderProductLabel(order, lang);
+  const prodWithSize = getOrderProductWithSizeLabel(order, lang);
   const brand = companyName || 'SheVeils';
+  const dateStr = formatDateShort(order.created_at, lang);
+  const chargeNum = Math.max(0, Number(order.delivery_charge) || 0);
+  const deliveryStr = order.is_free_delivery
+    ? lang === 'bn'
+      ? 'ফ্রি (০ টাকা)'
+      : 'Free (0 Tk)'
+    : lang === 'bn'
+      ? `${chargeNum.toLocaleString('en-IN')} টাকা`
+      : `${chargeNum.toLocaleString('en-IN')} Tk`;
+  const discountNum = Math.max(0, Number(order.discount) || 0);
+  const discountLine =
+    discountNum > 0
+      ? lang === 'bn'
+        ? `\n• ডিসকাউন্ট: ${discountNum.toLocaleString('en-IN')} টাকা`
+        : `\n• Discount: ${discountNum.toLocaleString('en-IN')} Tk`
+      : '';
+  const totalStr = (Number(order.total) || 0).toLocaleString('en-IN');
+
   if (lang === 'bn') {
-    return `আসসালামু আলাইকুম ${order.name}, ${brand}-এ আপনার #${order.order_no} অর্ডারটি (${prod} — মোট ${fmtBDT(order.total)}) প্লেস করা রয়েছে। অর্ডারটি ডেলিভারিতে পাঠানোর জন্য অনুগ্রহ করে কনফার্ম করবেন কি? 🌸`;
+    return `আসসালামু আলাইকুম ${order.name},
+${brand}-এ আপনার অর্ডারটি (তারিখ: ${dateStr}) সফলভাবে কনফার্ম করা হয়েছে।
+📦 অর্ডারের বিবরণ:
+• প্রোডাক্ট: ${prodWithSize}
+• ডেলিভারি চার্জ: ${deliveryStr}${discountLine}
+• সর্বমোট: ${totalStr} টাকা
+আপনার অর্ডারটি ডেলিভারিতে পাঠানোর জন্য আপনাকে ফোন দেওয়া হচ্ছে, কিন্তু আপনার পক্ষ থেকে কোনো রেসপন্স পাওয়া যাচ্ছে না। তাই অর্ডারটি পাঠানো সম্ভব হচ্ছে না।
+অনুগ্রহ করে এই মেসেজটি দেখে হলেও একটু রিপ্লাই দিন অথবা ফোনটি রিসিভ করুন, যাতে আমরা দ্রুত আপনার পার্সেলটি পাঠিয়ে দিতে পারি। 🌸
+ধন্যবাদ,
+${brand}
+Your Modesty, Our Elegance`;
   }
-  return `Assalamu Alaikum ${order.name}, your ${brand} order #${order.order_no} (${prod} — Total ${fmtBDT(order.total)}) is placed and awaiting confirmation. Would you like us to confirm and dispatch it? 🌸`;
+
+  return `Assalamu Alaikum ${order.name},
+Your order at ${brand} (Date: ${dateStr}) has been successfully confirmed.
+📦 Order Details:
+• Product: ${prodWithSize}
+• Delivery Charge: ${deliveryStr}${discountLine}
+• Total: ${totalStr} Tk
+We have been trying to call you to dispatch your order, but we have not received any response yet, so we could not send the parcel.
+Please reply to this message or receive our call so we can dispatch your parcel quickly. 🌸
+Thank you,
+${brand}
+Your Modesty, Our Elegance`;
 }
 
 function formatAgeBadge(ms: number, lang: 'bn' | 'en'): string {
@@ -376,6 +444,20 @@ export const HomePage: React.FC = () => {
         lang === 'bn'
           ? `#${order.order_no} ফলো-আপ মেসেজ কপি হয়েছে`
           : `Copied follow-up message for #${order.order_no}`,
+      );
+    }
+  };
+
+  const handleCopyPhone = async (order: Order, e?: React.MouseEvent) => {
+    e?.stopPropagation();
+    if (!order.phone) return;
+    const ok = await copyTextNativeOrWeb(order.phone);
+    if (ok) {
+      triggerHaptic('success');
+      showToast(
+        lang === 'bn'
+          ? `${order.phone} নম্বর কপি হয়েছে`
+          : `Copied ${order.phone}`,
       );
     }
   };
@@ -733,6 +815,7 @@ export const HomePage: React.FC = () => {
                           <span className="px-1.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold tabular-nums">
                             {formatAgeBadge(ageMs, lang)}
                           </span>
+                          <SourceIcon source={ord.source} className="w-3.5 h-3.5 shrink-0" />
                           <span className="text-xs font-bold text-[var(--text)] truncate">
                             {ord.name}
                           </span>
@@ -743,14 +826,26 @@ export const HomePage: React.FC = () => {
                       </button>
 
                       {ord.phone && (
-                        <a
-                          href={getTelHref(ord.phone)}
-                          onClick={() => triggerHaptic('light')}
-                          aria-label={`Call ${ord.name}`}
-                          className="w-7 h-7 rounded-xl glass-card text-[var(--primary)] flex items-center justify-center shrink-0 tactile"
-                        >
-                          <Phone className="w-3.5 h-3.5" />
-                        </a>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={(e) => handleCopyPhone(ord, e)}
+                            title={lang === 'bn' ? 'নম্বর কপি করুন' : 'Copy phone number'}
+                            aria-label={`${t('copy')} ${ord.phone}`}
+                            className="h-7 px-2 rounded-xl bg-[var(--primary)]/12 hover:bg-[var(--primary)]/20 border border-[var(--primary)]/25 text-[var(--primary)] text-[10.5px] font-extrabold inline-flex items-center gap-1 cursor-pointer tactile shrink-0 tabular-nums"
+                          >
+                            <Copy className="w-3 h-3 shrink-0" />
+                            <span>{ord.phone}</span>
+                          </button>
+                          <a
+                            href={getTelHref(ord.phone)}
+                            onClick={() => triggerHaptic('light')}
+                            aria-label={`Call ${ord.name}`}
+                            className="w-7 h-7 rounded-xl bg-emerald-500/14 border border-emerald-500/25 text-emerald-700 dark:text-emerald-400 flex items-center justify-center shrink-0 tactile"
+                          >
+                            <Phone className="w-3.5 h-3.5" />
+                          </a>
+                        </div>
                       )}
                     </div>
 
@@ -831,6 +926,7 @@ export const HomePage: React.FC = () => {
                         <span className="px-1.5 py-0.5 rounded-full bg-amber-500/18 text-amber-700 dark:text-amber-300 text-[10px] font-bold tabular-nums">
                           {formatAgeBadge(ageMs, lang)}
                         </span>
+                        <SourceIcon source={ord.source} className="w-3.5 h-3.5 shrink-0" />
                         <span className="text-xs font-bold text-[var(--text)] truncate">
                           {ord.name}
                         </span>
@@ -841,16 +937,30 @@ export const HomePage: React.FC = () => {
                       </div>
                     </button>
 
-                    <button
-                      type="button"
-                      onClick={() => {
-                        triggerHaptic('light');
-                        setDetailOrder(ord);
-                      }}
-                      className="px-2.5 py-1 rounded-xl glass-card text-[10.5px] font-bold text-[var(--primary)] cursor-pointer tactile shrink-0"
-                    >
-                      {lang === 'bn' ? 'খুলুন' : 'Open'}
-                    </button>
+                    <div className="flex items-center gap-1 shrink-0">
+                      {ord.phone && (
+                        <button
+                          type="button"
+                          onClick={(e) => handleCopyPhone(ord, e)}
+                          title={lang === 'bn' ? 'নম্বর কপি করুন' : 'Copy phone number'}
+                          aria-label={`${t('copy')} ${ord.phone}`}
+                          className="h-7 px-2 rounded-xl bg-[var(--primary)]/12 hover:bg-[var(--primary)]/20 border border-[var(--primary)]/25 text-[var(--primary)] text-[10.5px] font-extrabold inline-flex items-center gap-1 cursor-pointer tactile shrink-0 tabular-nums"
+                        >
+                          <Copy className="w-3 h-3 shrink-0" />
+                          <span>{ord.phone}</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          triggerHaptic('light');
+                          setDetailOrder(ord);
+                        }}
+                        className="h-7 px-2.5 rounded-xl glass-card text-[10.5px] font-bold text-[var(--primary)] cursor-pointer tactile shrink-0"
+                      >
+                        {lang === 'bn' ? 'খুলুন' : 'Open'}
+                      </button>
+                    </div>
                   </div>
 
                   <div className="flex items-center gap-1.5">
@@ -930,9 +1040,8 @@ export const HomePage: React.FC = () => {
               const statusMeta = getOrderStatusMeta(ord.status);
 
               return (
-                <button
+                <div
                   key={ord.id}
-                  type="button"
                   onClick={() => {
                     triggerHaptic('light');
                     if (!ord._offlinePending) setDetailOrder(ord);
@@ -962,6 +1071,18 @@ export const HomePage: React.FC = () => {
                   </div>
 
                   <div className="text-right shrink-0 flex items-center gap-1.5">
+                    {ord.phone && (
+                      <button
+                        type="button"
+                        onClick={(e) => handleCopyPhone(ord, e)}
+                        title={lang === 'bn' ? 'নম্বর কপি করুন' : 'Copy phone number'}
+                        aria-label={`${t('copy')} ${ord.phone}`}
+                        className="h-7 px-2 rounded-xl bg-[var(--primary)]/12 hover:bg-[var(--primary)]/20 border border-[var(--primary)]/20 text-[var(--primary)] text-[10.5px] font-extrabold inline-flex items-center gap-1 cursor-pointer tactile shrink-0 tabular-nums"
+                      >
+                        <Copy className="w-3 h-3 shrink-0" />
+                        <span className="hidden sm:inline">{ord.phone}</span>
+                      </button>
+                    )}
                     <div>
                       <div className="text-xs font-extrabold text-[var(--primary)] tabular-nums">
                         {fmtBDT(ord.total)}
@@ -972,7 +1093,7 @@ export const HomePage: React.FC = () => {
                     </div>
                     <ChevronRight className="w-4 h-4 text-[var(--text-soft)]" />
                   </div>
-                </button>
+                </div>
               );
             })}
           </div>

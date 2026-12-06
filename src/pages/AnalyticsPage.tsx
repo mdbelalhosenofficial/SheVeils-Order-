@@ -113,10 +113,10 @@ export const AnalyticsPage: React.FC = () => {
               key={k}
               type="button"
               onClick={() => setPeriod(k)}
-              className={`px-3 py-1.5 rounded-full text-xs font-bold whitespace-nowrap cursor-pointer tactile ${
+              className={`px-3 py-1.5 rounded-full border text-xs font-bold whitespace-nowrap cursor-pointer tactile transition-all ${
                 period === k
-                  ? 'bg-[var(--primary)] text-white shadow-sm'
-                  : 'glass-sub text-[var(--text-soft)]'
+                  ? 'bg-[var(--primary)] text-white border-[var(--primary)] shadow-sm ring-2 ring-[var(--primary)]/20'
+                  : 'bg-white/85 dark:bg-slate-800/75 border-slate-200/90 dark:border-slate-700/80 text-[var(--text-soft)] hover:text-[var(--text)]'
               }`}
             >
               {label}

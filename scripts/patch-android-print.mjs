@@ -8,7 +8,7 @@ function cleanSemver(raw) {
   return m ? m[1] : '';
 }
 
-let appVersion = '3.0.9';
+let appVersion = '3.1.0';
 try {
   const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
   const pkgVer = cleanSemver(pkg?.version);
@@ -27,7 +27,7 @@ if (envVer && envVer !== '0.0.0') {
 }
 
 const parts = appVersion.split('.').map((n) => Number.parseInt(n, 10) || 0);
-const [maj = 3, min = 0, pat = 9] = parts;
+const [maj = 3, min = 1, pat = 0] = parts;
 const runNumber = Number.parseInt(process.env.GITHUB_RUN_NUMBER || '', 10);
 const runOffset = Number.isFinite(runNumber) && runNumber > 0 ? Math.min(99, runNumber) : 0;
 const computedVersionCode = maj * 100000 + min * 1000 + pat * 100 + runOffset;

@@ -3,6 +3,7 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import {
   AlertTriangle,
   ArrowLeftRight,
+  Check,
   CheckCircle2,
   Copy,
   FileText,
@@ -749,13 +750,14 @@ export const NewOrderPage: React.FC = () => {
             : ''
         } ${sourceShake ? 'animate-shake' : ''}`}
       >
-        <div className="flex items-center justify-between mb-2">
+        <div className="flex items-center justify-between mb-2.5">
           <span className="text-[11px] font-bold text-[var(--text-soft)] uppercase tracking-wider">
             {t('order_source')}
           </span>
           {source ? (
-            <span className="text-[11px] font-bold text-[var(--primary)]">
-              {getSourceLabel(source, lang)}
+            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[var(--primary)] text-white text-[11px] font-bold shadow-xs">
+              <Check className="w-3 h-3 stroke-[3]" />
+              <span>{getSourceLabel(source, lang)}</span>
             </span>
           ) : (
             <span
@@ -769,9 +771,10 @@ export const NewOrderPage: React.FC = () => {
             </span>
           )}
         </div>
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2.5">
           {ORDER_SOURCES.map((src) => {
             const active = source === src.id;
+            const hasSelection = Boolean(source);
             const label = getSourceLabel(src.id, lang);
             return (
               <button
@@ -786,15 +789,22 @@ export const NewOrderPage: React.FC = () => {
                 title={label}
                 aria-label={label}
                 aria-pressed={active}
-                className={`w-11 h-11 rounded-2xl flex items-center justify-center cursor-pointer tactile ${
+                className={`relative w-12 h-12 rounded-2xl flex items-center justify-center cursor-pointer tactile transition-all duration-150 ${
                   active
-                    ? 'glass-panel ring-2 ring-[var(--primary)] shadow-md scale-[1.06]'
-                    : sourceError
-                      ? 'glass-sub border-red-400/50 opacity-90 hover:opacity-100'
-                      : 'glass-sub opacity-80 hover:opacity-100'
+                    ? 'bg-blue-500/18 dark:bg-blue-500/28 border-2 border-[var(--primary)] ring-3 ring-[var(--primary)]/25 shadow-[0_6px_16px_-4px_rgba(10,102,255,0.42)] scale-[1.06] opacity-100'
+                    : hasSelection
+                      ? 'bg-white/65 dark:bg-slate-800/50 border border-slate-200/80 dark:border-slate-700/60 opacity-45 grayscale-[30%] hover:opacity-90 hover:grayscale-0'
+                      : sourceError
+                        ? 'bg-red-500/10 border border-red-400/70 opacity-95 hover:opacity-100'
+                        : 'bg-white/90 dark:bg-slate-800/80 border border-slate-200/90 dark:border-slate-700/80 shadow-xs opacity-95 hover:opacity-100 hover:border-[var(--primary)]/45'
                 }`}
               >
                 <SourceIcon source={src.id} className="w-6 h-6" />
+                {active && (
+                  <span className="absolute -top-1.5 -right-1.5 w-[18px] h-[18px] rounded-full bg-[var(--primary)] text-white flex items-center justify-center shadow-xs border-2 border-white dark:border-slate-900">
+                    <Check className="w-2.5 h-2.5 stroke-[3]" />
+                  </span>
+                )}
               </button>
             );
           })}
@@ -981,14 +991,20 @@ export const NewOrderPage: React.FC = () => {
             <span>{t('product')}</span>
           </h2>
 
-          <label className="inline-flex items-center gap-2 cursor-pointer select-none px-2.5 py-1 rounded-full glass-sub">
+          <label
+            className={`inline-flex items-center gap-2 cursor-pointer select-none px-2.5 py-1 rounded-full border transition-colors ${
+              isExchange
+                ? 'bg-indigo-500/15 border-indigo-500/45 text-indigo-700 dark:text-indigo-300 shadow-xs'
+                : 'bg-white/85 dark:bg-slate-800/75 border-slate-200/90 dark:border-slate-700/80 text-[var(--text)]'
+            }`}
+          >
             <input
               type="checkbox"
               checked={isExchange}
               onChange={(e) => setIsExchange(e.target.checked)}
               className="w-4 h-4 accent-[var(--primary)] rounded"
             />
-            <span className="text-xs font-bold text-[var(--text)] inline-flex items-center gap-1">
+            <span className="text-xs font-bold inline-flex items-center gap-1">
               <ArrowLeftRight className="w-3.5 h-3.5 text-[var(--primary)]" />
               {t('exchange_order')}
             </span>
@@ -1001,24 +1017,26 @@ export const NewOrderPage: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setExchangeKind('new')}
-                className={`py-2 rounded-full text-xs font-bold cursor-pointer tactile ${
+                className={`py-2 rounded-full text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer tactile ${
                   exchangeKind === 'new'
-                    ? 'bg-[var(--primary)] text-white'
-                    : 'glass-card text-[var(--text-soft)]'
+                    ? 'bg-[var(--primary)] text-white shadow-sm ring-2 ring-[var(--primary)]/20'
+                    : 'bg-white/85 dark:bg-slate-800/75 border border-slate-200/90 dark:border-slate-700/80 text-[var(--text-soft)]'
                 }`}
               >
-                {t('exchange_send_new')}
+                {exchangeKind === 'new' && <Check className="w-3.5 h-3.5 stroke-[3]" />}
+                <span>{t('exchange_send_new')}</span>
               </button>
               <button
                 type="button"
                 onClick={() => setExchangeKind('return')}
-                className={`py-2 rounded-full text-xs font-bold cursor-pointer tactile ${
+                className={`py-2 rounded-full text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer tactile ${
                   exchangeKind === 'return'
-                    ? 'bg-amber-600 text-white'
-                    : 'glass-card text-[var(--text-soft)]'
+                    ? 'bg-amber-600 text-white shadow-sm ring-2 ring-amber-500/25'
+                    : 'bg-white/85 dark:bg-slate-800/75 border border-slate-200/90 dark:border-slate-700/80 text-[var(--text-soft)]'
                 }`}
               >
-                {t('exchange_receive_old')}
+                {exchangeKind === 'return' && <Check className="w-3.5 h-3.5 stroke-[3]" />}
+                <span>{t('exchange_receive_old')}</span>
               </button>
             </div>
             <p className="text-[11px] font-medium text-[var(--text-soft)]">
@@ -1036,14 +1054,21 @@ export const NewOrderPage: React.FC = () => {
               <button
                 key={p.id}
                 type="button"
+                aria-pressed={active}
                 onClick={() => handleSelectProduct(p.id)}
-                className={`p-2.5 rounded-2xl text-left flex items-center gap-3 cursor-pointer tactile ${
+                className={`p-2.5 rounded-2xl text-left flex items-center gap-3 cursor-pointer tactile transition-all duration-150 ${
                   active
-                    ? 'glass-panel bg-[var(--primary)]/10 ring-2 ring-[var(--primary)]'
-                    : 'glass-sub'
+                    ? 'bg-blue-50/95 dark:bg-blue-500/20 border-2 border-[var(--primary)] ring-3 ring-[var(--primary)]/20 shadow-[0_6px_20px_-6px_rgba(10,102,255,0.35)] opacity-100'
+                    : 'bg-white/85 dark:bg-slate-900/55 border border-slate-200/90 dark:border-slate-700/75 hover:border-[var(--primary)]/45 opacity-90 hover:opacity-100'
                 }`}
               >
-                <div className="w-11 h-11 rounded-xl glass-card overflow-hidden flex items-center justify-center shrink-0">
+                <div
+                  className={`w-11 h-11 rounded-xl overflow-hidden flex items-center justify-center shrink-0 transition-colors ${
+                    active
+                      ? 'border-2 border-[var(--primary)]/50 bg-white dark:bg-slate-900 shadow-xs'
+                      : 'border border-slate-200/80 dark:border-slate-700/70 bg-white/90 dark:bg-slate-800/80'
+                  }`}
+                >
                   {imgUrl ? (
                     <img
                       src={imgUrl}
@@ -1058,7 +1083,11 @@ export const NewOrderPage: React.FC = () => {
                   )}
                 </div>
                 <div className="min-w-0 flex-1">
-                  <div className="text-[13.5px] font-bold text-[var(--text)] leading-snug break-words">
+                  <div
+                    className={`text-[13.5px] font-bold leading-snug break-words ${
+                      active ? 'text-[var(--primary)]' : 'text-[var(--text)]'
+                    }`}
+                  >
                     {p.name}
                   </div>
                   <div className="text-xs font-bold text-[var(--primary)] tabular-nums mt-0.5">
@@ -1068,6 +1097,15 @@ export const NewOrderPage: React.FC = () => {
                     </span>
                   </div>
                 </div>
+                <span
+                  className={`w-6 h-6 rounded-full flex items-center justify-center shrink-0 transition-all ${
+                    active
+                      ? 'bg-[var(--primary)] text-white shadow-xs scale-100'
+                      : 'border-2 border-slate-300/80 dark:border-slate-600/80 bg-white/60 dark:bg-slate-800/50'
+                  }`}
+                >
+                  {active && <Check className="w-3.5 h-3.5 stroke-[3]" />}
+                </span>
               </button>
             );
           })}
@@ -1078,30 +1116,40 @@ export const NewOrderPage: React.FC = () => {
           <div>
             <div className="flex items-center justify-between text-xs font-semibold text-[var(--text-soft)] mb-1.5">
               <span>{t('variant')} *</span>
-              {!selectedVariant && (
+              {selectedVariant ? (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--primary)] text-white text-[10.5px] font-bold shadow-xs">
+                  <Check className="w-2.5 h-2.5 stroke-[3]" />
+                  <span>{selectedVariant}</span>
+                </span>
+              ) : (
                 <span className="text-[11px] text-[var(--danger)] font-bold">
                   {lang === 'bn' ? 'বাধ্যতামূলক' : 'Required'}
                 </span>
               )}
             </div>
             <div className="flex flex-wrap gap-1.5">
-              {selectedProduct.variants.map((vr) => (
-                <button
-                  key={vr}
-                  type="button"
-                  onClick={() => {
-                    triggerHaptic('light');
-                    setSelectedVariant(vr);
-                  }}
-                  className={`min-h-[36px] px-3.5 py-1.5 rounded-full text-xs font-bold cursor-pointer tactile ${
-                    selectedVariant === vr
-                      ? 'bg-[var(--primary)] text-white shadow-sm'
-                      : 'glass-sub text-[var(--text)]'
-                  }`}
-                >
-                  {vr}
-                </button>
-              ))}
+              {selectedProduct.variants.map((vr) => {
+                const isVarActive = selectedVariant === vr;
+                return (
+                  <button
+                    key={vr}
+                    type="button"
+                    aria-pressed={isVarActive}
+                    onClick={() => {
+                      triggerHaptic('light');
+                      setSelectedVariant(vr);
+                    }}
+                    className={`min-h-[36px] px-3.5 py-1.5 rounded-full text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer tactile transition-all ${
+                      isVarActive
+                        ? 'bg-[var(--primary)] text-white border border-[var(--primary)] shadow-sm ring-2 ring-[var(--primary)]/25'
+                        : 'bg-white/85 dark:bg-slate-800/75 border border-slate-200/90 dark:border-slate-700/80 text-[var(--text)] hover:border-[var(--primary)]/45'
+                    }`}
+                  >
+                    {isVarActive && <Check className="w-3 h-3 stroke-[3] shrink-0" />}
+                    <span>{vr}</span>
+                  </button>
+                );
+              })}
             </div>
           </div>
         )}
@@ -1120,8 +1168,9 @@ export const NewOrderPage: React.FC = () => {
               {t('size')} *
             </span>
             {selectedSize ? (
-              <span className="text-[11px] font-bold text-[var(--primary)]">
-                {selectedSize}
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--primary)] text-white text-[10.5px] font-bold shadow-xs">
+                <Check className="w-2.5 h-2.5 stroke-[3]" />
+                <span>{selectedSize}</span>
               </span>
             ) : (
               <span
@@ -1134,28 +1183,32 @@ export const NewOrderPage: React.FC = () => {
             )}
           </div>
           <div className="flex flex-wrap gap-1.5">
-            {productSizes.map((szName) => (
-              <button
-                key={szName}
-                type="button"
-                onClick={() => {
-                  triggerHaptic('light');
-                  setSelectedSize(szName);
-                  setSizeError(false);
-                  setSizeShake(false);
-                }}
-                aria-pressed={selectedSize === szName}
-                className={`min-w-[44px] min-h-[38px] px-3.5 rounded-full text-xs font-bold tabular-nums cursor-pointer tactile ${
-                  selectedSize === szName
-                    ? 'bg-[var(--primary)] text-white shadow-sm'
-                    : sizeError
-                      ? 'glass-sub border border-red-400/50 text-[var(--text)]'
-                      : 'glass-sub text-[var(--text)]'
-                }`}
-              >
-                {szName}
-              </button>
-            ))}
+            {productSizes.map((szName) => {
+              const isSizeActive = selectedSize === szName;
+              return (
+                <button
+                  key={szName}
+                  type="button"
+                  onClick={() => {
+                    triggerHaptic('light');
+                    setSelectedSize(szName);
+                    setSizeError(false);
+                    setSizeShake(false);
+                  }}
+                  aria-pressed={isSizeActive}
+                  className={`min-w-[46px] min-h-[38px] px-3.5 rounded-full text-xs font-bold tabular-nums inline-flex items-center justify-center gap-1 cursor-pointer tactile transition-all ${
+                    isSizeActive
+                      ? 'bg-[var(--primary)] text-white border border-[var(--primary)] shadow-sm ring-2 ring-[var(--primary)]/25'
+                      : sizeError
+                        ? 'bg-red-500/8 border border-red-400/70 text-[var(--text)]'
+                        : 'bg-white/85 dark:bg-slate-800/75 border border-slate-200/90 dark:border-slate-700/80 text-[var(--text)] hover:border-[var(--primary)]/45'
+                  }`}
+                >
+                  {isSizeActive && <Check className="w-3 h-3 stroke-[3] shrink-0" />}
+                  <span>{szName}</span>
+                </button>
+              );
+            })}
           </div>
         </div>
 
@@ -1214,7 +1267,7 @@ export const NewOrderPage: React.FC = () => {
                 </span>
               </div>
 
-              <div className="flex items-center gap-1 p-0.5 rounded-full glass-card text-[10.5px] font-bold">
+              <div className="flex items-center gap-1 p-0.5 rounded-full bg-white/80 dark:bg-slate-900/70 border border-slate-200/90 dark:border-slate-700/80 text-[10.5px] font-bold">
                 <button
                   type="button"
                   onClick={() => {
@@ -1222,10 +1275,10 @@ export const NewOrderPage: React.FC = () => {
                     setDeliveryLoc('inside');
                     setDeliveryCharge(deliveryCfg.inside);
                   }}
-                  className={`px-2 py-0.5 rounded-full cursor-pointer tactile ${
+                  className={`px-2.5 py-0.5 rounded-full cursor-pointer tactile transition-colors ${
                     deliveryLoc === 'inside'
-                      ? 'bg-[var(--primary)] text-white'
-                      : 'text-[var(--text-soft)]'
+                      ? 'bg-[var(--primary)] text-white shadow-xs'
+                      : 'text-[var(--text-soft)] hover:text-[var(--text)]'
                   }`}
                 >
                   {t('inside_short')} ৳{deliveryCfg.inside}
@@ -1237,10 +1290,10 @@ export const NewOrderPage: React.FC = () => {
                     setDeliveryLoc('outside');
                     setDeliveryCharge(deliveryCfg.outside);
                   }}
-                  className={`px-2 py-0.5 rounded-full cursor-pointer tactile ${
+                  className={`px-2.5 py-0.5 rounded-full cursor-pointer tactile transition-colors ${
                     deliveryLoc === 'outside'
-                      ? 'bg-[var(--primary)] text-white'
-                      : 'text-[var(--text-soft)]'
+                      ? 'bg-[var(--primary)] text-white shadow-xs'
+                      : 'text-[var(--text-soft)] hover:text-[var(--text)]'
                   }`}
                 >
                   {t('outside_short')} ৳{deliveryCfg.outside}
@@ -1482,31 +1535,41 @@ export const NewOrderPage: React.FC = () => {
         <div className="grid grid-cols-2 gap-2">
           <button
             type="button"
+            aria-pressed={deliveryLoc === 'inside'}
             onClick={() => {
+              triggerHaptic('light');
               setDeliveryLoc('inside');
               setDeliveryCharge(deliveryCfg.inside);
             }}
-            className={`py-2.5 px-3 rounded-2xl text-xs font-bold cursor-pointer tactile ${
+            className={`py-2.5 px-3 rounded-2xl text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer tactile transition-all ${
               deliveryLoc === 'inside'
-                ? 'bg-[var(--primary)] text-white shadow-sm'
-                : 'glass-sub text-[var(--text)]'
+                ? 'bg-[var(--primary)] text-white border-2 border-[var(--primary)] shadow-md ring-2 ring-[var(--primary)]/20'
+                : 'bg-white/85 dark:bg-slate-800/75 border border-slate-200/90 dark:border-slate-700/80 text-[var(--text)] hover:border-[var(--primary)]/45'
             }`}
           >
-            {t('inside_dhaka')} ({fmtBDT(deliveryCfg.inside)})
+            {deliveryLoc === 'inside' && <Check className="w-3.5 h-3.5 stroke-[3] shrink-0" />}
+            <span>
+              {t('inside_dhaka')} ({fmtBDT(deliveryCfg.inside)})
+            </span>
           </button>
           <button
             type="button"
+            aria-pressed={deliveryLoc === 'outside'}
             onClick={() => {
+              triggerHaptic('light');
               setDeliveryLoc('outside');
               setDeliveryCharge(deliveryCfg.outside);
             }}
-            className={`py-2.5 px-3 rounded-2xl text-xs font-bold cursor-pointer tactile ${
+            className={`py-2.5 px-3 rounded-2xl text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer tactile transition-all ${
               deliveryLoc === 'outside'
-                ? 'bg-[var(--primary)] text-white shadow-sm'
-                : 'glass-sub text-[var(--text)]'
+                ? 'bg-[var(--primary)] text-white border-2 border-[var(--primary)] shadow-md ring-2 ring-[var(--primary)]/20'
+                : 'bg-white/85 dark:bg-slate-800/75 border border-slate-200/90 dark:border-slate-700/80 text-[var(--text)] hover:border-[var(--primary)]/45'
             }`}
           >
-            {t('outside_dhaka')} ({fmtBDT(deliveryCfg.outside)})
+            {deliveryLoc === 'outside' && <Check className="w-3.5 h-3.5 stroke-[3] shrink-0" />}
+            <span>
+              {t('outside_dhaka')} ({fmtBDT(deliveryCfg.outside)})
+            </span>
           </button>
         </div>
 
@@ -1525,14 +1588,23 @@ export const NewOrderPage: React.FC = () => {
             />
           </div>
 
-          <label className="h-[38px] px-3 rounded-2xl glass-sub flex items-center gap-2 cursor-pointer select-none">
+          <label
+            className={`h-[38px] px-3 rounded-2xl border flex items-center gap-2 cursor-pointer select-none transition-colors ${
+              isFreeDelivery
+                ? 'bg-emerald-500/16 border-emerald-500/45 text-emerald-700 dark:text-emerald-300 shadow-xs'
+                : 'bg-white/85 dark:bg-slate-800/75 border-slate-200/90 dark:border-slate-700/80 text-[var(--text)]'
+            }`}
+          >
             <input
               type="checkbox"
               checked={isFreeDelivery}
-              onChange={(e) => setIsFreeDelivery(e.target.checked)}
-              className="w-4 h-4 accent-[var(--primary)]"
+              onChange={(e) => {
+                triggerHaptic('light');
+                setIsFreeDelivery(e.target.checked);
+              }}
+              className="w-4 h-4 accent-emerald-600 rounded shrink-0"
             />
-            <span className="text-xs font-bold text-[var(--text)]">{t('free_delivery')}</span>
+            <span className="text-xs font-bold">{t('free_delivery')}</span>
           </label>
         </div>
 

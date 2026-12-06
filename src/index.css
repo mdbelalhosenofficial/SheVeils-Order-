@@ -118,58 +118,60 @@ body {
 }
 
 /* Liquid Glass Surface Primitives (Hardware-Composited, Mobile-Fast) */
-.glass-panel {
-  background: var(--surface);
-  backdrop-filter: blur(12px) saturate(145%);
-  -webkit-backdrop-filter: blur(12px) saturate(145%);
-  border: 1px solid var(--border);
-  box-shadow: var(--glass-shadow);
-  transform: translateZ(0);
-}
+@layer components {
+  .glass-panel {
+    background: var(--surface);
+    backdrop-filter: blur(12px) saturate(145%);
+    -webkit-backdrop-filter: blur(12px) saturate(145%);
+    border: 1px solid var(--border);
+    box-shadow: var(--glass-shadow);
+    transform: translateZ(0);
+  }
 
-.glass-card {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  box-shadow: var(--glass-shadow-sm);
-}
+  .glass-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    box-shadow: var(--glass-shadow-sm);
+  }
 
-.glass-sub {
-  background: var(--surface-2);
-  border: 1px solid var(--border-subtle);
-}
+  .glass-sub {
+    background: var(--surface-2);
+    border: 1px solid var(--border-subtle);
+  }
 
-.glass-modal {
-  background: var(--surface-strong);
-  backdrop-filter: blur(16px) saturate(160%);
-  -webkit-backdrop-filter: blur(16px) saturate(160%);
-  border: 1px solid var(--border);
-  box-shadow: var(--glass-modal-shadow);
-}
+  .glass-modal {
+    background: var(--surface-strong);
+    backdrop-filter: blur(16px) saturate(160%);
+    -webkit-backdrop-filter: blur(16px) saturate(160%);
+    border: 1px solid var(--border);
+    box-shadow: var(--glass-modal-shadow);
+  }
 
-.glass-input {
-  background: var(--input-bg);
-  border: 1px solid var(--border-subtle);
-  transition: border-color 110ms ease, box-shadow 110ms ease, background-color 110ms ease;
-}
+  .glass-input {
+    background: var(--input-bg);
+    border: 1px solid var(--border-subtle);
+    transition: border-color 110ms ease, box-shadow 110ms ease, background-color 110ms ease;
+  }
 
-.glass-input:focus {
-  outline: none;
-  border-color: var(--primary);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 18%, transparent);
-}
+  .glass-input:focus {
+    outline: none;
+    border-color: var(--primary);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 18%, transparent);
+  }
 
-.order-card-perf {
-  content-visibility: auto;
-  contain-intrinsic-size: auto 136px;
-  contain: layout style;
-}
+  .order-card-perf {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 136px;
+    contain: layout style;
+  }
 
-.tactile {
-  transition: transform 90ms cubic-bezier(0.22, 1, 0.36, 1), opacity 90ms ease, background-color 90ms ease, border-color 90ms ease;
-}
+  .tactile {
+    transition: transform 90ms cubic-bezier(0.22, 1, 0.36, 1), opacity 90ms ease, background-color 90ms ease, border-color 90ms ease;
+  }
 
-.tactile:active {
-  transform: scale(0.98);
+  .tactile:active {
+    transform: scale(0.98);
+  }
 }
 
 .tabular-nums {

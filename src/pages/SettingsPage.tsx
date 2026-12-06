@@ -2,6 +2,7 @@ import React, { Suspense, lazy, useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
+  Check,
   ChevronRight,
   Clock,
   Download,
@@ -971,24 +972,34 @@ export const SettingsPage: React.FC = () => {
                             </div>
 
                             <div className="flex flex-wrap gap-1">
-                              {DUTY_PRESETS.map((p) => (
-                                <button
-                                  key={p.id}
-                                  type="button"
-                                  onClick={() =>
-                                    setStaffDutyDraft((prev) => ({
-                                      ...prev,
-                                      enabled: true,
-                                      manualMode: 'auto',
-                                      startTime: p.startTime,
-                                      endTime: p.endTime,
-                                    }))
-                                  }
-                                  className="px-2 py-0.5 rounded-lg glass-sub text-[10.5px] font-bold text-[var(--text)] cursor-pointer tactile"
-                                >
-                                  {lang === 'bn' ? p.labelBn : p.labelEn}
-                                </button>
-                              ))}
+                              {DUTY_PRESETS.map((p) => {
+                                const isPresetActive =
+                                  staffDutyDraft.startTime === p.startTime &&
+                                  staffDutyDraft.endTime === p.endTime;
+                                return (
+                                  <button
+                                    key={p.id}
+                                    type="button"
+                                    onClick={() =>
+                                      setStaffDutyDraft((prev) => ({
+                                        ...prev,
+                                        enabled: true,
+                                        manualMode: 'auto',
+                                        startTime: p.startTime,
+                                        endTime: p.endTime,
+                                      }))
+                                    }
+                                    className={`px-2 py-0.5 rounded-lg border text-[10.5px] font-bold inline-flex items-center gap-1 cursor-pointer tactile ${
+                                      isPresetActive
+                                        ? 'bg-[var(--primary)] text-white border-[var(--primary)] shadow-xs'
+                                        : 'bg-white/85 dark:bg-slate-800/75 border-slate-200/90 dark:border-slate-700/80 text-[var(--text)]'
+                                    }`}
+                                  >
+                                    {isPresetActive && <Check className="w-2.5 h-2.5 stroke-[3]" />}
+                                    <span>{lang === 'bn' ? p.labelBn : p.labelEn}</span>
+                                  </button>
+                                );
+                              })}
                             </div>
 
                             <div className="grid grid-cols-2 gap-2">
@@ -1232,7 +1243,7 @@ export const SettingsPage: React.FC = () => {
             <span>{theme === 'dark' ? t('light_status') : t('dark_status')}</span>
           </button>
 
-          <div className="flex glass-sub rounded-full p-1">
+          <div className="flex bg-white/80 dark:bg-slate-800/75 border border-slate-200/90 dark:border-slate-700/80 rounded-full p-1">
             <button
               type="button"
               onClick={() => {
@@ -1240,7 +1251,9 @@ export const SettingsPage: React.FC = () => {
                 setLang('bn');
               }}
               className={`px-3 py-1.5 rounded-full text-xs font-bold cursor-pointer tactile ${
-                lang === 'bn' ? 'bg-[var(--primary)] text-white' : 'text-[var(--text-soft)]'
+                lang === 'bn'
+                  ? 'bg-[var(--primary)] text-white shadow-xs'
+                  : 'text-[var(--text-soft)] hover:text-[var(--text)]'
               }`}
             >
               বাংলা
@@ -1252,7 +1265,9 @@ export const SettingsPage: React.FC = () => {
                 setLang('en');
               }}
               className={`px-3 py-1.5 rounded-full text-xs font-bold cursor-pointer tactile ${
-                lang === 'en' ? 'bg-[var(--primary)] text-white' : 'text-[var(--text-soft)]'
+                lang === 'en'
+                  ? 'bg-[var(--primary)] text-white shadow-xs'
+                  : 'text-[var(--text-soft)] hover:text-[var(--text)]'
               }`}
             >
               EN
@@ -1399,8 +1414,14 @@ export const SettingsPage: React.FC = () => {
               <span>{t('delivery_management')}</span>
             </h2>
 
-            <label className="flex items-center justify-between gap-2 p-2.5 rounded-2xl glass-sub cursor-pointer">
-              <span className="text-xs font-semibold text-[var(--text)]">
+            <label
+              className={`flex items-center justify-between gap-2 p-2.5 rounded-2xl border cursor-pointer transition-colors ${
+                teamVisible
+                  ? 'bg-blue-500/12 border-[var(--primary)]/40 text-[var(--text)]'
+                  : 'glass-sub border-[var(--border-subtle)] text-[var(--text)]'
+              }`}
+            >
+              <span className="text-xs font-semibold">
                 {t('team_visibility')}
               </span>
               <input
@@ -1616,13 +1637,14 @@ export const SettingsPage: React.FC = () => {
                           key={sz.name}
                           type="button"
                           onClick={() => toggleSizeToken(newProdSizes, sz.name, setNewProdSizes)}
-                          className={`px-2 py-0.5 rounded-full text-[10.5px] font-bold cursor-pointer tactile ${
+                          className={`px-2 py-0.5 rounded-full border text-[10.5px] font-bold inline-flex items-center gap-1 cursor-pointer tactile ${
                             active
-                              ? 'bg-[var(--primary)] text-white'
-                              : 'glass-card text-[var(--text-soft)]'
+                              ? 'bg-[var(--primary)] text-white border-[var(--primary)] shadow-xs'
+                              : 'bg-white/85 dark:bg-slate-800/75 border-slate-200/90 dark:border-slate-700/80 text-[var(--text-soft)]'
                           }`}
                         >
-                          {sz.name}
+                          {active && <Check className="w-2.5 h-2.5 stroke-[3]" />}
+                          <span>{sz.name}</span>
                         </button>
                       );
                     })}
@@ -1843,13 +1865,14 @@ export const SettingsPage: React.FC = () => {
                                     onClick={() =>
                                       toggleSizeToken(editProdSizes, sz.name, setEditProdSizes)
                                     }
-                                    className={`px-2 py-0.5 rounded-full text-[10.5px] font-bold cursor-pointer tactile ${
+                                    className={`px-2 py-0.5 rounded-full border text-[10.5px] font-bold inline-flex items-center gap-1 cursor-pointer tactile ${
                                       active
-                                        ? 'bg-[var(--primary)] text-white'
-                                        : 'glass-sub text-[var(--text-soft)]'
+                                        ? 'bg-[var(--primary)] text-white border-[var(--primary)] shadow-xs'
+                                        : 'bg-white/85 dark:bg-slate-800/75 border-slate-200/90 dark:border-slate-700/80 text-[var(--text-soft)]'
                                     }`}
                                   >
-                                    {sz.name}
+                                    {active && <Check className="w-2.5 h-2.5 stroke-[3]" />}
+                                    <span>{sz.name}</span>
                                   </button>
                                 );
                               })}

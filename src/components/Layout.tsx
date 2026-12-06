@@ -356,7 +356,7 @@ export const Layout: React.FC = () => {
                   className={({ isActive }) =>
                     `flex flex-col items-center justify-center gap-0.5 py-1.5 px-1 rounded-full text-[10px] font-bold tactile ${
                       isActive
-                        ? 'bg-[var(--primary)]/16 text-[var(--primary)]'
+                        ? 'bg-[var(--primary)]/16 text-[var(--primary)] ring-1 ring-[var(--primary)]/25'
                         : 'text-[var(--text-soft)] hover:text-[var(--text)]'
                     }`
                   }
