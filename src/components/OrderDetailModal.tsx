@@ -1,4 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { AnimatePresence, motion } from 'motion/react';
 import {
   Phone,
   Copy,
@@ -17,6 +19,7 @@ import {
   ChevronDown,
   MessageSquareText,
   PhoneCall,
+  User,
 } from 'lucide-react';
 import type { Order, OrderStatus, PaymentStatus } from '@/types';
 import { useI18n, type Lang } from '@/i18n';
@@ -83,13 +86,36 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
   onClose,
   onEdit,
 }) => {
+  if (typeof document === 'undefined') return null;
+
+  return createPortal(
+    <AnimatePresence>
+      {order ? (
+        <OrderDetailSheet
+          key={order.id}
+          order={order}
+          onClose={onClose}
+          onEdit={onEdit}
+        />
+      ) : null}
+    </AnimatePresence>,
+    document.body,
+  );
+};
+
+const OrderDetailSheet: React.FC<{
+  order: Order;
+  onClose: () => void;
+  onEdit: (order: Order) => void;
+}> = ({ order, onClose, onEdit }) => {
   const { lang, t } = useI18n();
   const { showToast } = useToast();
   const updateStatus = useUpdateOrderStatus();
   const settlePayment = useSettleOrderPayment();
   const { data: events = [] } = useOrderEvents(order?.id);
 
-  const [msgLang, setMsgLang] = useState<Lang>(lang);
+  const [activeTab, setActiveTab] = useState<'status' | 'details' | 'messages'>('status');
+  const [msgLang, setMsgLang] = useState<Lang>('bn');
   const [advInput, setAdvInput] = useState<string>('0');
   const [advMethod, setAdvMethod] = useState<string>('cod');
   const [editingAdv, setEditingAdv] = useState(false);
@@ -104,11 +130,12 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
   const settlementRef = useRef<HTMLDivElement | null>(null);
   const cancelPickerRef = useRef<HTMLDivElement | null>(null);
 
-  // Reset drawer sub-states ONLY when switching to a different order ID or UI language
+  // Reset drawer sub-states ONLY when switching to a different order ID (always default message language to Bangla)
   useEffect(() => {
     if (!order) return;
     const bd = getPaymentBreakdown(order);
-    setMsgLang(lang);
+    setActiveTab('status');
+    setMsgLang('bn');
     setAdvInput(String(bd.advancePaid));
     setAdvMethod(order.advance_method || (bd.advancePaid === 0 ? 'cod' : ''));
     setShowCancelPicker(false);
@@ -117,7 +144,7 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
     setStatusError(null);
     setCodInput(String(bd.codCollected > 0 ? bd.codCollected : ''));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [order?.id, lang]);
+  }, [order?.id]);
 
   // Keep payment numeric inputs synced if server updates arrive while not actively editing
   useEffect(() => {
@@ -145,8 +172,6 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
       }, 40);
     }
   }, [showCancelPicker]);
-
-  if (!order) return null;
 
   const breakdown = getPaymentBreakdown(order);
   const { advancePaid, codCollected, dueAmount } = breakdown;
@@ -184,11 +209,12 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
     if (next === normalizedStatus) return;
 
     triggerHaptic('light');
+    setStatusError(null);
     updateStatus.mutate(
       {
         orderId: order.id,
         status: next,
-        expectedUpdatedAt: order.updated_at,
+        expectedUpdatedAt: order._offlinePending ? null : order.updated_at,
       },
       {
         onSuccess: () => {
@@ -214,7 +240,7 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
         orderId: order.id,
         status: 'order_cancelled',
         cancelReason: reasonLabel,
-        expectedUpdatedAt: order.updated_at,
+        expectedUpdatedAt: order._offlinePending ? null : order.updated_at,
       },
       {
         onSuccess: () => {
@@ -441,59 +467,79 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
   const partialDuePreview = Math.max(0, order.total - (advancePaid + partialCodPreview));
 
   return (
-    <div
-      className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-end sm:items-center justify-center"
+    <motion.div
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      exit={{ opacity: 0 }}
+      transition={{ duration: 0.15, ease: 'easeOut' }}
+      className="fixed inset-0 z-50 bg-black/45 backdrop-blur-sm flex items-end sm:items-center justify-center"
       onClick={onClose}
     >
-      <div
-        className="w-full max-w-xl glass-modal rounded-t-3xl sm:rounded-3xl p-4 sm:p-5 pb-[max(24px,env(safe-area-inset-bottom))] max-h-[92vh] overflow-y-auto relative space-y-3"
+      <motion.div
+        initial={{ opacity: 0, y: 18 }}
+        animate={{ opacity: 1, y: 0 }}
+        exit={{ opacity: 0, y: 14 }}
+        transition={{ duration: 0.17, ease: [0.22, 1, 0.36, 1] }}
+        className="w-full max-w-xl glass-modal rounded-t-3xl sm:rounded-3xl max-h-[92vh] flex flex-col overflow-hidden relative"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Top Handle & Close */}
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label={lang === 'bn' ? 'বন্ধ করুন' : 'Close'}
-          className="absolute top-3.5 right-3.5 w-8 h-8 rounded-full glass-sub flex items-center justify-center text-[var(--text-soft)] hover:text-[var(--text)] cursor-pointer tactile"
-        >
-          <X className="w-4 h-4" />
-        </button>
-
-        <div className="w-10 h-1 bg-[var(--border-strong)] rounded-full mx-auto -mt-1 sm:hidden" />
-
-        {/* Header */}
-        <div className="flex items-center gap-3 pr-9">
-          <div className="w-11 h-11 rounded-2xl bg-[var(--primary)]/14 text-[var(--primary)] font-extrabold text-lg flex items-center justify-center shrink-0">
-            {(order.name || '?').trim().charAt(0).toUpperCase()}
-          </div>
-          <div className="flex-1 min-w-0">
-            <div className="flex items-center gap-2 flex-wrap">
-              <span className="font-extrabold text-base text-[var(--text)] truncate">
-                {order.name}
-              </span>
-              <span className="text-xs font-extrabold text-[var(--primary)] tabular-nums shrink-0">
-                #{order.order_no}
-              </span>
+        {/* Pinned Top Handle, Customer Header & Close */}
+        <div className="px-4 sm:px-5 pt-2.5 pb-3 border-b border-[var(--border-subtle)] shrink-0 space-y-2">
+          <div className="w-10 h-1 bg-[var(--border-strong)] rounded-full mx-auto sm:hidden" />
+          <div className="flex items-start justify-between gap-2.5">
+            <div className="flex items-center gap-3 min-w-0 flex-1">
+              <div className="w-11 h-11 rounded-2xl bg-[var(--primary)]/14 text-[var(--primary)] font-extrabold text-lg flex items-center justify-center shrink-0">
+                {(order.name || '?').trim().charAt(0).toUpperCase()}
+              </div>
+              <div className="flex-1 min-w-0">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="font-extrabold text-base text-[var(--text)] truncate">
+                    {order.name}
+                  </span>
+                  <span className="text-xs font-extrabold text-[var(--primary)] tabular-nums shrink-0">
+                    {order.order_no > 0 ? `#${order.order_no}` : lang === 'bn' ? 'কিউ' : 'Queued'}
+                  </span>
+                </div>
+                <div className="text-[11.5px] text-[var(--text-soft)] flex flex-wrap items-center gap-x-1.5 gap-y-0.5 mt-0.5">
+                  <span className="tabular-nums">{formatDateTime(order.created_at, lang)}</span>
+                  <span>·</span>
+                  <span
+                    className="inline-flex items-center gap-1"
+                    title={getSourceLabel(order.source, lang)}
+                  >
+                    <SourceIcon source={order.source} className="w-3.5 h-3.5" />
+                    <span>{getSourceLabel(order.source, lang)}</span>
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5 flex-wrap mt-1">
+                  <span
+                    className={`px-2 py-0.5 rounded-full border text-[10.5px] font-bold shrink-0 whitespace-nowrap leading-tight ${statusMeta.pillClass}`}
+                  >
+                    {getOrderStatusLabel(normalizedStatus, lang)}
+                  </span>
+                  {order.created_by_name && (
+                    <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[var(--text-soft)] truncate max-w-[140px]">
+                      <User className="w-3 h-3 text-[var(--primary)] shrink-0" />
+                      <span className="truncate">{order.created_by_name}</span>
+                    </span>
+                  )}
+                </div>
+              </div>
             </div>
-            <div className="text-[11.5px] text-[var(--text-soft)] flex flex-wrap items-center gap-x-1.5 gap-y-0.5 mt-0.5">
-              <span>{formatDateTime(order.created_at, lang)}</span>
-              <span>·</span>
-              <span
-                className="inline-flex items-center gap-1"
-                title={getSourceLabel(order.source, lang)}
-              >
-                <SourceIcon source={order.source} className="w-3.5 h-3.5" />
-                {order.created_by_name && <span>· {order.created_by_name}</span>}
-              </span>
-            </div>
+
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label={lang === 'bn' ? 'বন্ধ করুন' : 'Close'}
+              className="w-9 h-9 rounded-full glass-sub flex items-center justify-center text-[var(--text-soft)] hover:text-[var(--text)] cursor-pointer tactile shrink-0"
+            >
+              <X className="w-4 h-4" />
+            </button>
           </div>
-          <span
-            className={`px-2.5 py-1 rounded-full border text-[11px] font-bold shrink-0 whitespace-nowrap ${statusMeta.pillClass}`}
-          >
-            {getOrderStatusLabel(normalizedStatus, lang)}
-          </span>
         </div>
 
+        {/* Scrollable Sheet Body */}
+        <div className="flex-1 overflow-y-auto overscroll-contain p-4 sm:p-5 pb-[max(24px,env(safe-area-inset-bottom))] space-y-3">
         {/* Top Quick Actions */}
         <div className="grid grid-cols-3 gap-2">
           <a
@@ -518,7 +564,7 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
           </button>
           <button
             type="button"
-            onClick={() => copy(buildOrderDetailsText(order, lang))}
+            onClick={() => copy(buildOrderDetailsText(order, 'bn'))}
             className="h-10 px-2.5 rounded-2xl bg-[var(--primary)]/12 text-[var(--primary)] border border-[var(--primary)]/25 font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer tactile"
           >
             <Copy className="w-3.5 h-3.5 shrink-0" />
@@ -526,702 +572,663 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
           </button>
         </div>
 
-        {/* Organized Order Status Control Card (No "Tap to change", Direct 1-Tap Steps) */}
-        <section className="rounded-2xl glass-card p-3.5 space-y-2.5">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <span className="text-[11px] font-extrabold uppercase tracking-wider text-[var(--text-soft)]">
-                {lang === 'bn' ? 'অর্ডার স্ট্যাটাস' : 'Order Status'}
-              </span>
-              {updateStatus.isPending && (
-                <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--primary)]" />
-              )}
-            </div>
-
-            {nextStepAction && (
+        {/* Clean 3-Tab Switcher */}
+        <div
+          role="tablist"
+          aria-label={lang === 'bn' ? 'অর্ডার সেকশন' : 'Order sections'}
+          className="p-1 rounded-2xl glass-sub grid grid-cols-3 gap-1"
+        >
+          {(
+            [
+              ['status', lang === 'bn' ? 'স্ট্যাটাস ও পেমেন্ট' : 'Status & Pay'],
+              ['details', lang === 'bn' ? 'তথ্য ও আইটেম' : 'Info & Items'],
+              ['messages', lang === 'bn' ? 'মেসেজ ও হিস্ট্রি' : 'Msg & Log'],
+            ] as const
+          ).map(([tabId, label]) => {
+            const active = activeTab === tabId;
+            return (
               <button
+                key={tabId}
                 type="button"
-                disabled={updateStatus.isPending}
-                onClick={() => handleStatusClick(nextStepAction.next)}
-                className={`h-8 px-3 rounded-xl text-[11.5px] font-bold inline-flex items-center gap-1 cursor-pointer tactile whitespace-nowrap disabled:opacity-60 ${nextStepAction.btnClass}`}
-              >
-                <span>{lang === 'bn' ? nextStepAction.labelBn : nextStepAction.labelEn}</span>
-                <ArrowRight className="w-3.5 h-3.5 shrink-0" />
-              </button>
-            )}
-          </div>
-
-          {statusError && (
-            <div className="p-2.5 rounded-xl bg-red-500/12 border border-red-500/30 text-[11.5px] font-semibold text-red-700 dark:text-red-300 flex items-start gap-2">
-              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-              <span className="flex-1 break-words">{statusError}</span>
-            </div>
-          )}
-
-          {/* Primary Lifecycle Flow */}
-          <div className="flex flex-wrap gap-1.5">
-            {PRIMARY_FLOW_STATUSES.map((slug) => {
-              const st = statusByValue.get(slug);
-              if (!st) return null;
-              const isActive = normalizedStatus === slug;
-              return (
-                <button
-                  key={slug}
-                  type="button"
-                  disabled={updateStatus.isPending}
-                  onClick={() => handleStatusClick(slug)}
-                  className={`h-8 px-2.5 rounded-xl border text-[11.5px] font-bold inline-flex items-center gap-1.5 cursor-pointer tactile whitespace-nowrap transition-colors ${
-                    isActive
-                      ? st.activeClass
-                      : 'glass-sub text-[var(--text)] border-[var(--border-subtle)] hover:border-[var(--border-strong)]'
-                  }`}
-                >
-                  {isActive ? (
-                    <Check className="w-3.5 h-3.5 shrink-0 stroke-[2.75]" />
-                  ) : (
-                    <span className={`w-2 h-2 rounded-full shrink-0 ${st.dotClass}`} />
-                  )}
-                  <span>{lang === 'bn' ? st.labelBn : st.labelEn}</span>
-                </button>
-              );
-            })}
-          </div>
-
-          {/* Secondary / Payment Hold & Exception States */}
-          <div className="pt-2 border-t border-dashed border-[var(--border-subtle)] space-y-1.5">
-            <div className="text-[10px] font-bold uppercase tracking-wider text-[var(--text-soft)]">
-              {lang === 'bn' ? 'অন্যান্য ও পেমেন্ট স্ট্যাটাস' : 'Hold, Return & Payment States'}
-            </div>
-            <div className="flex flex-wrap gap-1.5">
-              {SECONDARY_STATUSES.map((slug) => {
-                const st = statusByValue.get(slug);
-                if (!st) return null;
-                const isActive =
-                  normalizedStatus === slug || (slug === 'order_cancelled' && showCancelPicker);
-                return (
-                  <button
-                    key={slug}
-                    type="button"
-                    disabled={updateStatus.isPending}
-                    onClick={() => handleStatusClick(slug)}
-                    className={`h-7.5 px-2.5 rounded-xl border text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer tactile whitespace-nowrap transition-colors ${
-                      isActive
-                        ? st.activeClass
-                        : 'bg-transparent text-[var(--text-soft)] hover:text-[var(--text)] border-[var(--border-subtle)]'
-                    }`}
-                  >
-                    {isActive ? (
-                      <Check className="w-3 h-3 shrink-0 stroke-[2.75]" />
-                    ) : (
-                      <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${st.dotClass}`} />
-                    )}
-                    <span>{lang === 'bn' ? st.labelBn : st.labelEn}</span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Inline Cancel Reason Picker */}
-          {showCancelPicker && (
-            <div
-              ref={cancelPickerRef}
-              className="p-3 rounded-2xl bg-red-500/10 border border-red-500/30 space-y-2"
-            >
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-bold text-[var(--danger)]">
-                  {t('cancel_reason_title')}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setShowCancelPicker(false)}
-                  className="text-[11px] font-bold text-[var(--text-soft)] hover:text-[var(--text)] cursor-pointer"
-                >
-                  {t('cancel')}
-                </button>
-              </div>
-              <div className="grid grid-cols-2 gap-1.5">
-                {CANCEL_REASONS.map((r) => (
-                  <button
-                    key={r.id}
-                    type="button"
-                    onClick={() => handleConfirmCancel(t(r.key))}
-                    className="py-2 px-2.5 rounded-xl glass-card text-xs font-semibold text-[var(--text)] hover:bg-red-500/10 cursor-pointer tactile"
-                  >
-                    {t(r.key)}
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-        </section>
-
-        {/* Smart COD Settlement Confirmation Prompt */}
-        {settlementTrigger && (
-          <div
-            ref={settlementRef}
-            className="p-3.5 rounded-2xl glass-panel border-[var(--primary)]/40 ring-1 ring-[var(--primary)]/25 space-y-2.5"
-          >
-            <div className="flex items-start justify-between gap-2">
-              <div>
-                <div className="text-xs font-extrabold text-[var(--primary)]">
-                  {settlementTrigger === 'delivered'
-                    ? lang === 'bn'
-                      ? 'ডেলিভারি ও COD পেমেন্ট নিশ্চিত করুন'
-                      : 'Confirm Delivery & Payment Settlement'
-                    : lang === 'bn'
-                      ? 'পেমেন্ট সেটেলমেন্ট নিশ্চিত করুন'
-                      : 'Confirm Payment Settlement'}
-                </div>
-                <div className="text-[11px] text-[var(--text-soft)] tabular-nums mt-0.5">
-                  {lang === 'bn' ? 'সর্বমোট' : 'Total'}: {fmtBDT(order.total)} ·{' '}
-                  {lang === 'bn' ? 'অগ্রিম' : 'Advance'}: {fmtBDT(advancePaid)} ·{' '}
-                  <strong className="text-amber-600 dark:text-amber-400">
-                    {lang === 'bn' ? 'বাকি' : 'Due'}: {fmtBDT(dueAmount)}
-                  </strong>
-                </div>
-              </div>
-              <button
-                type="button"
+                role="tab"
+                aria-selected={active}
                 onClick={() => {
-                  setSettlementTrigger(null);
-                  setPartialModeOpen(false);
+                  triggerHaptic('light');
+                  setActiveTab(tabId);
                 }}
-                className="w-7 h-7 rounded-full glass-sub flex items-center justify-center text-[var(--text-soft)] cursor-pointer"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </div>
-
-            <div className="space-y-1.5">
-              <button
-                type="button"
-                onClick={handleSettleFullCod}
-                className="w-full py-2.5 px-3 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center justify-between gap-2 cursor-pointer tactile shadow-sm"
-              >
-                <span className="inline-flex items-center gap-1.5">
-                  <CheckCircle2 className="w-4 h-4 shrink-0" />
-                  <span>
-                    {lang === 'bn'
-                      ? `সম্পূর্ণ COD আদায় (${fmtBDT(Math.max(0, order.total - advancePaid))})`
-                      : `Full COD Collected (${fmtBDT(Math.max(0, order.total - advancePaid))})`}
-                  </span>
-                </span>
-                <span className="text-[10.5px] opacity-90 font-semibold">
-                  {lang === 'bn' ? 'বাকি ৳0' : 'Due ৳0'}
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setPartialModeOpen((v) => !v)}
-                className={`w-full py-2.5 px-3 rounded-2xl text-xs font-bold flex items-center justify-between gap-2 cursor-pointer tactile ${
-                  partialModeOpen
-                    ? 'bg-amber-500/20 border border-amber-500/45 text-amber-800 dark:text-amber-200'
-                    : 'glass-sub text-[var(--text)]'
+                className={`py-2 px-1.5 rounded-xl text-[11.5px] font-bold truncate cursor-pointer tactile transition-colors ${
+                  active
+                    ? 'bg-[var(--primary)] text-white shadow-xs'
+                    : 'text-[var(--text-soft)] hover:text-[var(--text)]'
                 }`}
               >
-                <span className="inline-flex items-center gap-1.5">
-                  <Banknote className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
-                  <span>
-                    {lang === 'bn' ? 'আংশিক টাকা আদায় হয়েছে' : 'Partial Payment Collected'}
-                  </span>
-                </span>
+                {label}
               </button>
+            );
+          })}
+        </div>
 
-              {partialModeOpen && (
-                <div className="p-2.5 rounded-2xl glass-sub space-y-2">
-                  <div className="flex items-center gap-2">
-                    <label className="text-[11px] font-semibold text-[var(--text-soft)] shrink-0">
-                      {lang === 'bn' ? 'COD আদায় (৳):' : 'COD Collected (৳):'}
-                    </label>
-                    <input
-                      type="number"
-                      min={0}
-                      max={Math.max(0, order.total - advancePaid)}
-                      value={codInput}
-                      onChange={(e) => setCodInput(e.target.value)}
-                      placeholder="0"
-                      className="flex-1 px-3 py-1.5 rounded-xl glass-input text-sm font-bold tabular-nums text-[var(--text)]"
-                    />
-                  </div>
-                  <div className="text-[11px] text-[var(--text-soft)] tabular-nums flex justify-between">
-                    <span>
-                      {lang === 'bn' ? 'অগ্রিম + COD:' : 'Advance + COD:'}{' '}
-                      <strong>{fmtBDT(advancePaid + partialCodPreview)}</strong>
-                    </span>
-                    <span>
-                      {lang === 'bn' ? 'নতুন বাকি:' : 'New Due:'}{' '}
-                      <strong className="text-amber-600 dark:text-amber-400">
-                        {fmtBDT(partialDuePreview)}
-                      </strong>
-                    </span>
-                  </div>
+        {activeTab === 'status' && (
+          <>
+            {/* Organized Order Status Control Card */}
+            <section className="rounded-2xl glass-card p-3.5 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span className="text-[11.5px] font-bold text-[var(--text-soft)]">
+                    {lang === 'bn' ? 'অর্ডার স্ট্যাটাস' : 'Order Status'}
+                  </span>
+                  {updateStatus.isPending && (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--primary)]" />
+                  )}
+                </div>
+
+                {nextStepAction && (
                   <button
                     type="button"
-                    onClick={handleSettlePartialCod}
-                    className="w-full py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold cursor-pointer tactile"
+                    onClick={() => handleStatusClick(nextStepAction.next)}
+                    className={`h-8 px-3 rounded-xl text-[11.5px] font-bold inline-flex items-center gap-1 cursor-pointer tactile whitespace-nowrap ${nextStepAction.btnClass}`}
                   >
-                    {lang === 'bn' ? 'আংশিক পেমেন্ট সেভ করুন' : 'Save Partial Collection'}
+                    <span>{lang === 'bn' ? nextStepAction.labelBn : nextStepAction.labelEn}</span>
+                    <ArrowRight className="w-3.5 h-3.5 shrink-0" />
                   </button>
+                )}
+              </div>
+
+              {statusError && (
+                <div className="p-2.5 rounded-xl bg-red-500/12 border border-red-500/30 text-[11.5px] font-semibold text-red-700 dark:text-red-300 flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span className="flex-1 break-words">{statusError}</span>
                 </div>
               )}
 
-              <button
-                type="button"
-                onClick={handleSettlePendingDelivery}
-                className="w-full py-2.5 px-3 rounded-2xl glass-sub text-[var(--text-soft)] hover:text-[var(--text)] text-xs font-bold flex items-center gap-1.5 cursor-pointer tactile"
-              >
-                <Clock className="w-4 h-4 text-[var(--text-soft)] shrink-0" />
-                <span>
-                  {lang === 'bn'
-                    ? 'বাকি / কুরিয়ার সেটেলমেন্ট পেন্ডিং'
-                    : 'Unpaid / Pending Settlement'}
-                </span>
-              </button>
-            </div>
-          </div>
-        )}
+              {/* Primary Lifecycle Flow */}
+              <div className="flex flex-wrap gap-1.5">
+                {PRIMARY_FLOW_STATUSES.map((slug) => {
+                  const st = statusByValue.get(slug);
+                  if (!st) return null;
+                  const isActive = normalizedStatus === slug;
+                  return (
+                    <button
+                      key={slug}
+                      type="button"
+                      onClick={() => handleStatusClick(slug)}
+                      className={`h-8 px-2.5 rounded-xl border text-[11.5px] font-bold inline-flex items-center gap-1.5 cursor-pointer tactile whitespace-nowrap transition-colors ${
+                        isActive
+                          ? st.activeClass
+                          : 'glass-sub text-[var(--text)] border-[var(--border-subtle)] hover:border-[var(--border-strong)]'
+                      }`}
+                    >
+                      {isActive ? (
+                        <Check className="w-3.5 h-3.5 shrink-0 stroke-[2.75]" />
+                      ) : (
+                        <span className={`w-2 h-2 rounded-full shrink-0 ${st.dotClass}`} />
+                      )}
+                      <span>{lang === 'bn' ? st.labelBn : st.labelEn}</span>
+                    </button>
+                  );
+                })}
+              </div>
 
-        {/* Customer Info Section */}
-        <section className="rounded-2xl glass-sub px-3.5 divide-y divide-dashed divide-[var(--border-subtle)] text-sm">
-          <div className="py-2.5 flex items-center gap-2">
-            <span className="w-20 text-xs font-semibold text-[var(--text-soft)] shrink-0">
-              {t('m_phone')}
-            </span>
-            <span className="flex-1 font-semibold tabular-nums text-[var(--text)] break-all">
-              {order.phone}
-            </span>
-            <button
-              type="button"
-              onClick={() => copy(order.phone)}
-              className="w-7 h-7 rounded-xl bg-[var(--primary)]/12 text-[var(--primary)] flex items-center justify-center cursor-pointer tactile"
-            >
-              <Copy className="w-3.5 h-3.5" />
-            </button>
-          </div>
-          <div className="py-2.5 flex items-start gap-2">
-            <span className="w-20 text-xs font-semibold text-[var(--text-soft)] shrink-0 pt-0.5">
-              {t('m_address')}
-            </span>
-            <span className="flex-1 text-xs leading-relaxed text-[var(--text)] break-words">
-              {order.address}
-            </span>
-            <button
-              type="button"
-              onClick={() => copy(order.address)}
-              className="w-7 h-7 rounded-xl bg-[var(--primary)]/12 text-[var(--primary)] flex items-center justify-center cursor-pointer tactile shrink-0"
-            >
-              <Copy className="w-3.5 h-3.5" />
-            </button>
-          </div>
-          <div className="py-2.5 flex items-center gap-2">
-            <span className="w-20 text-xs font-semibold text-[var(--text-soft)] shrink-0">
-              {t('m_delivery')}
-            </span>
-            <span className="text-xs font-medium text-[var(--text)]">
-              {order.location === 'inside' ? t('inside_dhaka') : t('outside_dhaka')}
-            </span>
-          </div>
-          {order.notes && (
-            <div className="py-2.5 flex items-start gap-2">
-              <span className="w-20 text-xs font-semibold text-[var(--text-soft)] shrink-0">
-                {t('m_notes')}
-              </span>
-              <span className="text-xs text-[var(--text)] whitespace-pre-wrap">{order.notes}</span>
-            </div>
-          )}
-          {order.receipt_link && (
-            <div className="py-2.5 flex items-center gap-2">
-              <span className="w-20 text-xs font-semibold text-[var(--text-soft)] shrink-0">
-                {t('m_receipt')}
-              </span>
-              <a
-                href={order.receipt_link}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="text-xs font-semibold text-[var(--primary)] underline inline-flex items-center gap-1"
-              >
-                <span>{t('receipt_view')}</span>
-                <ExternalLink className="w-3 h-3" />
-              </a>
-            </div>
-          )}
-          {normalizedStatus === 'order_cancelled' && order.cancel_reason && (
-            <div className="py-2.5 flex items-center gap-2">
-              <span className="w-20 text-xs font-semibold text-[var(--danger)] shrink-0">
-                {lang === 'bn' ? 'ক্যানসেল কারণ' : 'Cancel Reason'}
-              </span>
-              <span className="text-xs font-semibold text-[var(--danger)]">
-                {order.cancel_reason}
-              </span>
-            </div>
-          )}
-        </section>
+              {/* Secondary / Payment Hold & Exception States */}
+              <div className="pt-2 border-t border-dashed border-[var(--border-subtle)] space-y-1.5">
+                <div className="text-[11px] font-semibold text-[var(--text-soft)]">
+                  {lang === 'bn' ? 'অন্যান্য ও পেমেন্ট স্ট্যাটাস' : 'Hold, Return & Payment States'}
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {SECONDARY_STATUSES.map((slug) => {
+                    const st = statusByValue.get(slug);
+                    if (!st) return null;
+                    const isActive =
+                      normalizedStatus === slug || (slug === 'order_cancelled' && showCancelPicker);
+                    return (
+                      <button
+                        key={slug}
+                        type="button"
+                        onClick={() => handleStatusClick(slug)}
+                        className={`h-7.5 px-2.5 rounded-xl border text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer tactile whitespace-nowrap transition-colors ${
+                          isActive
+                            ? st.activeClass
+                            : 'bg-transparent text-[var(--text-soft)] hover:text-[var(--text)] border-[var(--border-subtle)]'
+                        }`}
+                      >
+                        {isActive ? (
+                          <Check className="w-3 h-3 shrink-0 stroke-[2.75]" />
+                        ) : (
+                          <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${st.dotClass}`} />
+                        )}
+                        <span>{lang === 'bn' ? st.labelBn : st.labelEn}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
 
-        {/* Items */}
-        <section className="rounded-2xl glass-sub px-3.5 py-2.5">
-          <div className="text-[11px] font-bold uppercase tracking-wider text-[var(--text-soft)] mb-1">
-            {t('order_items')}
-          </div>
-          <div className="divide-y divide-dashed divide-[var(--border-subtle)]">
-            {(order.items || []).map((it, idx) => {
-              const itemSub = getItemSubtotal(it);
-              const unitVal = Number(it.unit_price) || (it.qty > 0 ? itemSub / it.qty : 0);
-              return (
-                <div key={idx} className="py-2 flex items-center justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="text-xs font-semibold text-[var(--text)]">
-                      {it.name}
-                      {it.variant ? ` (${it.variant})` : ''}
-                      {it.kind === 'return' ? (
-                        <span className="ml-1.5 text-amber-600 dark:text-amber-400 font-bold">
-                          [{lang === 'bn' ? 'ফেরত' : 'Return'}]
-                        </span>
-                      ) : null}
-                    </div>
-                    <div className="text-[11px] text-[var(--text-soft)] tabular-nums">
-                      {it.short ? `${it.short} · ` : ''}
-                      {t('size')} {it.size} · {it.qty} × {fmtBDT(unitVal)}
-                    </div>
+              {/* Inline Cancel Reason Picker */}
+              {showCancelPicker && (
+                <div
+                  ref={cancelPickerRef}
+                  className="p-3 rounded-2xl bg-red-500/10 border border-red-500/30 space-y-2"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-[var(--danger)]">
+                      {t('cancel_reason_title')}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setShowCancelPicker(false)}
+                      className="text-[11px] font-bold text-[var(--text-soft)] hover:text-[var(--text)] cursor-pointer"
+                    >
+                      {t('cancel')}
+                    </button>
                   </div>
-                  <div
-                    className={`text-xs font-bold tabular-nums shrink-0 ${
-                      it.kind === 'return'
-                        ? 'text-amber-600 dark:text-amber-400'
-                        : 'text-[var(--primary)]'
-                    }`}
-                  >
-                    {it.kind === 'return' ? `− ${fmtBDT(itemSub)}` : fmtBDT(itemSub)}
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {CANCEL_REASONS.map((r) => (
+                      <button
+                        key={r.id}
+                        type="button"
+                        onClick={() => handleConfirmCancel(t(r.key))}
+                        className="py-2 px-2.5 rounded-xl glass-card text-xs font-semibold text-[var(--text)] hover:bg-red-500/10 cursor-pointer tactile"
+                      >
+                        {t(r.key)}
+                      </button>
+                    ))}
                   </div>
                 </div>
-              );
-            })}
-          </div>
-        </section>
+              )}
+            </section>
 
-        {/* Complete Real-Time Payment & COD Accounting Breakdown */}
-        <section className="rounded-2xl glass-card p-3.5 space-y-2 text-sm">
-          {order.is_exchange && exchangeBreakdown ? (
-            <>
-              {(exchangeBreakdown.sendTotal > 0 || exchangeBreakdown.returnTotal > 0) && (
-                <>
-                  <div className="flex justify-between text-xs text-[var(--text-soft)]">
-                    <span>{lang === 'bn' ? 'নতুন পণ্যের মূল্য' : 'New Items Total'}</span>
-                    <span className="tabular-nums font-semibold text-[var(--text)]">
-                      {fmtBDT(exchangeBreakdown.sendTotal)}
-                    </span>
+            {/* Smart COD Settlement Confirmation Prompt */}
+            {settlementTrigger && (
+              <div
+                ref={settlementRef}
+                className="p-3.5 rounded-2xl glass-panel border-[var(--primary)]/40 ring-1 ring-[var(--primary)]/25 space-y-2.5"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-extrabold text-[var(--primary)]">
+                      {settlementTrigger === 'delivered'
+                        ? lang === 'bn'
+                          ? 'ডেলিভারি ও COD পেমেন্ট নিশ্চিত করুন'
+                          : 'Confirm Delivery & Payment Settlement'
+                        : lang === 'bn'
+                          ? 'পেমেন্ট সেটেলমেন্ট নিশ্চিত করুন'
+                          : 'Confirm Payment Settlement'}
+                    </div>
+                    <div className="text-[11px] text-[var(--text-soft)] tabular-nums mt-0.5">
+                      {lang === 'bn' ? 'সর্বমোট' : 'Total'}: {fmtBDT(order.total)} ·{' '}
+                      {lang === 'bn' ? 'অগ্রিম' : 'Advance'}: {fmtBDT(advancePaid)} ·{' '}
+                      <strong className="text-amber-600 dark:text-amber-400">
+                        {lang === 'bn' ? 'বাকি' : 'Due'}: {fmtBDT(dueAmount)}
+                      </strong>
+                    </div>
                   </div>
-                  <div className="flex justify-between text-xs text-amber-700 dark:text-amber-400">
-                    <span>{lang === 'bn' ? 'ফেরত পণ্যের মূল্য' : 'Returned Items Total'}</span>
-                    <span className="tabular-nums font-semibold">
-                      − {fmtBDT(exchangeBreakdown.returnTotal)}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSettlementTrigger(null);
+                      setPartialModeOpen(false);
+                    }}
+                    className="w-7 h-7 rounded-full glass-sub flex items-center justify-center text-[var(--text-soft)] cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+
+                <div className="space-y-1.5">
+                  <button
+                    type="button"
+                    onClick={handleSettleFullCod}
+                    className="w-full py-2.5 px-3 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center justify-between gap-2 cursor-pointer tactile shadow-sm"
+                  >
+                    <span className="inline-flex items-center gap-1.5">
+                      <CheckCircle2 className="w-4 h-4 shrink-0" />
+                      <span>
+                        {lang === 'bn'
+                          ? `সম্পূর্ণ COD আদায় (${fmtBDT(Math.max(0, order.total - advancePaid))})`
+                          : `Full COD Collected (${fmtBDT(Math.max(0, order.total - advancePaid))})`}
+                      </span>
+                    </span>
+                    <span className="text-[10.5px] opacity-90 font-semibold">
+                      {lang === 'bn' ? 'বাকি ৳0' : 'Due ৳0'}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setPartialModeOpen((v) => !v)}
+                    className={`w-full py-2.5 px-3 rounded-2xl text-xs font-bold flex items-center justify-between gap-2 cursor-pointer tactile ${
+                      partialModeOpen
+                        ? 'bg-amber-500/20 border border-amber-500/45 text-amber-800 dark:text-amber-200'
+                        : 'glass-sub text-[var(--text)]'
+                    }`}
+                  >
+                    <span className="inline-flex items-center gap-1.5">
+                      <Banknote className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                      <span>
+                        {lang === 'bn' ? 'আংশিক টাকা আদায় হয়েছে' : 'Partial Payment Collected'}
+                      </span>
+                    </span>
+                  </button>
+
+                  {partialModeOpen && (
+                    <div className="p-2.5 rounded-2xl glass-sub space-y-2">
+                      <div className="flex items-center gap-2">
+                        <label className="text-[11px] font-semibold text-[var(--text-soft)] shrink-0">
+                          {lang === 'bn' ? 'COD আদায় (৳):' : 'COD Collected (৳):'}
+                        </label>
+                        <input
+                          type="number"
+                          min={0}
+                          max={Math.max(0, order.total - advancePaid)}
+                          value={codInput}
+                          onChange={(e) => setCodInput(e.target.value)}
+                          placeholder="0"
+                          className="flex-1 px-3 py-1.5 rounded-xl glass-input text-sm font-bold tabular-nums text-[var(--text)]"
+                        />
+                      </div>
+                      <div className="text-[11px] text-[var(--text-soft)] tabular-nums flex justify-between">
+                        <span>
+                          {lang === 'bn' ? 'অগ্রিম + COD:' : 'Advance + COD:'}{' '}
+                          <strong>{fmtBDT(advancePaid + partialCodPreview)}</strong>
+                        </span>
+                        <span>
+                          {lang === 'bn' ? 'নতুন বাকি:' : 'New Due:'}{' '}
+                          <strong className="text-amber-600 dark:text-amber-400">
+                            {fmtBDT(partialDuePreview)}
+                          </strong>
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={handleSettlePartialCod}
+                        className="w-full py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold cursor-pointer tactile"
+                      >
+                        {lang === 'bn' ? 'আংশিক পেমেন্ট সেভ করুন' : 'Save Partial Collection'}
+                      </button>
+                    </div>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={handleSettlePendingDelivery}
+                    className="w-full py-2.5 px-3 rounded-2xl glass-sub text-[var(--text-soft)] hover:text-[var(--text)] text-xs font-bold flex items-center gap-1.5 cursor-pointer tactile"
+                  >
+                    <Clock className="w-4 h-4 text-[var(--text-soft)] shrink-0" />
+                    <span>
+                      {lang === 'bn'
+                        ? 'বাকি / কুরিয়ার সেটেলমেন্ট পেন্ডিং'
+                        : 'Unpaid / Pending Settlement'}
+                    </span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Payment & Advance Control Card */}
+            <section className="rounded-2xl glass-card p-3.5 space-y-2 text-sm">
+              <div className="flex justify-between items-center font-bold text-sm text-[var(--primary)]">
+                <span>{t('grand_total')}</span>
+                <span className="tabular-nums text-base">{fmtBDT(order.total)}</span>
+              </div>
+
+              {/* Separated Advance Paid (editable inline) */}
+              <div className="pt-2 border-t border-dashed border-[var(--border-subtle)] flex items-center justify-between gap-2 text-xs">
+                <span className="text-[var(--text-soft)] font-semibold">
+                  {lang === 'bn' ? 'অগ্রিম (Advance)' : 'Advance Paid'}
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <span className="text-[var(--text-soft)]">৳</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={order.total}
+                    value={advInput}
+                    onFocus={() => setEditingAdv(true)}
+                    onChange={(e) => setAdvInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.currentTarget.blur();
+                      }
+                    }}
+                    onBlur={() => handleAdvanceSave(advInput, advMethod)}
+                    className="w-20 px-2 py-1 rounded-xl glass-input text-right font-bold tabular-nums text-[var(--text)]"
+                  />
+                  <PortalSelect
+                    compact
+                    menuMinWidth={185}
+                    value={advMethod}
+                    ariaLabel={t('payment_method')}
+                    onChange={(nextM) => {
+                      setAdvMethod(nextM);
+                      handleAdvanceSave(advInput, nextM);
+                    }}
+                    options={[
+                      {
+                        value: 'cod',
+                        label: 'COD',
+                        dotClass: 'bg-amber-500',
+                        activeBgClass: 'bg-amber-50 dark:bg-amber-500/20',
+                        activeTextClass: 'text-amber-800 dark:text-amber-200',
+                        checkClass: 'text-amber-600 dark:text-amber-400',
+                      },
+                      {
+                        value: 'bkash',
+                        label: 'bKash',
+                        dotClass: 'bg-pink-600',
+                        activeBgClass: 'bg-pink-50 dark:bg-pink-500/20',
+                        activeTextClass: 'text-pink-800 dark:text-pink-200',
+                        checkClass: 'text-pink-600 dark:text-pink-400',
+                      },
+                      {
+                        value: 'nagad',
+                        label: 'Nagad',
+                        dotClass: 'bg-orange-500',
+                        activeBgClass: 'bg-orange-50 dark:bg-orange-500/20',
+                        activeTextClass: 'text-orange-800 dark:text-orange-200',
+                        checkClass: 'text-orange-600 dark:text-orange-400',
+                      },
+                      {
+                        value: 'rocket',
+                        label: 'Rocket',
+                        dotClass: 'bg-purple-600',
+                        activeBgClass: 'bg-purple-50 dark:bg-purple-500/20',
+                        activeTextClass: 'text-purple-800 dark:text-purple-200',
+                        checkClass: 'text-purple-600 dark:text-purple-400',
+                      },
+                      {
+                        value: 'bank',
+                        label: 'Bank',
+                        dotClass: 'bg-blue-600',
+                        activeBgClass: 'bg-blue-50 dark:bg-blue-500/20',
+                        activeTextClass: 'text-blue-800 dark:text-blue-200',
+                        checkClass: 'text-blue-600 dark:text-blue-400',
+                      },
+                      {
+                        value: 'cash',
+                        label: 'Cash',
+                        dotClass: 'bg-emerald-600',
+                        activeBgClass: 'bg-emerald-50 dark:bg-emerald-500/20',
+                        activeTextClass: 'text-emerald-800 dark:text-emerald-200',
+                        checkClass: 'text-emerald-600 dark:text-emerald-400',
+                      },
+                    ]}
+                  />
+                </div>
+              </div>
+
+              <div className="flex justify-between text-xs">
+                <span className="text-[var(--text-soft)] font-semibold">
+                  {lang === 'bn' ? 'COD আদায় (ডেলিভারিতে)' : 'COD Collected'}
+                </span>
+                <span className="tabular-nums font-bold text-emerald-600 dark:text-emerald-400">
+                  {fmtBDT(codCollected)}
+                </span>
+              </div>
+
+              <div className="flex justify-between pt-1.5 border-t border-dashed border-[var(--border-subtle)] text-xs font-extrabold">
+                <span className="text-[var(--text)]">
+                  {lang === 'bn' ? 'বাকি টাকা (Remaining Due)' : 'Remaining Due'}
+                </span>
+                <span
+                  className={`tabular-nums ${
+                    dueAmount > 0 ? 'text-amber-600 dark:text-amber-400' : 'text-emerald-600 dark:text-emerald-400'
+                  }`}
+                >
+                  {dueAmount > 0 ? fmtBDT(dueAmount) : `৳0 · ${t('fully_paid')}`}
+                </span>
+              </div>
+
+              {/* Segmented Payment Status Control */}
+              <div className="pt-1.5">
+                <div className="p-1 rounded-2xl glass-sub grid grid-cols-3 gap-1">
+                  {(['unpaid', 'partial', 'paid'] as PaymentStatus[]).map((ps) => {
+                    const active = order.payment_status === ps;
+                    return (
+                      <button
+                        key={ps}
+                        type="button"
+                        onClick={() => handlePaymentStatus(ps)}
+                        className={`py-2 rounded-xl text-xs font-bold cursor-pointer tactile ${
+                          active
+                            ? ps === 'paid'
+                              ? 'bg-emerald-600 text-white shadow-xs'
+                              : ps === 'partial'
+                                ? 'bg-amber-500 text-white shadow-xs'
+                                : 'bg-red-600 text-white shadow-xs'
+                            : 'text-[var(--text-soft)] hover:text-[var(--text)]'
+                        }`}
+                      >
+                        {t(`pay_${ps}`)}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </section>
+          </>
+        )}
+
+        {activeTab === 'details' && (
+          <>
+            {/* Customer Info Section */}
+            <section className="rounded-2xl glass-sub px-3.5 divide-y divide-dashed divide-[var(--border-subtle)] text-sm">
+              <div className="py-2.5 flex items-center gap-2">
+                <span className="w-20 text-xs font-semibold text-[var(--text-soft)] shrink-0">
+                  {t('m_phone')}
+                </span>
+                <span className="flex-1 font-semibold tabular-nums text-[var(--text)] break-all">
+                  {order.phone}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => copy(order.phone)}
+                  className="w-7 h-7 rounded-xl bg-[var(--primary)]/12 text-[var(--primary)] flex items-center justify-center cursor-pointer tactile"
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                </button>
+              </div>
+              <div className="py-2.5 flex items-start gap-2">
+                <span className="w-20 text-xs font-semibold text-[var(--text-soft)] shrink-0 pt-0.5">
+                  {t('m_address')}
+                </span>
+                <span className="flex-1 text-xs leading-relaxed text-[var(--text)] break-words">
+                  {order.address}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => copy(order.address)}
+                  className="w-7 h-7 rounded-xl bg-[var(--primary)]/12 text-[var(--primary)] flex items-center justify-center cursor-pointer tactile shrink-0"
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                </button>
+              </div>
+              <div className="py-2.5 flex items-center gap-2">
+                <span className="w-20 text-xs font-semibold text-[var(--text-soft)] shrink-0">
+                  {t('m_delivery')}
+                </span>
+                <span className="text-xs font-medium text-[var(--text)]">
+                  {order.location === 'inside' ? t('inside_dhaka') : t('outside_dhaka')}
+                </span>
+              </div>
+              {order.notes && (
+                <div className="py-2.5 flex items-start gap-2">
+                  <span className="w-20 text-xs font-semibold text-[var(--text-soft)] shrink-0">
+                    {t('m_notes')}
+                  </span>
+                  <span className="text-xs text-[var(--text)] whitespace-pre-wrap">{order.notes}</span>
+                </div>
+              )}
+              {order.receipt_link && (
+                <div className="py-2.5 flex items-center gap-2">
+                  <span className="w-20 text-xs font-semibold text-[var(--text-soft)] shrink-0">
+                    {t('m_receipt')}
+                  </span>
+                  <a
+                    href={order.receipt_link}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-xs font-semibold text-[var(--primary)] underline inline-flex items-center gap-1"
+                  >
+                    <span>{t('receipt_view')}</span>
+                    <ExternalLink className="w-3 h-3" />
+                  </a>
+                </div>
+              )}
+              {normalizedStatus === 'order_cancelled' && order.cancel_reason && (
+                <div className="py-2.5 flex items-center gap-2">
+                  <span className="w-20 text-xs font-semibold text-[var(--danger)] shrink-0">
+                    {lang === 'bn' ? 'ক্যানসেল কারণ' : 'Cancel Reason'}
+                  </span>
+                  <span className="text-xs font-semibold text-[var(--danger)]">
+                    {order.cancel_reason}
+                  </span>
+                </div>
+              )}
+            </section>
+
+            {/* Items */}
+            <section className="rounded-2xl glass-sub px-3.5 py-2.5">
+              <div className="text-[11.5px] font-bold text-[var(--text-soft)] mb-1">
+                {t('order_items')}
+              </div>
+              <div className="divide-y divide-dashed divide-[var(--border-subtle)]">
+                {(order.items || []).map((it, idx) => {
+                  const itemSub = getItemSubtotal(it);
+                  const unitVal = Number(it.unit_price) || (it.qty > 0 ? itemSub / it.qty : 0);
+                  return (
+                    <div key={idx} className="py-2 flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-[var(--text)]">
+                          {it.name}
+                          {it.variant ? ` (${it.variant})` : ''}
+                          {it.kind === 'return' ? (
+                            <span className="ml-1.5 text-amber-600 dark:text-amber-400 font-bold">
+                              [{lang === 'bn' ? 'ফেরত' : 'Return'}]
+                            </span>
+                          ) : null}
+                        </div>
+                        <div className="text-[11px] text-[var(--text-soft)] tabular-nums">
+                          {it.short ? `${it.short} · ` : ''}
+                          {t('size')} {it.size} · {it.qty} × {fmtBDT(unitVal)}
+                        </div>
+                      </div>
+                      <div
+                        className={`text-xs font-bold tabular-nums shrink-0 ${
+                          it.kind === 'return'
+                            ? 'text-amber-600 dark:text-amber-400'
+                            : 'text-[var(--primary)]'
+                        }`}
+                      >
+                        {it.kind === 'return' ? `− ${fmtBDT(itemSub)}` : fmtBDT(itemSub)}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+
+            {/* Financial Summary */}
+            <section className="rounded-2xl glass-card p-3.5 space-y-2 text-sm">
+              {order.is_exchange && exchangeBreakdown ? (
+                <>
+                  {(exchangeBreakdown.sendTotal > 0 || exchangeBreakdown.returnTotal > 0) && (
+                    <>
+                      <div className="flex justify-between text-xs text-[var(--text-soft)]">
+                        <span>{lang === 'bn' ? 'নতুন পণ্যের মূল্য' : 'New Items Total'}</span>
+                        <span className="tabular-nums font-semibold text-[var(--text)]">
+                          {fmtBDT(exchangeBreakdown.sendTotal)}
+                        </span>
+                      </div>
+                      <div className="flex justify-between text-xs text-amber-700 dark:text-amber-400">
+                        <span>{lang === 'bn' ? 'ফেরত পণ্যের মূল্য' : 'Returned Items Total'}</span>
+                        <span className="tabular-nums font-semibold">
+                          − {fmtBDT(exchangeBreakdown.returnTotal)}
+                        </span>
+                      </div>
+                    </>
+                  )}
+                  <div className="flex justify-between text-xs text-[var(--text-soft)]">
+                    <span>{lang === 'bn' ? 'মূল্যের পার্থক্য' : 'Price Difference'}</span>
+                    <span className="tabular-nums font-bold text-[var(--primary)]">
+                      {order.product_total > 0
+                        ? fmtBDT(order.product_total)
+                        : lang === 'bn'
+                          ? '৳0 (সমান মূল্য)'
+                          : '৳0 (Equal Price)'}
                     </span>
                   </div>
                 </>
+              ) : (
+                <div className="flex justify-between text-xs text-[var(--text-soft)]">
+                  <span>{t('product_total')}</span>
+                  <span className="tabular-nums font-semibold text-[var(--text)]">
+                    {fmtBDT(order.product_total)}
+                  </span>
+                </div>
               )}
               <div className="flex justify-between text-xs text-[var(--text-soft)]">
-                <span>{lang === 'bn' ? 'মূল্যের পার্থক্য' : 'Price Difference'}</span>
-                <span className="tabular-nums font-bold text-[var(--primary)]">
-                  {order.product_total > 0
-                    ? fmtBDT(order.product_total)
-                    : lang === 'bn'
-                      ? '৳0 (সমান মূল্য)'
-                      : '৳0 (Equal Price)'}
+                <span>{t('delivery_charge')}</span>
+                <span className="tabular-nums font-semibold text-[var(--text)]">
+                  {order.is_free_delivery ? t('free_delivery') : fmtBDT(order.delivery_charge)}
                 </span>
               </div>
-            </>
-          ) : (
-            <div className="flex justify-between text-xs text-[var(--text-soft)]">
-              <span>{t('product_total')}</span>
-              <span className="tabular-nums font-semibold text-[var(--text)]">
-                {fmtBDT(order.product_total)}
-              </span>
-            </div>
-          )}
-          <div className="flex justify-between text-xs text-[var(--text-soft)]">
-            <span>{t('delivery_charge')}</span>
-            <span className="tabular-nums font-semibold text-[var(--text)]">
-              {order.is_free_delivery ? t('free_delivery') : fmtBDT(order.delivery_charge)}
-            </span>
-          </div>
-          {order.discount > 0 && (
-            <div className="flex justify-between text-xs text-emerald-600">
-              <span>{t('discount')}</span>
-              <span className="tabular-nums font-semibold">− {fmtBDT(order.discount)}</span>
-            </div>
-          )}
-          <div className="flex justify-between pt-2 border-t border-dashed border-[var(--border-strong)] font-bold text-base text-[var(--primary)]">
-            <span>{t('grand_total')}</span>
-            <span className="tabular-nums">{fmtBDT(order.total)}</span>
-          </div>
+              {order.discount > 0 && (
+                <div className="flex justify-between text-xs text-emerald-600">
+                  <span>{t('discount')}</span>
+                  <span className="tabular-nums font-semibold">− {fmtBDT(order.discount)}</span>
+                </div>
+              )}
+              <div className="flex justify-between pt-2 border-t border-dashed border-[var(--border-strong)] font-bold text-base text-[var(--primary)]">
+                <span>{t('grand_total')}</span>
+                <span className="tabular-nums">{fmtBDT(order.total)}</span>
+              </div>
+              {order.advance_method && (
+                <div className="flex justify-between text-[11px] text-[var(--text-soft)]">
+                  <span>{t('payment_method')}</span>
+                  <span className="font-semibold text-[var(--text)]">
+                    {capitalizeMethod(order.advance_method)}
+                  </span>
+                </div>
+              )}
+            </section>
+          </>
+        )}
 
-          {/* Separated Advance Paid (editable inline) */}
-          <div className="pt-2 border-t border-dashed border-[var(--border-subtle)] flex items-center justify-between gap-2 text-xs">
-            <span className="text-[var(--text-soft)] font-semibold">
-              {lang === 'bn' ? 'অগ্রিম পরিশোধ (Advance)' : 'Advance Paid'}
-            </span>
-            <div className="flex items-center gap-1.5">
-              <span className="text-[var(--text-soft)]">৳</span>
-              <input
-                type="number"
-                min={0}
-                max={order.total}
-                value={advInput}
-                onFocus={() => setEditingAdv(true)}
-                onChange={(e) => setAdvInput(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.currentTarget.blur();
-                  }
-                }}
-                onBlur={() => handleAdvanceSave(advInput, advMethod)}
-                className="w-20 px-2 py-1 rounded-xl glass-input text-right font-bold tabular-nums text-[var(--text)]"
-              />
-              <PortalSelect
-                compact
-                menuMinWidth={185}
-                value={advMethod}
-                ariaLabel={t('payment_method')}
-                onChange={(nextM) => {
-                  setAdvMethod(nextM);
-                  handleAdvanceSave(advInput, nextM);
-                }}
-                options={[
-                  {
-                    value: 'cod',
-                    label: 'COD',
-                    dotClass: 'bg-amber-500',
-                    activeBgClass: 'bg-amber-50 dark:bg-amber-500/20',
-                    activeTextClass: 'text-amber-800 dark:text-amber-200',
-                    checkClass: 'text-amber-600 dark:text-amber-400',
-                  },
-                  {
-                    value: 'bkash',
-                    label: 'bKash',
-                    dotClass: 'bg-pink-600',
-                    activeBgClass: 'bg-pink-50 dark:bg-pink-500/20',
-                    activeTextClass: 'text-pink-800 dark:text-pink-200',
-                    checkClass: 'text-pink-600 dark:text-pink-400',
-                  },
-                  {
-                    value: 'nagad',
-                    label: 'Nagad',
-                    dotClass: 'bg-orange-500',
-                    activeBgClass: 'bg-orange-50 dark:bg-orange-500/20',
-                    activeTextClass: 'text-orange-800 dark:text-orange-200',
-                    checkClass: 'text-orange-600 dark:text-orange-400',
-                  },
-                  {
-                    value: 'rocket',
-                    label: 'Rocket',
-                    dotClass: 'bg-purple-600',
-                    activeBgClass: 'bg-purple-50 dark:bg-purple-500/20',
-                    activeTextClass: 'text-purple-800 dark:text-purple-200',
-                    checkClass: 'text-purple-600 dark:text-purple-400',
-                  },
-                  {
-                    value: 'bank',
-                    label: 'Bank',
-                    dotClass: 'bg-blue-600',
-                    activeBgClass: 'bg-blue-50 dark:bg-blue-500/20',
-                    activeTextClass: 'text-blue-800 dark:text-blue-200',
-                    checkClass: 'text-blue-600 dark:text-blue-400',
-                  },
-                  {
-                    value: 'cash',
-                    label: 'Cash',
-                    dotClass: 'bg-emerald-600',
-                    activeBgClass: 'bg-emerald-50 dark:bg-emerald-500/20',
-                    activeTextClass: 'text-emerald-800 dark:text-emerald-200',
-                    checkClass: 'text-emerald-600 dark:text-emerald-400',
-                  },
-                ]}
-              />
-            </div>
-          </div>
-
-          <div className="flex justify-between text-xs">
-            <span className="text-[var(--text-soft)] font-semibold">
-              {lang === 'bn' ? 'COD আদায় (ডেলিভারিতে)' : 'COD Collected'}
-            </span>
-            <span className="tabular-nums font-bold text-emerald-600 dark:text-emerald-400">
-              {fmtBDT(codCollected)}
-            </span>
-          </div>
-
-          <div className="flex justify-between pt-1.5 border-t border-dashed border-[var(--border-subtle)] text-xs font-extrabold">
-            <span className="text-[var(--text)]">
-              {lang === 'bn' ? 'বাকি টাকা (Remaining Due)' : 'Remaining Due'}
-            </span>
-            <span
-              className={`tabular-nums ${
-                dueAmount > 0 ? 'text-amber-600 dark:text-amber-400' : 'text-emerald-600 dark:text-emerald-400'
-              }`}
-            >
-              {dueAmount > 0 ? fmtBDT(dueAmount) : `৳0 · ${t('fully_paid')}`}
-            </span>
-          </div>
-
-          {order.advance_method && (
-            <div className="flex justify-between text-[11px] text-[var(--text-soft)]">
-              <span>{t('payment_method')}</span>
-              <span className="font-semibold text-[var(--text)]">
-                {capitalizeMethod(order.advance_method)}
-              </span>
-            </div>
-          )}
-
-          {/* Segmented Payment Status Control */}
-          <div className="pt-2">
-            <div className="p-1 rounded-2xl glass-sub grid grid-cols-3 gap-1">
-              {(['unpaid', 'partial', 'paid'] as PaymentStatus[]).map((ps) => {
-                const active = order.payment_status === ps;
-                return (
+        {activeTab === 'messages' && (
+          <div className="space-y-2.5">
+            {/* Confirmation Message Card — directly expanded in Messages Tab */}
+            <section className="rounded-2xl glass-card p-3.5 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[var(--primary)]">
+                  <MessageSquareText className="w-3.5 h-3.5" />
+                  <span>{t('call_msg_section')}</span>
+                </span>
+                <div className="flex gap-1 p-0.5 glass-sub rounded-xl">
                   <button
-                    key={ps}
                     type="button"
-                    onClick={() => handlePaymentStatus(ps)}
-                    className={`py-2 rounded-xl text-xs font-bold cursor-pointer tactile ${
-                      active
-                        ? ps === 'paid'
-                          ? 'bg-emerald-600 text-white shadow-xs'
-                          : ps === 'partial'
-                            ? 'bg-amber-500 text-white shadow-xs'
-                            : 'bg-red-600 text-white shadow-xs'
-                        : 'text-[var(--text-soft)] hover:text-[var(--text)]'
+                    onClick={() => setMsgLang('bn')}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold cursor-pointer ${
+                      msgLang === 'bn' ? 'bg-[var(--primary)] text-white' : 'text-[var(--text-soft)]'
                     }`}
                   >
-                    {t(`pay_${ps}`)}
+                    বাংলা
                   </button>
-                );
-              })}
-            </div>
-          </div>
-        </section>
-
-        {/* Accordions */}
-        <div className="space-y-2">
-          <details className="group rounded-2xl glass-sub px-3.5 py-2">
-            <summary className="text-xs font-bold text-[var(--primary)] cursor-pointer flex items-center justify-between gap-2 py-1 list-none">
-              <span className="inline-flex items-center gap-1.5">
-                <History className="w-3.5 h-3.5" />
-                <span>{t('order_history')}</span>
-              </span>
-              <ChevronDown className="w-3.5 h-3.5 transition-transform group-open:rotate-180" />
-            </summary>
-            <div className="pt-2 space-y-1.5 max-h-40 overflow-y-auto text-[11.5px]">
-              {events.length === 0 ? (
-                <div className="text-[var(--text-soft)] py-1">
-                  {lang === 'bn' ? 'কোনো ইতিহাস নেই' : 'No history yet'}
+                  <button
+                    type="button"
+                    onClick={() => setMsgLang('en')}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold cursor-pointer ${
+                      msgLang === 'en' ? 'bg-[var(--primary)] text-white' : 'text-[var(--text-soft)]'
+                    }`}
+                  >
+                    English
+                  </button>
                 </div>
-              ) : (
-                events.map((ev) => {
-                  const actionLabels: Record<string, string> =
-                    lang === 'bn'
-                      ? {
-                          created: 'অর্ডার তৈরি হয়েছে',
-                          updated: 'অর্ডার আপডেট হয়েছে',
-                          status_changed: 'স্ট্যাটাস পরিবর্তন হয়েছে',
-                          payment_settled: 'পেমেন্ট সেটেল হয়েছে',
-                          payment_changed: 'পেমেন্ট পরিবর্তন হয়েছে',
-                          soft_deleted: 'অর্ডার ডিলিট হয়েছে',
-                          restored: 'অর্ডার রিস্টোর হয়েছে',
-                        }
-                      : {
-                          created: 'Order created',
-                          updated: 'Order updated',
-                          status_changed: 'Status changed',
-                          payment_settled: 'Payment settled',
-                          payment_changed: 'Payment updated',
-                          soft_deleted: 'Order deleted',
-                          restored: 'Order restored',
-                        };
-                  const actionLabel = actionLabels[ev.action] || ev.action;
-                  const detailEntries = ev.detail ? Object.entries(ev.detail) : [];
-                  return (
-                    <div
-                      key={ev.id}
-                      className="flex items-start justify-between gap-2 py-1 border-t border-dashed border-[var(--border-subtle)]"
-                    >
-                      <div>
-                        <span className="font-bold text-[var(--text)]">
-                          {ev.staff_name || (lang === 'bn' ? 'সিস্টম' : 'System')}
-                        </span>{' '}
-                        <span className="text-[var(--text-soft)]">· {actionLabel}</span>
-                        {detailEntries.length > 0 && (
-                          <div className="text-[10.5px] text-[var(--text-soft)] break-words">
-                            {detailEntries
-                              .map(([k, v]) => {
-                                const valStr =
-                                  ev.action === 'status_changed' && (k === 'from' || k === 'to')
-                                    ? getOrderStatusLabel(v, lang)
-                                    : String(v);
-                                return `${k}: ${valStr}`;
-                              })
-                              .join(' · ')}
-                          </div>
-                        )}
-                      </div>
-                      <span className="text-[10.5px] text-[var(--text-soft)] tabular-nums shrink-0">
-                        {formatDateTime(ev.created_at, lang)}
-                      </span>
-                    </div>
-                  );
-                })
-              )}
-            </div>
-          </details>
-
-          <details className="group rounded-2xl glass-sub px-3.5 py-2">
-            <summary className="text-xs font-bold text-[var(--primary)] cursor-pointer flex items-center justify-between gap-2 py-1 list-none">
-              <span className="inline-flex items-center gap-1.5">
-                <PhoneCall className="w-3.5 h-3.5" />
-                <span>{t('call_guide')}</span>
-              </span>
-              <ChevronDown className="w-3.5 h-3.5 transition-transform group-open:rotate-180" />
-            </summary>
-            <ol className="list-decimal ml-4 mt-1.5 space-y-1 text-xs text-[var(--text-soft)] pb-1">
-              <li>{t('guide_1')}</li>
-              <li>{t('guide_2')}</li>
-              <li>{t('guide_3')}</li>
-              <li>{t('guide_4')}</li>
-              <li>{t('guide_5')}</li>
-            </ol>
-          </details>
-
-          <details className="group rounded-2xl glass-sub px-3.5 py-2">
-            <summary className="text-xs font-bold text-[var(--primary)] cursor-pointer flex items-center justify-between gap-2 py-1 list-none">
-              <span className="inline-flex items-center gap-1.5">
-                <MessageSquareText className="w-3.5 h-3.5" />
-                <span>{t('call_msg_section')}</span>
-              </span>
-              <ChevronDown className="w-3.5 h-3.5 transition-transform group-open:rotate-180" />
-            </summary>
-            <div className="mt-2">
-              <div className="flex gap-1.5 p-1 glass-card rounded-full mb-2">
-                <button
-                  type="button"
-                  onClick={() => setMsgLang('bn')}
-                  className={`flex-1 py-1 rounded-full text-xs font-semibold cursor-pointer ${
-                    msgLang === 'bn' ? 'bg-[var(--primary)] text-white' : 'text-[var(--text-soft)]'
-                  }`}
-                >
-                  বাংলা
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setMsgLang('en')}
-                  className={`flex-1 py-1 rounded-full text-xs font-semibold cursor-pointer ${
-                    msgLang === 'en' ? 'bg-[var(--primary)] text-white' : 'text-[var(--text-soft)]'
-                  }`}
-                >
-                  English
-                </button>
               </div>
-              <pre className="glass-card rounded-2xl p-2.5 text-xs whitespace-pre-wrap font-sans max-h-40 overflow-y-auto text-[var(--text)] mb-2">
+
+              <pre className="glass-sub rounded-2xl p-2.5 text-xs whitespace-pre-wrap font-sans max-h-44 overflow-y-auto text-[var(--text)]">
                 {msgText}
               </pre>
+
               <button
                 type="button"
                 onClick={() => copy(msgText)}
@@ -1230,9 +1237,99 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
                 <Copy className="w-3.5 h-3.5" />
                 <span>{t('copy_message')}</span>
               </button>
-            </div>
-          </details>
-        </div>
+            </section>
+
+            {/* Order History */}
+            <details open className="group rounded-2xl glass-sub px-3.5 py-2">
+              <summary className="text-xs font-bold text-[var(--primary)] cursor-pointer flex items-center justify-between gap-2 py-1 list-none">
+                <span className="inline-flex items-center gap-1.5">
+                  <History className="w-3.5 h-3.5" />
+                  <span>{t('order_history')}</span>
+                </span>
+                <ChevronDown className="w-3.5 h-3.5 transition-transform group-open:rotate-180" />
+              </summary>
+              <div className="pt-2 space-y-1.5 max-h-44 overflow-y-auto text-[11.5px]">
+                {events.length === 0 ? (
+                  <div className="text-[var(--text-soft)] py-1">
+                    {lang === 'bn' ? 'কোনো ইতিহাস নেই' : 'No history yet'}
+                  </div>
+                ) : (
+                  events.map((ev) => {
+                    const actionLabels: Record<string, string> =
+                      lang === 'bn'
+                        ? {
+                            created: 'অর্ডার তৈরি হয়েছে',
+                            updated: 'অর্ডার আপডেট হয়েছে',
+                            status_changed: 'স্ট্যাটাস পরিবর্তন হয়েছে',
+                            payment_settled: 'পেমেন্ট সেটেল হয়েছে',
+                            payment_changed: 'পেমেন্ট পরিবর্তন হয়েছে',
+                            soft_deleted: 'অর্ডার ডিলিট হয়েছে',
+                            restored: 'অর্ডার রিস্টোর হয়েছে',
+                          }
+                        : {
+                            created: 'Order created',
+                            updated: 'Order updated',
+                            status_changed: 'Status changed',
+                            payment_settled: 'Payment settled',
+                            payment_changed: 'Payment updated',
+                            soft_deleted: 'Order deleted',
+                            restored: 'Order restored',
+                          };
+                    const actionLabel = actionLabels[ev.action] || ev.action;
+                    const detailEntries = ev.detail ? Object.entries(ev.detail) : [];
+                    return (
+                      <div
+                        key={ev.id}
+                        className="flex items-start justify-between gap-2 py-1 border-t border-dashed border-[var(--border-subtle)]"
+                      >
+                        <div>
+                          <span className="font-bold text-[var(--text)]">
+                            {ev.staff_name || (lang === 'bn' ? 'সিস্টম' : 'System')}
+                          </span>{' '}
+                          <span className="text-[var(--text-soft)]">· {actionLabel}</span>
+                          {detailEntries.length > 0 && (
+                            <div className="text-[10.5px] text-[var(--text-soft)] break-words">
+                              {detailEntries
+                                .map(([k, v]) => {
+                                  const valStr =
+                                    ev.action === 'status_changed' && (k === 'from' || k === 'to')
+                                      ? getOrderStatusLabel(v, lang)
+                                      : String(v);
+                                  return `${k}: ${valStr}`;
+                                })
+                                .join(' · ')}
+                            </div>
+                          )}
+                        </div>
+                        <span className="text-[10.5px] text-[var(--text-soft)] tabular-nums shrink-0">
+                          {formatDateTime(ev.created_at, lang)}
+                        </span>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            </details>
+
+            {/* Call Guide */}
+            <details className="group rounded-2xl glass-sub px-3.5 py-2">
+              <summary className="text-xs font-bold text-[var(--primary)] cursor-pointer flex items-center justify-between gap-2 py-1 list-none">
+                <span className="inline-flex items-center gap-1.5">
+                  <PhoneCall className="w-3.5 h-3.5" />
+                  <span>{t('call_guide')}</span>
+                </span>
+                <ChevronDown className="w-3.5 h-3.5 transition-transform group-open:rotate-180" />
+              </summary>
+              <ol className="list-decimal ml-4 mt-1.5 space-y-1 text-xs text-[var(--text-soft)] pb-1">
+                <li>{t('guide_1')}</li>
+                <li>{t('guide_2')}</li>
+                <li>{t('guide_3')}</li>
+                <li>{t('guide_4')}</li>
+                <li>{t('guide_5')}</li>
+              </ol>
+            </details>
+          </div>
+        )}
 
         {/* Clean Bottom Footer — Edit Only */}
         <button
@@ -1246,7 +1343,8 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
           <Pencil className="w-3.5 h-3.5" />
           <span>{t('edit')}</span>
         </button>
-      </div>
-    </div>
+        </div>
+      </motion.div>
+    </motion.div>
   );
 };

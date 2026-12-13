@@ -1,10 +1,11 @@
 {
   "name": "react-example",
   "private": true,
-  "version": "3.2.0",
+  "version": "3.2.1",
   "type": "module",
   "scripts": {
-    "dev": "vite --port=3000 --host=0.0.0.0",
+    "dev": "tsx server.ts",
+    "start": "NODE_ENV=production node server.ts",
     "build": "vite build",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
@@ -22,7 +23,7 @@
     "@capacitor/share": "^9.0.2",
     "@capacitor/status-bar": "^9.0.2",
     "@fontsource/noto-sans-bengali": "^5.3.0",
-    "@google/genai": "^2.4.0",
+    "@google/genai": "^3.9.0",
     "@supabase/supabase-js": "^2.120.0",
     "@tailwindcss/vite": "^4.3.3",
     "@tanstack/react-query": "^5.108.4",

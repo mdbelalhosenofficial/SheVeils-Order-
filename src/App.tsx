@@ -1,14 +1,40 @@
-import React from 'react';
+import React, { Suspense, lazy } from 'react';
 import { Navigate, Route, Routes } from 'react-router-dom';
 import { useAuth } from '@/hooks/useAuth';
 import { Layout } from '@/components/Layout';
 import LoginPage from '@/pages/LoginPage';
 import HomePage from '@/pages/HomePage';
-import NewOrderPage from '@/pages/NewOrderPage';
-import OrdersPage from '@/pages/OrdersPage';
-import AnalyticsPage from '@/pages/AnalyticsPage';
-import MessagesPage from '@/pages/MessagesPage';
-import SettingsPage from '@/pages/SettingsPage';
+
+const loadNewOrderPage = () => import('@/pages/NewOrderPage');
+const loadOrdersPage = () => import('@/pages/OrdersPage');
+const loadAnalyticsPage = () => import('@/pages/AnalyticsPage');
+const loadMessagesPage = () => import('@/pages/MessagesPage');
+const loadSettingsPage = () => import('@/pages/SettingsPage');
+
+const NewOrderPage = lazy(loadNewOrderPage);
+const OrdersPage = lazy(loadOrdersPage);
+const AnalyticsPage = lazy(loadAnalyticsPage);
+const MessagesPage = lazy(loadMessagesPage);
+const SettingsPage = lazy(loadSettingsPage);
+
+export function preloadRouteModule(path: string): void {
+  if (path === '/new') void loadNewOrderPage();
+  else if (path === '/orders') void loadOrdersPage();
+  else if (path === '/analytics') void loadAnalyticsPage();
+  else if (path === '/messages') void loadMessagesPage();
+  else if (path === '/settings') void loadSettingsPage();
+}
+
+let routesPreloaded = false;
+export function preloadAllRouteModules(): void {
+  if (routesPreloaded) return;
+  routesPreloaded = true;
+  void loadOrdersPage();
+  void loadNewOrderPage();
+  void loadAnalyticsPage();
+  void loadMessagesPage();
+  void loadSettingsPage();
+}
 
 const PageSkeleton: React.FC = () => (
   <div className="space-y-3 py-2">
@@ -72,7 +98,7 @@ class AppErrorBoundary extends React.Component<
 const ProtectedRoute: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { user, staff, loading } = useAuth();
 
-  if (loading) {
+  if (loading && (!user || !staff)) {
     return (
       <div className="min-h-full p-4 max-w-5xl mx-auto">
         <PageSkeleton />
@@ -90,24 +116,32 @@ const ProtectedRoute: React.FC<{ children: React.ReactNode }> = ({ children }) =
 export default function App() {
   return (
     <AppErrorBoundary>
-      <Routes>
-        <Route path="/login" element={<LoginPage />} />
-        <Route
-          element={
-            <ProtectedRoute>
-              <Layout />
-            </ProtectedRoute>
-          }
-        >
-          <Route path="/" element={<HomePage />} />
-          <Route path="/new" element={<NewOrderPage />} />
-          <Route path="/orders" element={<OrdersPage />} />
-          <Route path="/analytics" element={<AnalyticsPage />} />
-          <Route path="/messages" element={<MessagesPage />} />
-          <Route path="/settings" element={<SettingsPage />} />
-        </Route>
-        <Route path="*" element={<Navigate to="/" replace />} />
-      </Routes>
+      <Suspense
+        fallback={
+          <div className="min-h-full p-4 max-w-5xl mx-auto">
+            <PageSkeleton />
+          </div>
+        }
+      >
+        <Routes>
+          <Route path="/login" element={<LoginPage />} />
+          <Route
+            element={
+              <ProtectedRoute>
+                <Layout />
+              </ProtectedRoute>
+            }
+          >
+            <Route path="/" element={<HomePage />} />
+            <Route path="/new" element={<NewOrderPage />} />
+            <Route path="/orders" element={<OrdersPage />} />
+            <Route path="/analytics" element={<AnalyticsPage />} />
+            <Route path="/messages" element={<MessagesPage />} />
+            <Route path="/settings" element={<SettingsPage />} />
+          </Route>
+          <Route path="*" element={<Navigate to="/" replace />} />
+        </Routes>
+      </Suspense>
     </AppErrorBoundary>
   );
 }

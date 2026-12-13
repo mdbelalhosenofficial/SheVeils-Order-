@@ -142,7 +142,7 @@ export async function syncNativeStatusBar(isDark: boolean): Promise<void> {
   try {
     await StatusBar.setOverlaysWebView({ overlay: false });
     await StatusBar.setStyle({ style: isDark ? Style.Dark : Style.Light });
-    await StatusBar.setBackgroundColor({ color: isDark ? '#090d1a' : '#eef3ff' });
+    await StatusBar.setBackgroundColor({ color: isDark ? '#202124' : '#f8f9fa' });
   } catch {
     // Ignore on unsupported platforms
   }

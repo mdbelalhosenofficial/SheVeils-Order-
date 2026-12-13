@@ -1,6 +1,5 @@
-import { useEffect, useCallback, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useCallback, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
-  keepPreviousData,
   useInfiniteQuery,
   useMutation,
   useQuery,
@@ -19,12 +18,37 @@ import { useAuth } from './useAuth';
 import { useToast } from './useToast';
 import { useI18n } from '@/i18n';
 import {
+  applyPendingActionsToOrders,
+  enqueuePendingAction,
+  enqueuePendingAppAction,
   enqueuePendingOrder,
+  flushPendingActions,
+  flushPendingAppActions,
   flushPendingOrders,
+  getPendingActions,
+  getPendingAppActions,
   getPendingOrders,
+  patchPendingOrder,
   pendingPayloadToOptimisticOrder,
   removePendingOrder,
+  type PendingAppAction,
+  type PendingOrderAction,
 } from '@/lib/offlineQueue';
+import {
+  getOrdersMirrorSnapshot,
+  mergePageIntoOrdersMirror,
+  patchOrderInMirror,
+  removeOrderFromMirror,
+  setOrdersMirror,
+  upsertOrderInMirror,
+  useOrdersMirror,
+} from '@/lib/offlineOrdersStore';
+import {
+  computeLocalProfitSummary,
+  computeLocalSalesSummary,
+  filterOrdersByDateRange,
+  mergeOrdersWithPendingQueue,
+} from '@/lib/localAnalytics';
 import {
   markReviewAskedLocal,
   readCachedOrdersSnapshot,
@@ -33,7 +57,11 @@ import {
   writeCachedOrdersSnapshot,
   writeLocalJson,
 } from '@/lib/localCache';
-import { queryClient as globalQueryClient } from '@/lib/queryClient';
+import {
+  getPrefetchedScope,
+  queryClient as globalQueryClient,
+  setPrefetchedScope,
+} from '@/lib/queryClient';
 import { writeLocalDutySchedule } from '@/lib/duty';
 import type {
   AppSettings,
@@ -65,6 +93,11 @@ interface SyncStoreSnapshot {
   realtimeConnected: boolean;
   syncing: boolean;
   pendingOrders: PendingOrderPayload[];
+  pendingActions: PendingOrderAction[];
+  pendingAppActions: PendingAppAction[];
+  pendingOrdersCount: number;
+  pendingActionsCount: number;
+  pendingAppActionsCount: number;
   pendingCount: number;
   failedCount: number;
   lastSyncedAt: string | null;
@@ -76,6 +109,11 @@ let syncSnapshot: SyncStoreSnapshot = {
   realtimeConnected: false,
   syncing: false,
   pendingOrders: [],
+  pendingActions: [],
+  pendingAppActions: [],
+  pendingOrdersCount: 0,
+  pendingActionsCount: 0,
+  pendingAppActionsCount: 0,
   pendingCount: 0,
   failedCount: 0,
   lastSyncedAt: null,
@@ -109,11 +147,23 @@ export function getSyncStateKind(s: SyncStoreSnapshot): SyncStateKind {
 }
 
 export async function refreshPendingQueueStats(): Promise<PendingOrderPayload[]> {
-  const queue = await getPendingOrders();
+  const [queue, actions, appActions] = await Promise.all([
+    getPendingOrders(),
+    getPendingActions(),
+    getPendingAppActions(),
+  ]);
   updateSyncSnapshot({
     pendingOrders: queue,
-    pendingCount: queue.length,
-    failedCount: queue.filter((q) => q._failed).length,
+    pendingActions: actions,
+    pendingAppActions: appActions,
+    pendingOrdersCount: queue.length,
+    pendingActionsCount: actions.length,
+    pendingAppActionsCount: appActions.length,
+    pendingCount: queue.length + actions.length + appActions.length,
+    failedCount:
+      queue.filter((q) => q._failed).length +
+      actions.filter((a) => a._failed).length +
+      appActions.filter((a) => a._failed).length,
   });
   return queue;
 }
@@ -336,100 +386,150 @@ function isMissingReviewColumnError(err: { code?: string; message?: string } | n
 const CATALOG_STALE_MS = 1000 * 60 * 5;
 
 async function fetchProductsQuery(): Promise<Product[]> {
-  const { data, error } = await supabase
-    .from('products')
-    .select('id, legacy_id, name, short, price, variants, image_path, sort, active')
-    .order('sort', { ascending: true })
-    .order('name', { ascending: true });
-  if (error) throw error;
-  const rows = (data || []) as Product[];
-  writeLocalJson('products', rows);
-  return rows;
+  if (!navigator.onLine) {
+    const cached = readLocalJson<Product[]>('products');
+    if (cached) return cached;
+  }
+  try {
+    const { data, error } = await supabase
+      .from('products')
+      .select('id, legacy_id, name, short, price, variants, image_path, sort, active')
+      .order('sort', { ascending: true })
+      .order('name', { ascending: true });
+    if (error) throw error;
+    const rows = (data || []) as Product[];
+    writeLocalJson('products', rows);
+    return rows;
+  } catch (err) {
+    const cached = readLocalJson<Product[]>('products');
+    if (cached && isNetworkError(err)) return cached;
+    throw err;
+  }
 }
 
 async function fetchSizesQuery(): Promise<SizeOption[]> {
-  const { data, error } = await supabase
-    .from('sizes')
-    .select('name, sort')
-    .order('sort', { ascending: true })
-    .order('name', { ascending: true });
-  if (error) throw error;
-  const rows = (data || []) as SizeOption[];
-  writeLocalJson('sizes', rows);
-  return rows;
+  if (!navigator.onLine) {
+    const cached = readLocalJson<SizeOption[]>('sizes');
+    if (cached) return cached;
+  }
+  try {
+    const { data, error } = await supabase
+      .from('sizes')
+      .select('name, sort')
+      .order('sort', { ascending: true })
+      .order('name', { ascending: true });
+    if (error) throw error;
+    const rows = (data || []) as SizeOption[];
+    writeLocalJson('sizes', rows);
+    return rows;
+  } catch (err) {
+    const cached = readLocalJson<SizeOption[]>('sizes');
+    if (cached && isNetworkError(err)) return cached;
+    throw err;
+  }
 }
 
 async function fetchSettingsQuery(): Promise<AppSettings> {
-  const { data, error } = await supabase
-    .from('settings')
-    .select('id, company, delivery, team_sales_visible')
-    .eq('id', 1)
-    .maybeSingle();
-  if (error) throw error;
-  const result: AppSettings = data
-    ? (data as AppSettings)
-    : {
-        id: 1,
-        company: { name: 'SheVeils', address: 'Dhaka, Bangladesh', phone: '', logo_path: '' },
-        delivery: { inside: 80, outside: 120 },
-        team_sales_visible: false,
-      };
-  writeLocalJson('settings', result);
-  return result;
+  if (!navigator.onLine) {
+    const cached = readLocalJson<AppSettings>('settings');
+    if (cached) return cached;
+  }
+  try {
+    const { data, error } = await supabase
+      .from('settings')
+      .select('id, company, delivery, team_sales_visible')
+      .eq('id', 1)
+      .maybeSingle();
+    if (error) throw error;
+    const result: AppSettings = data
+      ? (data as AppSettings)
+      : {
+          id: 1,
+          company: { name: 'SheVeils', address: 'Dhaka, Bangladesh', phone: '', logo_path: '' },
+          delivery: { inside: 80, outside: 120 },
+          team_sales_visible: false,
+        };
+    writeLocalJson('settings', result);
+    return result;
+  } catch (err) {
+    const cached = readLocalJson<AppSettings>('settings');
+    if (cached && isNetworkError(err)) return cached;
+    throw err;
+  }
 }
 
 async function fetchSavedMessagesQuery(): Promise<SavedMessage[]> {
-  const { data, error } = await supabase
-    .from('saved_messages')
-    .select('id, title, body, sort')
-    .order('sort', { ascending: true })
-    .order('created_at', { ascending: true });
-  if (error) throw error;
-  const rows = (data || []) as SavedMessage[];
-  writeLocalJson('messages', rows);
-  return rows;
+  if (!navigator.onLine) {
+    const cached = readLocalJson<SavedMessage[]>('messages');
+    if (cached) return cached;
+  }
+  try {
+    const { data, error } = await supabase
+      .from('saved_messages')
+      .select('id, title, body, sort')
+      .order('sort', { ascending: true })
+      .order('created_at', { ascending: true });
+    if (error) throw error;
+    const rows = (data || []) as SavedMessage[];
+    writeLocalJson('messages', rows);
+    return rows;
+  } catch (err) {
+    const cached = readLocalJson<SavedMessage[]>('messages');
+    if (cached && isNetworkError(err)) return cached;
+    throw err;
+  }
 }
 
 let supportsDutyColumn = true;
 
 async function fetchStaffListQuery(): Promise<StaffMember[]> {
-  let rows: StaffMember[] = [];
+  if (!navigator.onLine) {
+    const cached = readLocalJson<StaffMember[]>('staff');
+    if (cached) return cached;
+  }
+  try {
+    let rows: StaffMember[] = [];
 
-  if (supportsDutyColumn) {
-    const first = await supabase
-      .from('staff')
-      .select('id, name, role, duty_schedule, created_at')
-      .order('role', { ascending: true })
-      .order('name', { ascending: true });
+    if (supportsDutyColumn) {
+      const first = await supabase
+        .from('staff')
+        .select('id, name, role, duty_schedule, created_at')
+        .order('role', { ascending: true })
+        .order('name', { ascending: true });
 
-    if (
-      first.error &&
-      (first.error.code === '42703' || /duty_schedule|42703/i.test(String(first.error.message || '')))
-    ) {
-      supportsDutyColumn = false;
-    } else {
-      if (first.error) throw first.error;
-      rows = (first.data || []) as StaffMember[];
+      if (
+        first.error &&
+        (first.error.code === '42703' || /duty_schedule|42703/i.test(String(first.error.message || '')))
+      ) {
+        supportsDutyColumn = false;
+      } else {
+        if (first.error) throw first.error;
+        rows = (first.data || []) as StaffMember[];
+      }
     }
-  }
 
-  if (!supportsDutyColumn) {
-    const fallback = await supabase
-      .from('staff')
-      .select('id, name, role, created_at')
-      .order('role', { ascending: true })
-      .order('name', { ascending: true });
-    if (fallback.error) throw fallback.error;
-    rows = (fallback.data || []) as StaffMember[];
-  }
-
-  for (const row of rows) {
-    if (row.duty_schedule && typeof row.duty_schedule === 'object' && Object.keys(row.duty_schedule).length > 0) {
-      writeLocalDutySchedule(row.id, row.duty_schedule);
+    if (!supportsDutyColumn) {
+      const fallback = await supabase
+        .from('staff')
+        .select('id, name, role, created_at')
+        .order('role', { ascending: true })
+        .order('name', { ascending: true });
+      if (fallback.error) throw fallback.error;
+      rows = (fallback.data || []) as StaffMember[];
     }
+
+    for (const row of rows) {
+      if (row.duty_schedule && typeof row.duty_schedule === 'object' && Object.keys(row.duty_schedule).length > 0) {
+        writeLocalDutySchedule(row.id, row.duty_schedule);
+      }
+    }
+    writeLocalJson('staff', rows);
+    return rows;
+  } catch (err) {
+    const cached = readLocalJson<StaffMember[]>('staff');
+    if (cached && isNetworkError(err)) return cached;
+    throw err;
   }
-  writeLocalJson('staff', rows);
-  return rows;
 }
 
 export function useProducts() {
@@ -501,11 +601,21 @@ export function useProductCosts() {
     initialData: () => readLocalJson<ProductCost[]>('product_costs'),
     initialDataUpdatedAt: 0,
     queryFn: async () => {
-      const { data, error } = await supabase.from('product_costs').select('product_id, cost');
-      if (error) throw error;
-      const rows = (data || []) as ProductCost[];
-      writeLocalJson('product_costs', rows);
-      return rows;
+      if (!navigator.onLine) {
+        const cached = readLocalJson<ProductCost[]>('product_costs');
+        if (cached) return cached;
+      }
+      try {
+        const { data, error } = await supabase.from('product_costs').select('product_id, cost');
+        if (error) throw error;
+        const rows = (data || []) as ProductCost[];
+        writeLocalJson('product_costs', rows);
+        return rows;
+      } catch (err) {
+        const cached = readLocalJson<ProductCost[]>('product_costs');
+        if (cached && isNetworkError(err)) return cached;
+        throw err;
+      }
     },
   });
 }
@@ -519,19 +629,29 @@ export function useOwnerSettings() {
     initialData: () => readLocalJson<OwnerSettings>('owner_settings'),
     initialDataUpdatedAt: 0,
     queryFn: async (): Promise<OwnerSettings> => {
-      const { data, error } = await supabase
-        .from('owner_settings')
-        .select('id, expense')
-        .eq('id', 1)
-        .maybeSingle();
-      if (error) throw error;
-      const res: OwnerSettings =
-        (data as OwnerSettings | null) || {
-          id: 1,
-          expense: { adDailyUsd: 10, usdRate: 150, wages: [] },
-        };
-      writeLocalJson('owner_settings', res);
-      return res;
+      if (!navigator.onLine) {
+        const cached = readLocalJson<OwnerSettings>('owner_settings');
+        if (cached) return cached;
+      }
+      try {
+        const { data, error } = await supabase
+          .from('owner_settings')
+          .select('id, expense')
+          .eq('id', 1)
+          .maybeSingle();
+        if (error) throw error;
+        const res: OwnerSettings =
+          (data as OwnerSettings | null) || {
+            id: 1,
+            expense: { adDailyUsd: 10, usdRate: 150, wages: [] },
+          };
+        writeLocalJson('owner_settings', res);
+        return res;
+      } catch (err) {
+        const cached = readLocalJson<OwnerSettings>('owner_settings');
+        if (cached && isNetworkError(err)) return cached;
+        throw err;
+      }
     },
   });
 }
@@ -605,6 +725,110 @@ export function filterOrdersLocally(
 }
 
 const PAGE_SIZE = 30;
+const MIRROR_BATCH_SIZE = 500;
+const MIRROR_MAX_ORDERS = 5000;
+
+export function getStableTodayEndIso(): string {
+  const now = new Date();
+  return new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999).toISOString();
+}
+
+export function useAllCachedOrders(): Order[] {
+  const { user, isOwner } = useAuth();
+  return useOrdersMirror(user?.id || null, isOwner);
+}
+
+const mirrorSyncInFlight = new Set<string>();
+
+export async function syncFullOrdersMirror(
+  userId: string,
+  isOwner: boolean,
+): Promise<Order[]> {
+  const scopeKey = `${userId}:${isOwner ? 'owner' : 'staff'}`;
+  if (!isSupabaseConfigured || !userId || !navigator.onLine) {
+    return getOrdersMirrorSnapshot(userId, isOwner);
+  }
+  if (mirrorSyncInFlight.has(scopeKey)) {
+    return getOrdersMirrorSnapshot(userId, isOwner);
+  }
+
+  mirrorSyncInFlight.add(scopeKey);
+  try {
+    const allRows: Order[] = [];
+    let offset = 0;
+
+    while (offset < MIRROR_MAX_ORDERS) {
+      const buildBatch = (selectCols: string) => {
+        let q = supabase
+          .from('orders')
+          .select(selectCols)
+          .is('deleted_at', null)
+          .order('created_at', { ascending: false })
+          .range(offset, offset + MIRROR_BATCH_SIZE - 1);
+        if (!isOwner && userId) {
+          q = q.eq('created_by', userId);
+        }
+        return q;
+      };
+
+      let { data, error } = await buildBatch(getOrderSelectColumns());
+      if (error && supportsReviewColumns && isMissingReviewColumnError(error)) {
+        supportsReviewColumns = false;
+        const retry = await buildBatch(ORDER_SELECT_BASE);
+        data = retry.data;
+        error = retry.error;
+      }
+      if (error) break;
+
+      const mapped = mapOrderRows(data);
+      if (mapped.length === 0) break;
+
+      allRows.push(...mapped);
+
+      // Flush first batch immediately so Status Counts & Analytics become 100% exact within ~100ms
+      if (offset === 0 && mapped.length === MIRROR_BATCH_SIZE) {
+        const withPending = applyPendingActionsToOrders(mapped, syncSnapshot.pendingActions);
+        mergePageIntoOrdersMirror(userId, isOwner, withPending);
+      }
+
+      if (mapped.length < MIRROR_BATCH_SIZE) break;
+      offset += MIRROR_BATCH_SIZE;
+    }
+
+    if (allRows.length > 0) {
+      const withPending = applyPendingActionsToOrders(allRows, syncSnapshot.pendingActions);
+      return setOrdersMirror(userId, isOwner, withPending);
+    }
+    return getOrdersMirrorSnapshot(userId, isOwner);
+  } finally {
+    mirrorSyncInFlight.delete(scopeKey);
+  }
+}
+
+function getLocalFilteredOrdersPage(
+  params: OrdersQueryParams,
+  pageParam: number,
+  authScope: OrdersAuthScope,
+): { items: Order[]; nextPage?: number } {
+  const userId = authScope.userId || '';
+  const mirror = getOrdersMirrorSnapshot(userId, authScope.isOwner);
+  const combined = mergeOrdersWithPendingQueue(
+    mirror,
+    syncSnapshot.pendingOrders,
+    userId,
+    authScope.isOwner,
+  );
+  const withPendingActions = applyPendingActionsToOrders(combined, syncSnapshot.pendingActions);
+  const filtered = filterOrdersLocally(withPendingActions, params, authScope).sort((a, b) =>
+    String(b.created_at || '').localeCompare(String(a.created_at || '')),
+  );
+  const start = pageParam * PAGE_SIZE;
+  const slice = filtered.slice(start, start + PAGE_SIZE);
+  return {
+    items: slice,
+    nextPage: start + PAGE_SIZE < filtered.length ? pageParam + 1 : undefined,
+  };
+}
 
 async function fetchOrdersPage(
   params: OrdersQueryParams,
@@ -615,6 +839,10 @@ async function fetchOrdersPage(
   const fromIdx = pageParam * PAGE_SIZE;
   const toIdx = fromIdx + PAGE_SIZE - 1;
   const { from } = getDateRangeIso(params.dateFilter);
+
+  if (!navigator.onLine) {
+    return getLocalFilteredOrdersPage(params, pageParam, authScope);
+  }
 
   const buildQuery = (selectCols: string) => {
     let q = supabase
@@ -646,37 +874,41 @@ async function fetchOrdersPage(
     return q;
   };
 
-  let { data, error } = await buildQuery(getOrderSelectColumns());
-  if (error && supportsReviewColumns && isMissingReviewColumnError(error)) {
-    supportsReviewColumns = false;
-    const retry = await buildQuery(ORDER_SELECT_BASE);
-    data = retry.data;
-    error = retry.error;
+  try {
+    let { data, error } = await buildQuery(getOrderSelectColumns());
+    if (error && supportsReviewColumns && isMissingReviewColumnError(error)) {
+      supportsReviewColumns = false;
+      const retry = await buildQuery(ORDER_SELECT_BASE);
+      data = retry.data;
+      error = retry.error;
+    }
+
+    if (error) {
+      if (isNetworkError(error)) {
+        return getLocalFilteredOrdersPage(params, pageParam, authScope);
+      }
+      updateSyncSnapshot({ lastError: error.message });
+      throw error;
+    }
+
+    updateSyncSnapshot({ lastSyncedAt: new Date().toISOString(), lastError: null });
+    const rawItems = mapOrderRows(data);
+    const items = applyPendingActionsToOrders(rawItems, syncSnapshot.pendingActions);
+
+    if (authScope.userId && items.length > 0) {
+      mergePageIntoOrdersMirror(authScope.userId, authScope.isOwner, items);
+    }
+
+    return {
+      items,
+      nextPage: rawItems.length === PAGE_SIZE ? pageParam + 1 : undefined,
+    };
+  } catch (err) {
+    if (isNetworkError(err)) {
+      return getLocalFilteredOrdersPage(params, pageParam, authScope);
+    }
+    throw err;
   }
-
-  if (error) {
-    updateSyncSnapshot({ lastError: error.message });
-    throw error;
-  }
-
-  updateSyncSnapshot({ lastSyncedAt: new Date().toISOString(), lastError: null });
-  const items = mapOrderRows(data);
-
-  const isDefaultFirstPage =
-    pageParam === 0 &&
-    !normalizedSearch &&
-    params.dateFilter === 'all' &&
-    params.statusFilter === 'all' &&
-    params.sourceFilter === 'all' &&
-    (!authScope.isOwner || !params.staffFilter || params.staffFilter === 'all');
-  if (isDefaultFirstPage && authScope.userId) {
-    writeCachedOrdersSnapshot(items, authScope.userId);
-  }
-
-  return {
-    items,
-    nextPage: items.length === PAGE_SIZE ? pageParam + 1 : undefined,
-  };
 }
 
 export function getDefaultOrdersQueryKey(userId: string, isOwner: boolean) {
@@ -694,6 +926,7 @@ export function getDefaultOrdersQueryKey(userId: string, isOwner: boolean) {
 
 export function useOrdersInfinite(params: OrdersQueryParams) {
   const { user, staff, isOwner } = useAuth();
+  const qc = useQueryClient();
   const userId = user?.id || '';
   const normalizedSearch = params.search.trim().toLowerCase();
   const effectiveStaffFilter = isOwner ? params.staffFilter || 'all' : userId;
@@ -719,30 +952,53 @@ export function useOrdersInfinite(params: OrdersQueryParams) {
     initialPageParam: 0,
     staleTime: 30_000,
     initialData: () => {
-      if (!isDefault || !userId) return undefined;
-      const snap = readCachedOrdersSnapshot(userId);
-      if (!snap || snap.length === 0) return undefined;
-      const filteredSnap = isOwner ? snap : snap.filter((o) => o.created_by === userId);
-      if (filteredSnap.length === 0) return undefined;
+      if (!userId) return undefined;
+      const mirrorPool = getOrdersMirrorSnapshot(userId, isOwner);
+      const defKey = getDefaultOrdersQueryKey(userId, isOwner);
+      const defCached = qc.getQueryData<OrdersInfinite>([...defKey]);
+      const basePool =
+        mirrorPool.length > 0
+          ? mirrorPool
+          : defCached?.pages.flatMap((p) => p.items) ||
+            readCachedOrdersSnapshot(userId) ||
+            [];
+      if (basePool.length === 0) return undefined;
+
+      const filtered = filterOrdersLocally(
+        applyPendingActionsToOrders(basePool, syncSnapshot.pendingActions),
+        {
+          search: normalizedSearch,
+          dateFilter: params.dateFilter,
+          statusFilter: params.statusFilter,
+          sourceFilter: params.sourceFilter,
+          staffFilter: effectiveStaffFilter,
+        },
+        { userId, isOwner },
+      );
+      if (isDefault && filtered.length === 0) return undefined;
+      const pageItems = filtered.slice(0, PAGE_SIZE);
       return {
-        pages: [{ items: filteredSnap, nextPage: filteredSnap.length >= PAGE_SIZE ? 1 : undefined }],
+        pages: [
+          {
+            items: pageItems,
+            nextPage: filtered.length > PAGE_SIZE ? 1 : isDefault && pageItems.length >= PAGE_SIZE ? 1 : undefined,
+          },
+        ],
         pageParams: [0],
       };
     },
     initialDataUpdatedAt: 0,
-    placeholderData: keepPreviousData,
     queryFn: ({ pageParam = 0 }) =>
       fetchOrdersPage(params, pageParam, { userId, isOwner }),
     getNextPageParam: (lastPage) => lastPage.nextPage,
   });
 }
 
-// Prefetch core catalog, default orders, and analytics in parallel immediately on login/app open
-let prefetchedForUid: string | null = null;
+// Prefetch core catalog, default orders, full mirror, and analytics in parallel immediately on login/app open
 export function prefetchCriticalData(qc: QueryClient, userId: string, isOwner: boolean): void {
   const scopeKey = `${userId}:${isOwner ? 'owner' : 'staff'}`;
-  if (!isSupabaseConfigured || !userId || prefetchedForUid === scopeKey) return;
-  prefetchedForUid = scopeKey;
+  if (!isSupabaseConfigured || !userId || getPrefetchedScope() === scopeKey) return;
+  setPrefetchedScope(scopeKey);
 
   const defaultParams: OrdersQueryParams = {
     search: '',
@@ -754,7 +1010,8 @@ export function prefetchCriticalData(qc: QueryClient, userId: string, isOwner: b
 
   const now = new Date();
   const monthStart = new Date(now.getFullYear(), now.getMonth(), 1).toISOString();
-  const nowIso = now.toISOString();
+  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).toISOString();
+  const stableEnd = getStableTodayEndIso();
 
   const tasks: Array<Promise<unknown>> = [
     qc.prefetchQuery({ queryKey: ['products'], queryFn: fetchProductsQuery, staleTime: CATALOG_STALE_MS }),
@@ -770,16 +1027,30 @@ export function prefetchCriticalData(qc: QueryClient, userId: string, isOwner: b
       getNextPageParam: (lastPage: { nextPage?: number }) => lastPage.nextPage,
       staleTime: 30_000,
     }),
+    syncFullOrdersMirror(userId, isOwner),
     qc.prefetchQuery({
-      queryKey: ['sales_summary', userId, isOwner ? 'owner' : 'staff', monthStart, nowIso],
+      queryKey: ['sales_summary', userId, isOwner ? 'owner' : 'staff', monthStart, stableEnd],
       queryFn: async () => {
         const { data, error } = await supabase.rpc('sales_summary', {
           p_from: monthStart,
-          p_to: nowIso,
+          p_to: stableEnd,
         });
         if (error) throw error;
         return data as SalesSummary;
       },
+      staleTime: 60_000,
+    }),
+    qc.prefetchQuery({
+      queryKey: ['sales_summary', userId, isOwner ? 'owner' : 'staff', todayStart, stableEnd],
+      queryFn: async () => {
+        const { data, error } = await supabase.rpc('sales_summary', {
+          p_from: todayStart,
+          p_to: stableEnd,
+        });
+        if (error) throw error;
+        return data as SalesSummary;
+      },
+      staleTime: 60_000,
     }),
   ];
 
@@ -821,10 +1092,6 @@ export function prefetchCriticalData(qc: QueryClient, userId: string, isOwner: b
   void Promise.all(tasks);
 }
 
-export function resetPrefetchMarker() {
-  prefetchedForUid = null;
-}
-
 // Non-looping reader of pending queue orders from syncSnapshot (role-scoped)
 export function usePendingQueueOrders() {
   const { user, isOwner } = useAuth();
@@ -848,7 +1115,7 @@ export function useFollowupOrders() {
     staleTime: 60_000,
     initialData: () => {
       if (!userId) return undefined;
-      const snap = readCachedOrdersSnapshot(userId);
+      const snap = getOrdersMirrorSnapshot(userId, isOwner);
       if (!snap || snap.length === 0) return undefined;
       return snap.filter((o) => {
         const st = normalizeOrderStatus(o.status);
@@ -861,6 +1128,19 @@ export function useFollowupOrders() {
     },
     initialDataUpdatedAt: 0,
     queryFn: async () => {
+      const localFollowups = () => {
+        const snap = getOrdersMirrorSnapshot(userId, isOwner);
+        return snap.filter((o) => {
+          const st = normalizeOrderStatus(o.status);
+          return (
+            !o.deleted_at &&
+            (st === 'order_placed' || st === 'order_delivered' || st === 'order_completed') &&
+            (isOwner || o.created_by === userId)
+          );
+        });
+      };
+      if (!navigator.onLine) return localFollowups();
+
       const cutoff = new Date(Date.now() - 45 * 24 * 60 * 60 * 1000).toISOString();
       const buildQuery = (selectCols: string) => {
         let q = supabase
@@ -877,47 +1157,78 @@ export function useFollowupOrders() {
         return q;
       };
 
-      let { data, error } = await buildQuery(getOrderSelectColumns());
-      if (error && supportsReviewColumns && isMissingReviewColumnError(error)) {
-        supportsReviewColumns = false;
-        const retry = await buildQuery(ORDER_SELECT_BASE);
-        data = retry.data;
-        error = retry.error;
+      try {
+        let { data, error } = await buildQuery(getOrderSelectColumns());
+        if (error && supportsReviewColumns && isMissingReviewColumnError(error)) {
+          supportsReviewColumns = false;
+          const retry = await buildQuery(ORDER_SELECT_BASE);
+          data = retry.data;
+          error = retry.error;
+        }
+        if (error) throw error;
+        return mapOrderRows(data);
+      } catch (err) {
+        if (isNetworkError(err)) return localFollowups();
+        throw err;
       }
-      if (error) throw error;
-      return mapOrderRows(data);
     },
   });
 }
 
 export function useOrderEvents(orderId?: string) {
-  const { user, staff } = useAuth();
+  const { user, staff, isOwner } = useAuth();
   return useQuery({
     queryKey: ['order_events', orderId],
-    enabled: Boolean(user && staff) && Boolean(orderId) && !String(orderId).startsWith('local-'),
+    enabled: Boolean(user && staff) && Boolean(orderId),
     queryFn: async () => {
+      if (!orderId || String(orderId).startsWith('local-') || !navigator.onLine) {
+        return [] as OrderEvent[];
+      }
       const staffMap = getCachedStaffMap();
-      const { data, error } = await supabase
-        .from('order_events')
-        .select('id, order_id, staff_id, action, detail, created_at')
-        .eq('order_id', orderId!)
-        .order('created_at', { ascending: false });
-      if (error) throw error;
-      return (data || []).map((e) => ({
-        id: e.id as number,
-        order_id: e.order_id as string,
-        staff_id: e.staff_id as string | null,
-        staff_name: e.staff_id ? staffMap.get(e.staff_id as string) || '' : '',
-        action: e.action as string,
-        detail: (e.detail as Record<string, unknown>) || {},
-        created_at: e.created_at as string,
-      })) as OrderEvent[];
+      try {
+        const { data, error } = await supabase
+          .from('order_events')
+          .select('id, order_id, staff_id, action, detail, created_at')
+          .eq('order_id', orderId)
+          .order('created_at', { ascending: false });
+        if (error) throw error;
+        return (data || []).map((e) => ({
+          id: e.id as number,
+          order_id: e.order_id as string,
+          staff_id: e.staff_id as string | null,
+          staff_name: e.staff_id ? staffMap.get(e.staff_id as string) || '' : '',
+          action: e.action as string,
+          detail: (e.detail as Record<string, unknown>) || {},
+          created_at: e.created_at as string,
+        })) as OrderEvent[];
+      } catch (err) {
+        if (isNetworkError(err)) {
+          const mirrorOrder = user?.id
+            ? getOrdersMirrorSnapshot(user.id, isOwner).find((o) => o.id === orderId)
+            : undefined;
+          if (mirrorOrder) {
+            return [
+              {
+                id: 1,
+                order_id: orderId,
+                staff_id: mirrorOrder.created_by ?? null,
+                staff_name: mirrorOrder.created_by_name || '',
+                action: 'created',
+                detail: { source: mirrorOrder.source, total: mirrorOrder.total },
+                created_at: mirrorOrder.created_at,
+              },
+            ] as OrderEvent[];
+          }
+          return [] as OrderEvent[];
+        }
+        throw err;
+      }
     },
   });
 }
 
 // ============================================================================
-// Customer Lookup & Analytics RPC Hooks
+// Customer Lookup & Analytics RPC Hooks (0ms Instant Local + Background RPC)
 // ============================================================================
 
 function buildLocalCustomerLookup(
@@ -927,12 +1238,16 @@ function buildLocalCustomerLookup(
 ): CustomerLookupResult | undefined {
   const norm = normalizeBdPhone(phone);
   if (norm.length < 10 || !userId) return undefined;
-  const defaultKey = [...getDefaultOrdersQueryKey(userId, Boolean(isOwner))];
-  const cachedOrders =
-    globalQueryClient.getQueryData<OrdersInfinite>(defaultKey)?.pages.flatMap((p) => p.items) ||
-    readCachedOrdersSnapshot(userId) ||
-    [];
-  const matched = cachedOrders.filter(
+
+  const mirrorOrders = getOrdersMirrorSnapshot(userId, Boolean(isOwner));
+  const combined = mergeOrdersWithPendingQueue(
+    mirrorOrders,
+    syncSnapshot.pendingOrders,
+    userId,
+    Boolean(isOwner),
+  );
+
+  const matched = combined.filter(
     (o) =>
       !o.deleted_at &&
       (isOwner || o.created_by === userId) &&
@@ -991,41 +1306,213 @@ export function useCustomerLookup(phone: string) {
     staleTime: 30_000,
     placeholderData: localSnap,
     queryFn: async () => {
-      const { data, error } = await supabase.rpc('customer_lookup', { p_phone: debouncedPhone });
-      if (error) throw error;
-      return data as CustomerLookupResult;
+      const localRes = (): CustomerLookupResult =>
+        buildLocalCustomerLookup(debouncedPhone, user?.id, isOwner) || {
+          found: false,
+          phone_norm: norm,
+          total_orders: 0,
+          cancelled_orders: 0,
+          recent_7d_orders: [],
+        };
+
+      if (!navigator.onLine) return localRes();
+      try {
+        const { data, error } = await supabase.rpc('customer_lookup', { p_phone: debouncedPhone });
+        if (error) throw error;
+        return data as CustomerLookupResult;
+      } catch (err) {
+        if (isNetworkError(err)) return localRes();
+        throw err;
+      }
     },
   });
 }
 
 export function useSalesSummary(pFrom: string | null, pTo: string | null) {
   const { user, staff, isOwner } = useAuth();
+  const userId = user?.id || '';
+  const mirrorOrders = useOrdersMirror(userId || null, isOwner);
+  const sync = useSyncStore();
+  const { data: settings } = useSettings();
+  const { data: staffList = [] } = useStaffList();
+
+  const localSummary = useMemo(
+    () =>
+      computeLocalSalesSummary({
+        orders: mirrorOrders,
+        pendingOrders: sync.pendingOrders,
+        pFrom,
+        pTo,
+        userId,
+        isOwner,
+        teamSalesVisible: Boolean(settings?.team_sales_visible),
+        staffList,
+      }),
+    [isOwner, mirrorOrders, pFrom, pTo, settings?.team_sales_visible, staffList, sync.pendingOrders, userId],
+  );
+
+  const hasOfflinePending = sync.pendingOrdersCount > 0 || sync.pendingActionsCount > 0;
+  const hasLocalOrders = mirrorOrders.length > 0 || sync.pendingOrders.length > 0;
+
   return useQuery({
-    queryKey: ['sales_summary', user?.id || '', isOwner ? 'owner' : 'staff', pFrom, pTo],
+    queryKey: ['sales_summary', userId, isOwner ? 'owner' : 'staff', pFrom, pTo],
     enabled: Boolean(user && staff) && isSupabaseConfigured,
+    staleTime: 60_000,
+    initialData: hasLocalOrders || !sync.online ? localSummary : undefined,
+    initialDataUpdatedAt: 0,
+    placeholderData: localSummary,
     queryFn: async () => {
-      const { data, error } = await supabase.rpc('sales_summary', {
-        p_from: pFrom,
-        p_to: pTo,
-      });
-      if (error) throw error;
-      return data as SalesSummary;
+      if (!navigator.onLine || hasOfflinePending) {
+        return localSummary;
+      }
+      try {
+        const { data, error } = await supabase.rpc('sales_summary', {
+          p_from: pFrom,
+          p_to: pTo,
+        });
+        if (error) throw error;
+        const remote = data as SalesSummary;
+        // Blend 10-status breakdown fields if server RPC is pre-007
+        if (remote?.totals && remote.totals.placed_orders === undefined) {
+          return {
+            ...remote,
+            totals: {
+              ...localSummary.totals,
+              ...remote.totals,
+              placed_orders: localSummary.totals.placed_orders,
+              shipped_orders: localSummary.totals.shipped_orders,
+              completed_orders: localSummary.totals.completed_orders,
+              returned_orders: localSummary.totals.returned_orders,
+              on_hold_orders: localSummary.totals.on_hold_orders,
+              payment_onprocess_orders: localSummary.totals.payment_onprocess_orders,
+              payment_failed_orders: localSummary.totals.payment_failed_orders,
+            },
+          };
+        }
+        return remote;
+      } catch (err) {
+        if (isNetworkError(err)) return localSummary;
+        throw err;
+      }
+    },
+  });
+}
+
+export function useOrdersInRange(pFrom: string | null, pTo: string | null) {
+  const { user, staff, isOwner } = useAuth();
+  const userId = user?.id || '';
+  const mirrorOrders = useOrdersMirror(userId || null, isOwner);
+  const sync = useSyncStore();
+
+  const localRanged = useMemo(() => {
+    const combined = mergeOrdersWithPendingQueue(
+      mirrorOrders,
+      sync.pendingOrders,
+      userId,
+      isOwner,
+    );
+    return filterOrdersByDateRange(
+      applyPendingActionsToOrders(combined, sync.pendingActions),
+      pFrom,
+      pTo,
+    );
+  }, [isOwner, mirrorOrders, pFrom, pTo, sync.pendingActions, sync.pendingOrders, userId]);
+
+  return useQuery({
+    queryKey: ['orders_range', userId, isOwner ? 'owner' : 'staff', pFrom, pTo],
+    enabled: Boolean(user && staff) && isSupabaseConfigured,
+    staleTime: 60_000,
+    initialData: localRanged.length > 0 || !sync.online ? localRanged : undefined,
+    initialDataUpdatedAt: 0,
+    placeholderData: localRanged,
+    queryFn: async () => {
+      if (!navigator.onLine) return localRanged;
+      const buildQuery = (selectCols: string) => {
+        let q = supabase
+          .from('orders')
+          .select(selectCols)
+          .is('deleted_at', null)
+          .order('created_at', { ascending: false })
+          .limit(1500);
+        if (!isOwner && userId) {
+          q = q.eq('created_by', userId);
+        }
+        if (pFrom) q = q.gte('created_at', pFrom);
+        if (pTo) q = q.lte('created_at', pTo);
+        return q;
+      };
+
+      try {
+        let { data, error } = await buildQuery(getOrderSelectColumns());
+        if (error && supportsReviewColumns && isMissingReviewColumnError(error)) {
+          supportsReviewColumns = false;
+          const retry = await buildQuery(ORDER_SELECT_BASE);
+          data = retry.data;
+          error = retry.error;
+        }
+        if (error) throw error;
+        const mapped = applyPendingActionsToOrders(mapOrderRows(data), syncSnapshot.pendingActions);
+        if (userId && mapped.length > 0) {
+          mergePageIntoOrdersMirror(userId, isOwner, mapped);
+        }
+        return mapped;
+      } catch (err) {
+        if (isNetworkError(err)) return localRanged;
+        throw err;
+      }
     },
   });
 }
 
 export function useProfitSummary(pFrom: string | null, pTo: string | null) {
-  const { isOwner } = useAuth();
+  const { user, isOwner } = useAuth();
+  const userId = user?.id || '';
+  const mirrorOrders = useOrdersMirror(userId || null, isOwner);
+  const sync = useSyncStore();
+  const { data: ownerSettings } = useOwnerSettings();
+  const { data: settings } = useSettings();
+  const { data: productCosts = [] } = useProductCosts();
+
+  const localProfit = useMemo(
+    () =>
+      computeLocalProfitSummary({
+        orders: mirrorOrders,
+        pendingOrders: sync.pendingOrders,
+        pFrom,
+        pTo,
+        userId,
+        ownerSettings,
+        settings,
+        productCosts,
+      }),
+    [mirrorOrders, ownerSettings, pFrom, pTo, productCosts, settings, sync.pendingOrders, userId],
+  );
+
+  const hasOfflinePending = sync.pendingOrdersCount > 0 || sync.pendingActionsCount > 0;
+  const hasLocalData = mirrorOrders.length > 0 || sync.pendingOrders.length > 0;
+
   return useQuery({
     queryKey: ['profit_summary', pFrom, pTo],
     enabled: isOwner && isSupabaseConfigured,
+    staleTime: 60_000,
+    initialData: hasLocalData || !sync.online ? localProfit : undefined,
+    initialDataUpdatedAt: 0,
+    placeholderData: localProfit,
     queryFn: async () => {
-      const { data, error } = await supabase.rpc('profit_summary', {
-        p_from: pFrom,
-        p_to: pTo,
-      });
-      if (error) throw error;
-      return data as ProfitSummary;
+      if (!navigator.onLine || hasOfflinePending) {
+        return localProfit;
+      }
+      try {
+        const { data, error } = await supabase.rpc('profit_summary', {
+          p_from: pFrom,
+          p_to: pTo,
+        });
+        if (error) throw error;
+        return data as ProfitSummary;
+      } catch (err) {
+        if (isNetworkError(err)) return localProfit;
+        throw err;
+      }
     },
   });
 }
@@ -1052,27 +1539,106 @@ function syncDefaultOrdersSnapshot(qc: QueryClient) {
       data?.pages
     ) {
       const flattened = data.pages.flatMap((p) => p.items);
-      writeCachedOrdersSnapshot(flattened, key[1]);
+      mergePageIntoOrdersMirror(key[1], key[2] === 'owner', flattened);
     }
   }
 }
 
-function patchOrderInInfiniteCaches(qc: QueryClient, updated: Order) {
-  qc.setQueriesData<OrdersInfinite>({ queryKey: ['orders'] }, (old) => {
+function getMirrorScopeFromInfiniteCaches(qc: QueryClient): { userId: string; isOwner: boolean } | null {
+  const queries = qc.getQueriesData<OrdersInfinite>({ queryKey: ['orders'] });
+  for (const [key] of queries) {
+    if (Array.isArray(key) && typeof key[1] === 'string' && key[1]) {
+      return { userId: key[1], isOwner: key[2] === 'owner' };
+    }
+  }
+  return null;
+}
+
+function doesOrderMatchQueryKey(order: Order, key: readonly unknown[]): boolean {
+  // key = ['orders', userId, role, search, dateFilter, statusFilter, sourceFilter, staffFilter]
+  if (!Array.isArray(key) || key[0] !== 'orders' || key.length < 8) return true;
+  const userId = typeof key[1] === 'string' ? key[1] : '';
+  const isOwner = key[2] === 'owner';
+  const search = typeof key[3] === 'string' ? key[3] : '';
+  const dateFilter = (typeof key[4] === 'string' ? key[4] : 'all') as DateFilterKind;
+  const statusFilter = (typeof key[5] === 'string' ? key[5] : 'all') as OrderStatus | 'all';
+  const sourceFilter = (typeof key[6] === 'string' ? key[6] : 'all') as OrderSource | 'all';
+  const staffFilter = typeof key[7] === 'string' ? key[7] : 'all';
+
+  return (
+    filterOrdersLocally(
+      [order],
+      { search, dateFilter, statusFilter, sourceFilter, staffFilter },
+      { userId, isOwner },
+    ).length > 0
+  );
+}
+
+function applyOrderTransformToInfiniteCaches(
+  qc: QueryClient,
+  orderId: string,
+  getNextOrder: (existing: Order) => Order,
+) {
+  const existing = findOrderInCaches(qc, orderId);
+  const queries = qc.getQueriesData<OrdersInfinite>({ queryKey: ['orders'] });
+
+  for (const [key, old] of queries) {
+    if (!old?.pages || old.pages.length === 0) continue;
+    let foundInQuery = false;
+    let nextOrderForQuery: Order | null = existing ? getNextOrder(existing) : null;
+
+    const mappedPages = old.pages.map((page) => {
+      const nextItems: Order[] = [];
+      for (const item of page.items) {
+        if (item.id === orderId) {
+          foundInQuery = true;
+          const updatedItem = getNextOrder(item);
+          nextOrderForQuery = updatedItem;
+          if (doesOrderMatchQueryKey(updatedItem, key)) {
+            nextItems.push(updatedItem);
+          }
+        } else {
+          nextItems.push(item);
+        }
+      }
+      return { ...page, items: nextItems };
+    });
+
+    if (!foundInQuery && nextOrderForQuery && doesOrderMatchQueryKey(nextOrderForQuery, key)) {
+      const [first, ...rest] = mappedPages;
+      const mergedFirst = [nextOrderForQuery, ...first.items].sort((a, b) =>
+        String(b.created_at || '').localeCompare(String(a.created_at || '')),
+      );
+      qc.setQueryData<OrdersInfinite>(key, {
+        ...old,
+        pages: [{ ...first, items: mergedFirst }, ...rest],
+      });
+    } else if (foundInQuery) {
+      qc.setQueryData<OrdersInfinite>(key, {
+        ...old,
+        pages: mappedPages,
+      });
+    }
+  }
+
+  qc.setQueriesData<Order[]>({ queryKey: ['orders_range'] }, (old) => {
     if (!old) return old;
-    return {
-      ...old,
-      pages: old.pages.map((page) => ({
-        ...page,
-        items: page.items.map((o) => (o.id === updated.id ? updated : o)),
-      })),
-    };
+    return old.map((o) => (o.id === orderId ? getNextOrder(o) : o));
   });
-  qc.setQueriesData<Order[]>({ queryKey: ['followup_orders'] }, (old) => {
-    if (!old) return old;
-    return old.map((o) => (o.id === updated.id ? updated : o));
-  });
+
+  const scope = getMirrorScopeFromInfiniteCaches(qc);
+  if (scope) {
+    patchOrderInMirror(scope.userId, scope.isOwner, orderId, getNextOrder);
+  }
   syncDefaultOrdersSnapshot(qc);
+}
+
+function patchOrderInInfiniteCaches(qc: QueryClient, updated: Order) {
+  applyOrderTransformToInfiniteCaches(qc, updated.id, () => updated);
+  const scope = getMirrorScopeFromInfiniteCaches(qc);
+  if (scope) {
+    upsertOrderInMirror(scope.userId, scope.isOwner, updated);
+  }
 }
 
 function patchOrderFieldsInInfiniteCaches(
@@ -1080,21 +1646,7 @@ function patchOrderFieldsInInfiniteCaches(
   orderId: string,
   updater: (o: Order) => Order,
 ) {
-  qc.setQueriesData<OrdersInfinite>({ queryKey: ['orders'] }, (old) => {
-    if (!old) return old;
-    return {
-      ...old,
-      pages: old.pages.map((page) => ({
-        ...page,
-        items: page.items.map((o) => (o.id === orderId ? updater(o) : o)),
-      })),
-    };
-  });
-  qc.setQueriesData<Order[]>({ queryKey: ['followup_orders'] }, (old) => {
-    if (!old) return old;
-    return old.map((o) => (o.id === orderId ? updater(o) : o));
-  });
-  syncDefaultOrdersSnapshot(qc);
+  applyOrderTransformToInfiniteCaches(qc, orderId, updater);
 }
 
 function removeOrderFromInfiniteCaches(qc: QueryClient, orderId: string) {
@@ -1112,6 +1664,14 @@ function removeOrderFromInfiniteCaches(qc: QueryClient, orderId: string) {
     if (!old) return old;
     return old.filter((o) => o.id !== orderId);
   });
+  qc.setQueriesData<Order[]>({ queryKey: ['orders_range'] }, (old) => {
+    if (!old) return old;
+    return old.filter((o) => o.id !== orderId);
+  });
+  const scope = getMirrorScopeFromInfiniteCaches(qc);
+  if (scope) {
+    removeOrderFromMirror(scope.userId, scope.isOwner, orderId);
+  }
   syncDefaultOrdersSnapshot(qc);
 }
 
@@ -1140,6 +1700,10 @@ function prependOrderToDefaultCache(qc: QueryClient, order: Order) {
       pages: [{ ...first, items: [order, ...first.items] }, ...rest],
     };
   });
+  const scope = getMirrorScopeFromInfiniteCaches(qc);
+  if (scope) {
+    upsertOrderInMirror(scope.userId, scope.isOwner, order);
+  }
   syncDefaultOrdersSnapshot(qc);
 }
 
@@ -1151,6 +1715,44 @@ function rollbackOrdersQueries(
     qc.setQueryData(key, data);
   }
   syncDefaultOrdersSnapshot(qc);
+}
+
+function findOrderInCaches(qc: QueryClient, orderId: string): Order | undefined {
+  const orderQueries = qc.getQueriesData<OrdersInfinite>({ queryKey: ['orders'] });
+  for (const [, data] of orderQueries) {
+    if (!data?.pages) continue;
+    for (const page of data.pages) {
+      const hit = page.items.find((o) => o.id === orderId);
+      if (hit) return hit;
+    }
+  }
+  const followups = qc.getQueriesData<Order[]>({ queryKey: ['followup_orders'] });
+  for (const [, list] of followups) {
+    const hit = list?.find((o) => o.id === orderId);
+    if (hit) return hit;
+  }
+  const scope = getMirrorScopeFromInfiniteCaches(qc);
+  if (scope) {
+    const mirrorHit = getOrdersMirrorSnapshot(scope.userId, scope.isOwner).find(
+      (o) => o.id === orderId,
+    );
+    if (mirrorHit) return mirrorHit;
+  }
+  const pendingHit = syncSnapshot.pendingOrders.find((p) => `local-${p.client_id}` === orderId);
+  if (pendingHit) return pendingPayloadToOptimisticOrder(pendingHit);
+  return undefined;
+}
+
+export function isNetworkError(err: unknown): boolean {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return true;
+  const rawMsg =
+    err && typeof err === 'object' && 'message' in err
+      ? (err as { message?: unknown }).message
+      : err;
+  const msg = String(rawMsg || '');
+  return /Failed to fetch|NetworkError|Load failed|fetch|timeout|ECONNRESET|ERR_INTERNET_DISCONNECTED|network/i.test(
+    msg,
+  );
 }
 
 // ============================================================================
@@ -1229,7 +1831,8 @@ export function useCreateOrder() {
         });
         qc.invalidateQueries({ queryKey: ['orders'] });
         qc.invalidateQueries({ queryKey: ['followup_orders'] });
-        qc.invalidateQueries({ queryKey: ['sales_summary'] });
+        qc.invalidateQueries({ queryKey: ['orders_range'] });
+      qc.invalidateQueries({ queryKey: ['sales_summary'] });
         qc.invalidateQueries({ queryKey: ['profit_summary'] });
         return { order: saved, offlineQueued: false };
       } catch (err) {
@@ -1256,6 +1859,7 @@ export function useCreateOrder() {
 
 export function useUpdateOrder() {
   const qc = useQueryClient();
+  const { user } = useAuth();
   return useMutation({
     onMutate: async (params: {
       orderId: string;
@@ -1263,7 +1867,6 @@ export function useUpdateOrder() {
       payload: Record<string, unknown>;
       optimisticOrder?: Partial<Order>;
     }) => {
-      await qc.cancelQueries({ queryKey: ['orders'] });
       const snapshots = qc.getQueriesData<OrdersInfinite>({ queryKey: ['orders'] });
       if (params.optimisticOrder) {
         patchOrderFieldsInInfiniteCaches(qc, params.orderId, (o) => ({
@@ -1272,6 +1875,7 @@ export function useUpdateOrder() {
           updated_at: new Date().toISOString(),
         }));
       }
+      void qc.cancelQueries({ queryKey: ['orders'] });
       return { snapshots };
     },
     mutationFn: async (params: {
@@ -1280,37 +1884,113 @@ export function useUpdateOrder() {
       payload: Record<string, unknown>;
       optimisticOrder?: Partial<Order>;
     }) => {
-      const expectedTs = params.expectedUpdatedAt?.trim() || null;
-      let { data, error } = await supabase.rpc('update_order', {
-        p_order_id: params.orderId,
-        p_expected_updated_at: expectedTs,
-        payload: params.payload,
-      });
-      if (
-        error &&
-        expectedTs &&
-        /CONFLICT|22007|invalid input syntax for type timestamp/i.test(String(error.message || ''))
-      ) {
-        const retry = await supabase.rpc('update_order', {
+      const queueOfflineEdit = async (): Promise<Order> => {
+        if (params.orderId.startsWith('local-')) {
+          const clientId = params.orderId.replace(/^local-/, '');
+          const pl = params.payload;
+          const opt = params.optimisticOrder;
+          const updatedPending = await patchPendingOrder(clientId, (p) => ({
+            ...p,
+            source: (pl.source as OrderSource) ?? p.source,
+            name: (pl.name as string) ?? p.name,
+            phone: (pl.phone as string) ?? p.phone,
+            address: (pl.address as string) ?? p.address,
+            notes: (pl.notes as string) ?? p.notes,
+            receipt_link: (pl.receipt_link as string) ?? p.receipt_link,
+            location: (pl.location as Order['location']) ?? p.location,
+            is_exchange: pl.is_exchange !== undefined ? Boolean(pl.is_exchange) : p.is_exchange,
+            delivery_charge:
+              pl.delivery_charge !== undefined ? Number(pl.delivery_charge) : p.delivery_charge,
+            is_free_delivery:
+              pl.is_free_delivery !== undefined ? Boolean(pl.is_free_delivery) : p.is_free_delivery,
+            discount: pl.discount !== undefined ? Number(pl.discount) : p.discount,
+            advance_amount:
+              pl.advance_amount !== undefined ? Number(pl.advance_amount) : p.advance_amount,
+            advance_method: (pl.advance_method as string) ?? p.advance_method,
+            items: Array.isArray(pl.items) ? (pl.items as PendingOrderPayload['items']) : p.items,
+            _preview_total:
+              opt?.total !== undefined ? Number(opt.total) : p._preview_total,
+            _preview_product_total:
+              opt?.product_total !== undefined
+                ? Number(opt.product_total)
+                : p._preview_product_total,
+          }));
+          await refreshPendingQueueStats();
+          if (updatedPending) return pendingPayloadToOptimisticOrder(updatedPending);
+        }
+
+        await enqueuePendingAction({
+          id: `act-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          type: 'update_order',
+          orderId: params.orderId,
+          expectedUpdatedAt: params.expectedUpdatedAt,
+          payload: params.payload,
+          updatedBy: user?.id ?? null,
+          createdAt: new Date().toISOString(),
+        });
+        await refreshPendingQueueStats();
+        const cached = findOrderInCaches(qc, params.orderId);
+        if (cached) {
+          return { ...cached, _offlinePending: true, _syncFailed: false };
+        }
+        return {
+          ...(params.optimisticOrder as Order),
+          id: params.orderId,
+          updated_at: new Date().toISOString(),
+          _offlinePending: true,
+        } as Order;
+      };
+
+      if (!navigator.onLine || params.orderId.startsWith('local-')) {
+        return queueOfflineEdit();
+      }
+
+      try {
+        const expectedTs = params.expectedUpdatedAt?.trim() || null;
+        let { data, error } = await supabase.rpc('update_order', {
           p_order_id: params.orderId,
-          p_expected_updated_at: null,
+          p_expected_updated_at: expectedTs,
           payload: params.payload,
         });
-        data = retry.data;
-        error = retry.error;
+        if (
+          error &&
+          expectedTs &&
+          /CONFLICT|22007|invalid input syntax for type timestamp/i.test(String(error.message || ''))
+        ) {
+          const retry = await supabase.rpc('update_order', {
+            p_order_id: params.orderId,
+            p_expected_updated_at: null,
+            payload: params.payload,
+          });
+          data = retry.data;
+          error = retry.error;
+        }
+        if (error) {
+          if (isNetworkError(error) && !params.orderId.startsWith('local-')) {
+            return queueOfflineEdit();
+          }
+          throw new Error(error.message);
+        }
+        return mapOrderRow(data as Record<string, unknown>);
+      } catch (err) {
+        if (isNetworkError(err) && !params.orderId.startsWith('local-')) {
+          return queueOfflineEdit();
+        }
+        throw err;
       }
-      if (error) throw new Error(error.message);
-      return mapOrderRow(data as Record<string, unknown>);
     },
     onError: (_err, _vars, ctx) => {
       if (ctx?.snapshots) rollbackOrdersQueries(qc, ctx.snapshots);
     },
     onSuccess: (updated, vars) => {
       patchOrderInInfiniteCaches(qc, updated);
-      qc.invalidateQueries({ queryKey: ['followup_orders'] });
-      qc.invalidateQueries({ queryKey: ['order_events', vars.orderId] });
-      qc.invalidateQueries({ queryKey: ['sales_summary'] });
-      qc.invalidateQueries({ queryKey: ['profit_summary'] });
+      if (!updated._offlinePending && navigator.onLine) {
+        qc.invalidateQueries({ queryKey: ['followup_orders'] });
+        qc.invalidateQueries({ queryKey: ['order_events', vars.orderId] });
+        qc.invalidateQueries({ queryKey: ['orders_range'] });
+        qc.invalidateQueries({ queryKey: ['sales_summary'] });
+        qc.invalidateQueries({ queryKey: ['profit_summary'] });
+      }
     },
   });
 }
@@ -1326,7 +2006,6 @@ export function useUpdateOrderStatus() {
       cancelReason?: string | null;
       expectedUpdatedAt?: string | null;
     }) => {
-      await qc.cancelQueries({ queryKey: ['orders'] });
       const snapshots = qc.getQueriesData<OrdersInfinite>({ queryKey: ['orders'] });
       patchOrderFieldsInInfiniteCaches(qc, params.orderId, (o) => ({
         ...o,
@@ -1338,6 +2017,7 @@ export function useUpdateOrderStatus() {
             : o.delivered_at,
         updated_at: new Date().toISOString(),
       }));
+      void qc.cancelQueries({ queryKey: ['orders'] });
       return { snapshots };
     },
     mutationFn: async (params: {
@@ -1346,14 +2026,57 @@ export function useUpdateOrderStatus() {
       cancelReason?: string | null;
       expectedUpdatedAt?: string | null;
     }) => {
-      if (params.orderId.startsWith('local-')) {
-        throw new Error(
-          'অর্ডারটি এখনো সার্ভারে সিঙ্ক হয়নি — ইন্টারনেট সংযোগ পেলে আপডেট করা যাবে।',
-        );
-      }
-
       const cleanReason = params.cancelReason?.trim() || null;
       const expectedTs = params.expectedUpdatedAt?.trim() || null;
+
+      if (params.orderId.startsWith('local-')) {
+        const clientId = params.orderId.replace(/^local-/, '');
+        const updatedPending = await patchPendingOrder(clientId, (p) => ({
+          ...p,
+          _status: params.status,
+          _cancel_reason: params.status === 'order_cancelled' ? cleanReason : null,
+        }));
+        await refreshPendingQueueStats();
+        if (updatedPending) return pendingPayloadToOptimisticOrder(updatedPending);
+        const cached = findOrderInCaches(qc, params.orderId);
+        return {
+          ...(cached as Order),
+          id: params.orderId,
+          status: params.status,
+          cancel_reason:
+            params.status === 'order_cancelled' ? cleanReason : cached?.cancel_reason ?? null,
+          _offlinePending: true,
+          _syncFailed: false,
+        };
+      }
+
+      const queueOfflineStatus = async (): Promise<Order> => {
+        await enqueuePendingAction({
+          id: `act-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          type: 'update_status',
+          orderId: params.orderId,
+          status: params.status,
+          cancelReason: cleanReason,
+          expectedUpdatedAt: expectedTs,
+          updatedBy: user?.id ?? null,
+          createdAt: new Date().toISOString(),
+        });
+        await refreshPendingQueueStats();
+        const cached = findOrderInCaches(qc, params.orderId);
+        return {
+          ...(cached as Order),
+          id: params.orderId,
+          status: params.status,
+          cancel_reason:
+            params.status === 'order_cancelled' ? cleanReason : cached?.cancel_reason ?? null,
+          _offlinePending: true,
+          _syncFailed: false,
+        };
+      };
+
+      if (!navigator.onLine) {
+        return queueOfflineStatus();
+      }
 
       const directUpdateStatus = async (targetStatus: string, prevStatus?: string) => {
         const { error: updErr } = await supabase
@@ -1397,87 +2120,101 @@ export function useUpdateOrderStatus() {
         return { data: mapOrderRow(fresh as unknown as Record<string, unknown>), error: null };
       };
 
-      let { data, error } = await supabase.rpc('update_order_status', {
-        p_order_id: params.orderId,
-        p_status: params.status,
-        p_cancel_reason: cleanReason,
-        p_expected_updated_at: expectedTs,
-      });
-
-      // Stale/optimistic updated_at timestamp conflict or invalid syntax -> retry cleanly without timestamp lock
-      if (
-        error &&
-        expectedTs &&
-        /CONFLICT|22007|invalid input syntax for type timestamp/i.test(String(error.message || ''))
-      ) {
-        const retryNoLock = await supabase.rpc('update_order_status', {
+      try {
+        let { data, error } = await supabase.rpc('update_order_status', {
           p_order_id: params.orderId,
           p_status: params.status,
           p_cancel_reason: cleanReason,
-          p_expected_updated_at: null,
+          p_expected_updated_at: expectedTs,
         });
-        data = retryNoLock.data;
-        error = retryNoLock.error;
-      }
 
-      if (error) {
-        const msg = String(error.message || '');
-        const isMissingRpc =
-          error.code === '42883' ||
-          /Could not find the function|function public\.update_order_status|does not exist/i.test(msg);
-
-        if (isMissingRpc || /CONFLICT/i.test(msg)) {
-          const direct = await directUpdateStatus(params.status);
-          if (!direct.error && direct.data) {
-            return direct.data;
-          }
-          if (direct.error) {
-            error = direct.error;
-          }
+        // Stale/optimistic updated_at timestamp conflict or invalid syntax -> retry cleanly without timestamp lock
+        if (
+          error &&
+          expectedTs &&
+          /CONFLICT|22007|invalid input syntax for type timestamp/i.test(String(error.message || ''))
+        ) {
+          const retryNoLock = await supabase.rpc('update_order_status', {
+            p_order_id: params.orderId,
+            p_status: params.status,
+            p_cancel_reason: cleanReason,
+            p_expected_updated_at: null,
+          });
+          data = retryNoLock.data;
+          error = retryNoLock.error;
         }
 
-        const errMsg = String(error?.message || '');
-        const isConstraintOrValidation =
-          error?.code === '23514' ||
-          /Invalid status|orders_status_check|23514/i.test(errMsg);
-
-        if (isConstraintOrValidation) {
-          const legacyStatus = toLegacyStatusFallback(params.status);
-          if (legacyStatus) {
-            const retryLegacyRpc = await supabase.rpc('update_order_status', {
-              p_order_id: params.orderId,
-              p_status: legacyStatus,
-              p_cancel_reason: cleanReason,
-              p_expected_updated_at: null,
-            });
-            if (!retryLegacyRpc.error && retryLegacyRpc.data) {
-              return mapOrderRow(retryLegacyRpc.data as Record<string, unknown>);
-            }
-            const directLegacy = await directUpdateStatus(legacyStatus);
-            if (!directLegacy.error && directLegacy.data) {
-              return directLegacy.data;
-            }
-            throw new Error(directLegacy.error?.message || retryLegacyRpc.error?.message || errMsg);
+        if (error) {
+          if (isNetworkError(error)) {
+            return queueOfflineStatus();
           }
-          throw new Error(
-            `নতুন "${getOrderStatusLabel(params.status, 'bn')}" স্ট্যাটাস চালু করতে Supabase-এ 007_order_statuses_and_profile.sql রান করুন।`,
-          );
+
+          const msg = String(error.message || '');
+          const isMissingRpc =
+            error.code === '42883' ||
+            /Could not find the function|function public\.update_order_status|does not exist/i.test(msg);
+
+          if (isMissingRpc || /CONFLICT/i.test(msg)) {
+            const direct = await directUpdateStatus(params.status);
+            if (!direct.error && direct.data) {
+              return direct.data;
+            }
+            if (direct.error) {
+              error = direct.error;
+            }
+          }
+
+          const errMsg = String(error?.message || '');
+          const isConstraintOrValidation =
+            error?.code === '23514' ||
+            /Invalid status|orders_status_check|23514/i.test(errMsg);
+
+          if (isConstraintOrValidation) {
+            const legacyStatus = toLegacyStatusFallback(params.status);
+            if (legacyStatus) {
+              const retryLegacyRpc = await supabase.rpc('update_order_status', {
+                p_order_id: params.orderId,
+                p_status: legacyStatus,
+                p_cancel_reason: cleanReason,
+                p_expected_updated_at: null,
+              });
+              if (!retryLegacyRpc.error && retryLegacyRpc.data) {
+                return mapOrderRow(retryLegacyRpc.data as Record<string, unknown>);
+              }
+              const directLegacy = await directUpdateStatus(legacyStatus);
+              if (!directLegacy.error && directLegacy.data) {
+                return directLegacy.data;
+              }
+              throw new Error(directLegacy.error?.message || retryLegacyRpc.error?.message || errMsg);
+            }
+            throw new Error(
+              `নতুন "${getOrderStatusLabel(params.status, 'bn')}" স্ট্যাটাস চালু করতে Supabase-এ 007_order_statuses_and_profile.sql রান করুন।`,
+            );
+          }
+
+          throw new Error(errMsg || 'Failed to update status');
         }
 
-        throw new Error(errMsg || 'Failed to update status');
+        return mapOrderRow(data as Record<string, unknown>);
+      } catch (err) {
+        if (isNetworkError(err)) {
+          return queueOfflineStatus();
+        }
+        throw err;
       }
-
-      return mapOrderRow(data as Record<string, unknown>);
     },
     onError: (_err, _vars, ctx) => {
       if (ctx?.snapshots) rollbackOrdersQueries(qc, ctx.snapshots);
     },
     onSuccess: (updated, vars) => {
       patchOrderInInfiniteCaches(qc, updated);
-      qc.invalidateQueries({ queryKey: ['followup_orders'] });
-      qc.invalidateQueries({ queryKey: ['order_events', vars.orderId] });
+      if (!updated._offlinePending && navigator.onLine) {
+        qc.invalidateQueries({ queryKey: ['followup_orders'] });
+        qc.invalidateQueries({ queryKey: ['order_events', vars.orderId] });
+        qc.invalidateQueries({ queryKey: ['orders_range'] });
       qc.invalidateQueries({ queryKey: ['sales_summary'] });
-      qc.invalidateQueries({ queryKey: ['profit_summary'] });
+        qc.invalidateQueries({ queryKey: ['profit_summary'] });
+      }
     },
   });
 }
@@ -1539,7 +2276,6 @@ export function useSettleOrderPayment() {
 
   return useMutation({
     onMutate: async (params: PaymentSettlementInput) => {
-      await qc.cancelQueries({ queryKey: ['orders'] });
       const snapshots = qc.getQueriesData<OrdersInfinite>({ queryKey: ['orders'] });
 
       patchOrderFieldsInInfiniteCaches(qc, params.orderId, (o) => {
@@ -1580,9 +2316,79 @@ export function useSettleOrderPayment() {
         };
       });
 
+      void qc.cancelQueries({ queryKey: ['orders'] });
       return { snapshots };
     },
     mutationFn: async (params: PaymentSettlementInput) => {
+      if (params.orderId.startsWith('local-')) {
+        const clientId = params.orderId.replace(/^local-/, '');
+        const total = Math.max(0, Number(params.total) || 0);
+        let nextAdv = Math.min(Math.max(0, Number(params.originalAdvance) || 0), total);
+        let nextCod = Math.min(
+          Math.max(0, Number(params.codCollected) || 0),
+          Math.max(0, total - nextAdv),
+        );
+        let nextPayStatus: Order['payment_status'] = 'unpaid';
+
+        if (params.mode === 'full_cod') {
+          nextCod = Math.max(0, total - nextAdv);
+          nextPayStatus = 'paid';
+        } else if (params.mode === 'partial_cod' || params.mode === 'advance_edit') {
+          const sum = nextAdv + nextCod;
+          nextPayStatus = total === 0 || sum >= total ? 'paid' : sum > 0 ? 'partial' : 'unpaid';
+        } else if (params.mode === 'pending_settlement') {
+          nextCod = 0;
+          nextPayStatus = nextAdv > 0 ? (nextAdv >= total ? 'paid' : 'partial') : 'unpaid';
+        } else if (params.mode === 'unpaid_reset') {
+          nextAdv = 0;
+          nextCod = 0;
+          nextPayStatus = 'unpaid';
+        }
+
+        const updatedPending = await patchPendingOrder(clientId, (p) => ({
+          ...p,
+          advance_amount: nextAdv,
+          advance_method: params.advanceMethod ?? p.advance_method,
+          _original_advance: nextAdv,
+          _cod_collected: nextCod,
+          _payment_status: nextPayStatus,
+          _status: params.markDelivered ? 'order_delivered' : p._status,
+          _cancel_reason: params.markDelivered ? null : p._cancel_reason,
+        }));
+        await refreshPendingQueueStats();
+        if (updatedPending) return pendingPayloadToOptimisticOrder(updatedPending);
+        const cached = findOrderInCaches(qc, params.orderId);
+        return {
+          ...(cached as Order),
+          id: params.orderId,
+          _offlinePending: true,
+          _syncFailed: false,
+        };
+      }
+
+      const queueOfflineSettlement = async (): Promise<Order> => {
+        await enqueuePendingAction({
+          id: `act-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          type: 'settle_payment',
+          orderId: params.orderId,
+          settlement: params,
+          updatedBy: user?.id ?? null,
+          createdAt: new Date().toISOString(),
+        });
+        await refreshPendingQueueStats();
+        const cached = findOrderInCaches(qc, params.orderId);
+        return {
+          ...(cached as Order),
+          id: params.orderId,
+          _offlinePending: true,
+          _syncFailed: false,
+        };
+      };
+
+      if (!navigator.onLine) {
+        return queueOfflineSettlement();
+      }
+
       const total = Math.max(0, Number(params.total) || 0);
       let origAdv = Math.min(Math.max(0, Number(params.originalAdvance) || 0), total);
       let codCol = Math.min(Math.max(0, Number(params.codCollected) || 0), Math.max(0, total - origAdv));
@@ -1649,73 +2455,90 @@ export function useSettleOrderPayment() {
         updateFields.cancel_reason = null;
       }
 
-      let resolvedStatus = 'order_delivered';
-      let { error: updErr } = await supabase
-        .from('orders')
-        .update(updateFields)
-        .eq('id', params.orderId);
-
-      if (
-        updErr &&
-        params.markDelivered &&
-        (updErr.code === '23514' || /orders_status_check|23514/i.test(String(updErr.message || '')))
-      ) {
-        resolvedStatus = 'delivered';
-        const retry = await supabase
+      try {
+        let resolvedStatus = 'order_delivered';
+        let { error: updErr } = await supabase
           .from('orders')
-          .update({ ...updateFields, status: 'delivered' })
+          .update(updateFields)
           .eq('id', params.orderId);
-        updErr = retry.error;
-      }
-      if (updErr) throw new Error(updErr.message);
 
-      if (user?.id) {
-        await supabase.from('order_events').insert({
-          order_id: params.orderId,
-          staff_id: user.id,
-          action: 'payment_settled',
-          detail: {
-            mode: eventMode,
-            original_advance: origAdv,
-            cod_collected: codCol,
-            payment_status: nextPayStatus,
-            ...(params.markDelivered ? { status: resolvedStatus } : {}),
-          },
-        });
-      }
+        if (
+          updErr &&
+          params.markDelivered &&
+          (updErr.code === '23514' || /orders_status_check|23514/i.test(String(updErr.message || '')))
+        ) {
+          resolvedStatus = 'delivered';
+          const retry = await supabase
+            .from('orders')
+            .update({ ...updateFields, status: 'delivered' })
+            .eq('id', params.orderId);
+          updErr = retry.error;
+        }
+        if (updErr) {
+          if (isNetworkError(updErr)) return queueOfflineSettlement();
+          throw new Error(updErr.message);
+        }
 
-      const fetchFresh = (selectCols: string) =>
-        supabase
-          .from('orders')
-          .select(selectCols)
-          .eq('id', params.orderId)
-          .single();
+        if (user?.id) {
+          await supabase.from('order_events').insert({
+            order_id: params.orderId,
+            staff_id: user.id,
+            action: 'payment_settled',
+            detail: {
+              mode: eventMode,
+              original_advance: origAdv,
+              cod_collected: codCol,
+              payment_status: nextPayStatus,
+              ...(params.markDelivered ? { status: resolvedStatus } : {}),
+            },
+          });
+        }
 
-      let { data: fresh, error: fetchErr } = await fetchFresh(getOrderSelectColumns());
-      if (fetchErr && supportsReviewColumns && isMissingReviewColumnError(fetchErr)) {
-        supportsReviewColumns = false;
-        const retry = await fetchFresh(ORDER_SELECT_BASE);
-        fresh = retry.data;
-        fetchErr = retry.error;
+        const fetchFresh = (selectCols: string) =>
+          supabase
+            .from('orders')
+            .select(selectCols)
+            .eq('id', params.orderId)
+            .single();
+
+        let { data: fresh, error: fetchErr } = await fetchFresh(getOrderSelectColumns());
+        if (fetchErr && supportsReviewColumns && isMissingReviewColumnError(fetchErr)) {
+          supportsReviewColumns = false;
+          const retry = await fetchFresh(ORDER_SELECT_BASE);
+          fresh = retry.data;
+          fetchErr = retry.error;
+        }
+        if (fetchErr) {
+          if (isNetworkError(fetchErr)) return queueOfflineSettlement();
+          throw new Error(fetchErr.message);
+        }
+        return mapOrderRow(fresh as unknown as Record<string, unknown>);
+      } catch (err) {
+        if (isNetworkError(err)) {
+          return queueOfflineSettlement();
+        }
+        throw err;
       }
-      if (fetchErr) throw new Error(fetchErr.message);
-      return mapOrderRow(fresh as unknown as Record<string, unknown>);
     },
     onError: (_err, _vars, ctx) => {
       if (ctx?.snapshots) rollbackOrdersQueries(qc, ctx.snapshots);
     },
     onSuccess: (updated, vars) => {
       patchOrderInInfiniteCaches(qc, updated);
-      qc.invalidateQueries({ queryKey: ['followup_orders'] });
-      qc.invalidateQueries({ queryKey: ['order_events', vars.orderId] });
+      if (!updated._offlinePending && navigator.onLine) {
+        qc.invalidateQueries({ queryKey: ['followup_orders'] });
+        qc.invalidateQueries({ queryKey: ['order_events', vars.orderId] });
+        qc.invalidateQueries({ queryKey: ['orders_range'] });
       qc.invalidateQueries({ queryKey: ['sales_summary'] });
-      qc.invalidateQueries({ queryKey: ['profit_summary'] });
+        qc.invalidateQueries({ queryKey: ['profit_summary'] });
+      }
     },
   });
 }
 
 export function useUpdateOrderPayment() {
   const qc = useQueryClient();
+  const { user } = useAuth();
   return useMutation({
     onMutate: async (params: {
       orderId: string;
@@ -1748,23 +2571,87 @@ export function useUpdateOrderPayment() {
       advanceMethod?: string | null;
       paymentStatus?: Order['payment_status'] | null;
     }) => {
-      const { data, error } = await supabase.rpc('update_order_payment', {
-        p_order_id: params.orderId,
-        p_advance_amount: params.advanceAmount,
-        p_advance_method: params.advanceMethod ?? null,
-        p_payment_status: params.paymentStatus ?? null,
-      });
-      if (error) throw new Error(error.message);
-      return mapOrderRow(data as Record<string, unknown>);
+      const queueOfflinePay = async (): Promise<Order> => {
+        const cached = findOrderInCaches(qc, params.orderId);
+        const total = Math.max(0, Number(cached?.total) || 0);
+        const adv = Math.max(0, Number(params.advanceAmount) || 0);
+        const derivedStatus: Order['payment_status'] =
+          params.paymentStatus || (adv <= 0 ? 'unpaid' : total > 0 && adv >= total ? 'paid' : 'partial');
+
+        if (params.orderId.startsWith('local-')) {
+          const clientId = params.orderId.replace(/^local-/, '');
+          const updatedPending = await patchPendingOrder(clientId, (p) => ({
+            ...p,
+            advance_amount: adv,
+            advance_method: params.advanceMethod ?? p.advance_method,
+            _original_advance: adv,
+            _cod_collected: derivedStatus === 'paid' ? Math.max(0, p._preview_total - adv) : 0,
+            _payment_status: derivedStatus,
+          }));
+          await refreshPendingQueueStats();
+          if (updatedPending) return pendingPayloadToOptimisticOrder(updatedPending);
+        } else {
+          await enqueuePendingAction({
+            id: `act-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+            type: 'settle_payment',
+            orderId: params.orderId,
+            settlement: {
+              orderId: params.orderId,
+              mode: derivedStatus === 'unpaid' ? 'unpaid_reset' : 'advance_edit',
+              total,
+              originalAdvance: adv,
+              codCollected: derivedStatus === 'paid' ? Math.max(0, total - adv) : 0,
+              advanceMethod: params.advanceMethod,
+            },
+            updatedBy: user?.id ?? null,
+            createdAt: new Date().toISOString(),
+          });
+          await refreshPendingQueueStats();
+        }
+        return {
+          ...(cached as Order),
+          id: params.orderId,
+          advance_amount: adv,
+          original_advance: adv,
+          advance_method: params.advanceMethod ?? cached?.advance_method ?? '',
+          payment_status: derivedStatus,
+          _offlinePending: true,
+          _syncFailed: false,
+        };
+      };
+
+      if (!navigator.onLine || params.orderId.startsWith('local-')) {
+        return queueOfflinePay();
+      }
+
+      try {
+        const { data, error } = await supabase.rpc('update_order_payment', {
+          p_order_id: params.orderId,
+          p_advance_amount: params.advanceAmount,
+          p_advance_method: params.advanceMethod ?? null,
+          p_payment_status: params.paymentStatus ?? null,
+        });
+        if (error) {
+          if (isNetworkError(error)) return queueOfflinePay();
+          throw new Error(error.message);
+        }
+        return mapOrderRow(data as Record<string, unknown>);
+      } catch (err) {
+        if (isNetworkError(err)) return queueOfflinePay();
+        throw err;
+      }
     },
     onError: (_err, _vars, ctx) => {
       if (ctx?.snapshots) rollbackOrdersQueries(qc, ctx.snapshots);
     },
     onSuccess: (updated, vars) => {
       patchOrderInInfiniteCaches(qc, updated);
-      qc.invalidateQueries({ queryKey: ['order_events', vars.orderId] });
-      qc.invalidateQueries({ queryKey: ['sales_summary'] });
-      qc.invalidateQueries({ queryKey: ['profit_summary'] });
+      if (!updated._offlinePending && navigator.onLine) {
+        qc.invalidateQueries({ queryKey: ['order_events', vars.orderId] });
+        qc.invalidateQueries({ queryKey: ['orders_range'] });
+        qc.invalidateQueries({ queryKey: ['sales_summary'] });
+        qc.invalidateQueries({ queryKey: ['profit_summary'] });
+      }
     },
   });
 }
@@ -1817,58 +2704,85 @@ export function useUpdateStaffDutySchedule() {
       };
       writeLocalDutySchedule(targetId, stamped);
 
-      if (!isSupabaseConfigured || !navigator.onLine) {
+      const curSettings = qc.getQueryData<AppSettings>(['settings']);
+      const baseCompany = curSettings?.company || {
+        name: 'SheVeils',
+        address: 'Dhaka, Bangladesh',
+        phone: '',
+      };
+
+      const queueOfflineDuty = async () => {
+        await enqueuePendingAppAction({
+          id: `app-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          type: 'update_duty_schedule',
+          staffId: targetId,
+          schedule: stamped,
+          isOwner,
+          baseCompany,
+          createdAt: new Date().toISOString(),
+        });
+        await refreshPendingQueueStats();
         return { staffId: targetId, schedule: stamped, syncedToDb: false };
+      };
+
+      if (!isSupabaseConfigured || !navigator.onLine) {
+        return queueOfflineDuty();
       }
 
-      const { error: rpcErr } = await supabase.rpc('update_staff_duty_schedule', {
-        p_staff_id: targetId,
-        p_schedule: stamped,
-      });
+      try {
+        const { error: rpcErr } = await supabase.rpc('update_staff_duty_schedule', {
+          p_staff_id: targetId,
+          p_schedule: stamped,
+        });
 
-      let syncedToDb = !rpcErr;
+        let syncedToDb = !rpcErr;
 
-      // Mirror into settings.company.duty_schedules when Owner updates (ensures live sync even before 008 migration)
-      if (isOwner) {
-        const curSettings = qc.getQueryData<AppSettings>(['settings']);
-        const baseCompany = curSettings?.company || {
-          name: 'SheVeils',
-          address: 'Dhaka, Bangladesh',
-          phone: '',
-        };
-        const { error: settingsErr } = await supabase
-          .from('settings')
-          .update({
-            company: {
-              ...baseCompany,
-              duty_schedules: {
-                ...(baseCompany.duty_schedules || {}),
-                [targetId]: stamped,
+        // Mirror into settings.company.duty_schedules when Owner updates (ensures live sync even before 008 migration)
+        if (isOwner) {
+          const { error: settingsErr } = await supabase
+            .from('settings')
+            .update({
+              company: {
+                ...baseCompany,
+                duty_schedules: {
+                  ...(baseCompany.duty_schedules || {}),
+                  [targetId]: stamped,
+                },
               },
-            },
-          })
-          .eq('id', 1);
-        if (!settingsErr) syncedToDb = true;
-      }
-
-      if (rpcErr && !syncedToDb) {
-        const msg = String(rpcErr.message || '');
-        const isMissingMigration =
-          rpcErr.code === '42883' ||
-          rpcErr.code === '42703' ||
-          /update_staff_duty_schedule|duty_schedule|does not exist|Could not find the function/i.test(msg);
-        if (!isMissingMigration) {
-          throw new Error(msg);
+            })
+            .eq('id', 1);
+          if (!settingsErr) syncedToDb = true;
         }
-      }
 
-      return { staffId: targetId, schedule: stamped, syncedToDb };
+        if (rpcErr && !syncedToDb) {
+          if (isNetworkError(rpcErr)) {
+            return queueOfflineDuty();
+          }
+          const msg = String(rpcErr.message || '');
+          const isMissingMigration =
+            rpcErr.code === '42883' ||
+            rpcErr.code === '42703' ||
+            /update_staff_duty_schedule|duty_schedule|does not exist|Could not find the function/i.test(msg);
+          if (!isMissingMigration) {
+            throw new Error(msg);
+          }
+        }
+
+        return { staffId: targetId, schedule: stamped, syncedToDb };
+      } catch (err) {
+        if (isNetworkError(err)) {
+          return queueOfflineDuty();
+        }
+        throw err;
+      }
     },
     onSuccess: (_res, vars) => {
-      qc.invalidateQueries({ queryKey: ['staff_list'] });
-      if (isOwner) qc.invalidateQueries({ queryKey: ['settings'] });
-      if (!vars.staffId || vars.staffId === user?.id) {
-        void refreshProfile();
+      if (navigator.onLine) {
+        qc.invalidateQueries({ queryKey: ['staff_list'] });
+        if (isOwner) qc.invalidateQueries({ queryKey: ['settings'] });
+        if (!vars.staffId || vars.staffId === user?.id) {
+          void refreshProfile();
+        }
       }
     },
   });
@@ -1960,6 +2874,7 @@ export function useMergeAndRemoveStaff() {
       qc.invalidateQueries({ queryKey: ['staff_list'] });
       qc.invalidateQueries({ queryKey: ['team_admin_list'] });
       qc.invalidateQueries({ queryKey: ['orders'] });
+      qc.invalidateQueries({ queryKey: ['orders_range'] });
       qc.invalidateQueries({ queryKey: ['sales_summary'] });
     },
   });
@@ -1986,20 +2901,43 @@ export function useRealtimeAndOfflineSync() {
   const syncNow = useCallback(async () => {
     if (!navigator.onLine || !user || !staff || !isSupabaseConfigured) return;
     updateSyncSnapshot({ syncing: true });
-    const res = await flushPendingOrders();
+    const ordersRes = await flushPendingOrders();
+    const actionsRes = await flushPendingActions();
+    const appRes = await flushPendingAppActions();
     await refreshPendingQueueStats();
+    const totalSynced = ordersRes.syncedCount + actionsRes.syncedCount + appRes.syncedCount;
+    const totalFailed = ordersRes.failedCount + actionsRes.failedCount + appRes.failedCount;
     updateSyncSnapshot({
       syncing: false,
       lastSyncedAt: new Date().toISOString(),
-      lastError: res.failedCount > 0 ? `${res.failedCount} pending failed` : null,
+      lastError: totalFailed > 0 ? `${totalFailed} pending failed` : null,
     });
-    if (res.syncedCount > 0) {
+    if (ordersRes.syncedCount + actionsRes.syncedCount > 0) {
+      await syncFullOrdersMirror(user.id, isOwner);
       qc.invalidateQueries({ queryKey: ['orders'] });
       qc.invalidateQueries({ queryKey: ['followup_orders'] });
+      qc.invalidateQueries({ queryKey: ['order_events'] });
+      qc.invalidateQueries({ queryKey: ['orders_range'] });
       qc.invalidateQueries({ queryKey: ['sales_summary'] });
       qc.invalidateQueries({ queryKey: ['profit_summary'] });
     }
-  }, [qc, staff, user]);
+    if (appRes.touchedDomains.has('messages')) {
+      qc.invalidateQueries({ queryKey: ['saved_messages'] });
+    }
+    if (appRes.touchedDomains.has('owner_settings')) {
+      qc.invalidateQueries({ queryKey: ['owner_settings'] });
+      qc.invalidateQueries({ queryKey: ['profit_summary'] });
+    }
+    if (appRes.touchedDomains.has('settings')) {
+      qc.invalidateQueries({ queryKey: ['settings'] });
+    }
+    if (appRes.touchedDomains.has('staff')) {
+      qc.invalidateQueries({ queryKey: ['staff_list'] });
+    }
+    if (totalSynced > 0 && appRes.touchedDomains.size === 0) {
+      qc.invalidateQueries({ queryKey: ['orders'] });
+    }
+  }, [isOwner, qc, staff, user]);
 
   useEffect(() => {
     activeSyncFn = syncNow;
@@ -2048,7 +2986,8 @@ export function useRealtimeAndOfflineSync() {
       realtimeTimerRef.current = window.setTimeout(() => {
         qc.invalidateQueries({ queryKey: ['orders'] });
         qc.invalidateQueries({ queryKey: ['followup_orders'] });
-        qc.invalidateQueries({ queryKey: ['sales_summary'] });
+        qc.invalidateQueries({ queryKey: ['orders_range'] });
+      qc.invalidateQueries({ queryKey: ['sales_summary'] });
         qc.invalidateQueries({ queryKey: ['profit_summary'] });
       }, 180);
     };

@@ -42,3 +42,17 @@ export function createIDBPersister(): Persister {
 }
 
 export const idbPersister = createIDBPersister();
+
+let prefetchedForScope: string | null = null;
+
+export function getPrefetchedScope(): string | null {
+  return prefetchedForScope;
+}
+
+export function setPrefetchedScope(scope: string): void {
+  prefetchedForScope = scope;
+}
+
+export function resetPrefetchMarker(): void {
+  prefetchedForScope = null;
+}

@@ -5,6 +5,7 @@ import {
   MapPin,
   Phone,
   RefreshCw,
+  User,
 } from 'lucide-react';
 import type { Order } from '@/types';
 import { useI18n } from '@/i18n';
@@ -25,6 +26,7 @@ import { SourceIcon, getSourceLabel } from './SourceBadge';
 
 interface OrderCardProps {
   order: Order;
+  creatorName?: string;
   selectionMode: boolean;
   selected: boolean;
   onToggleSelect: (id: string) => void;
@@ -35,6 +37,7 @@ interface OrderCardProps {
 
 export const OrderCard = React.memo<OrderCardProps>(({
   order,
+  creatorName,
   selectionMode,
   selected,
   onToggleSelect,
@@ -42,6 +45,7 @@ export const OrderCard = React.memo<OrderCardProps>(({
   onOpenDetail,
   onRetryOffline,
 }) => {
+  const resolvedCreator = (order.created_by_name || creatorName || '').trim();
   const { lang, t } = useI18n();
   const { showToast } = useToast();
   const pressTimerRef = useRef<number | null>(null);
@@ -131,13 +135,13 @@ export const OrderCard = React.memo<OrderCardProps>(({
       onPointerCancel={cancelLongPress}
       onPointerMove={cancelLongPress}
       onClick={handleCardClick}
-      className={`relative glass-card order-card-perf rounded-2xl p-2.5 sm:p-3 space-y-1.5 cursor-pointer tactile select-none ${
+      className={`relative glass-card order-card-perf rounded-2xl p-2.5 sm:p-3 space-y-1.5 cursor-pointer tactile select-none hover:border-[var(--border-strong)] ${
         selected ? 'ring-2 ring-[var(--primary)] border-[var(--primary)]/60' : ''
       }`}
     >
-      {/* Line 1: [Checkbox] #OrderNo + Status Pill + Source/Staff | Total + Payment Status Pill */}
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
+      {/* Line 1: [Checkbox] #OrderNo + Status + Creator (+ Exchange) | Total + Payment */}
+      <div className="flex items-center justify-between gap-2 min-w-0">
+        <div className="flex items-center gap-1.5 min-w-0 flex-1">
           {selectionMode && (
             <span
               className={`w-4.5 h-4.5 rounded-md border flex items-center justify-center shrink-0 ${
@@ -150,39 +154,36 @@ export const OrderCard = React.memo<OrderCardProps>(({
             </span>
           )}
 
-          <span className="text-[14px] font-extrabold tracking-tight text-[var(--card-navy)] tabular-nums shrink-0">
+          <span className="text-[13.5px] font-extrabold tracking-tight text-[var(--card-navy)] tabular-nums shrink-0">
             {orderNoLabel}
           </span>
 
           <span
-            className={`inline-flex items-center px-2 py-0.5 rounded-full border text-[10px] font-bold leading-none shrink-0 ${statusPill.cls}`}
+            className={`inline-flex items-center px-2 py-0.5 rounded-full border text-[10px] font-bold leading-none shrink-0 whitespace-nowrap ${statusPill.cls}`}
           >
             {statusPill.label}
           </span>
 
-          {order.is_exchange && (
-            <span className="px-1.5 py-0.5 rounded-full bg-indigo-500/15 text-indigo-600 dark:text-indigo-300 text-[10px] font-bold leading-none shrink-0">
-              {lang === 'bn' ? 'এক্সচেঞ্জ' : 'Exch'}
+          {resolvedCreator && (
+            <span className="inline-flex items-center gap-0.5 text-[10.5px] font-semibold text-[var(--text-soft)] min-w-0 max-w-[82px]">
+              <User className="w-2.5 h-2.5 shrink-0 text-[var(--primary)]" />
+              <span className="truncate">{resolvedCreator}</span>
             </span>
           )}
 
-          <span
-            className="inline-flex items-center gap-1 min-w-0 text-[11px] font-semibold text-[var(--text-soft)]"
-            title={getSourceLabel(order.source, lang)}
-          >
-            <SourceIcon source={order.source} className="w-3.5 h-3.5 shrink-0" />
-            {order.created_by_name && (
-              <span className="truncate max-w-[82px]">· {order.created_by_name}</span>
-            )}
-          </span>
+          {order.is_exchange && (
+            <span className="text-[10.5px] font-bold text-indigo-600 dark:text-indigo-400 shrink-0 whitespace-nowrap">
+              · {lang === 'bn' ? 'এক্সচেঞ্জ' : 'Exch'}
+            </span>
+          )}
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
-          <span className="text-[14.5px] font-extrabold text-[var(--card-navy)] tabular-nums leading-none">
+          <span className="text-[14px] font-extrabold text-[var(--card-navy)] tabular-nums leading-none">
             {fmtBDT(order.total)}
           </span>
           <span
-            className={`inline-flex items-center px-2 py-0.5 rounded-full border text-[10px] font-bold leading-none tabular-nums ${payPill.cls}`}
+            className={`inline-flex items-center px-2 py-0.5 rounded-full border text-[10px] font-bold leading-none tabular-nums whitespace-nowrap ${payPill.cls}`}
           >
             {payPill.label}
           </span>
@@ -217,15 +218,21 @@ export const OrderCard = React.memo<OrderCardProps>(({
         </div>
       )}
 
-      {/* Line 2: Left Name + Dhaka Zone Tag | Right Phone + Copy & Call */}
+      {/* Line 2: Left Name · Zone + Source | Right Phone + Copy & Call */}
       <div className="flex items-center justify-between gap-2 min-w-0">
         <div className="flex items-center gap-1.5 min-w-0 flex-1">
           <span className="font-bold text-[13.5px] text-[var(--card-navy)] truncate">
             {order.name}
           </span>
-          <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-[var(--primary)]/8 text-[10px] font-bold text-[var(--card-muted)] shrink-0">
+          <span className="inline-flex items-center gap-0.5 text-[10.5px] font-semibold text-[var(--text-soft)] shrink-0">
             <MapPin className="w-2.5 h-2.5 shrink-0 text-[var(--primary)]" />
             <span>{order.location === 'inside' ? t('inside_short') : t('outside_short')}</span>
+          </span>
+          <span
+            className="inline-flex items-center shrink-0"
+            title={getSourceLabel(order.source, lang)}
+          >
+            <SourceIcon source={order.source} className="w-3.5 h-3.5 shrink-0" />
           </span>
         </div>
 
@@ -241,7 +248,7 @@ export const OrderCard = React.memo<OrderCardProps>(({
             onClick={handleCopyPhone}
             title={t('copy')}
             aria-label={`${t('copy')} ${order.phone}`}
-            className="w-7 h-7 rounded-xl glass-sub text-[var(--primary)] inline-flex items-center justify-center cursor-pointer tactile shrink-0"
+            className="w-8 h-8 rounded-xl glass-sub text-[var(--primary)] inline-flex items-center justify-center cursor-pointer tactile shrink-0"
           >
             <Copy className="w-3.5 h-3.5" />
           </button>
@@ -249,7 +256,7 @@ export const OrderCard = React.memo<OrderCardProps>(({
             href={getTelHref(order.phone)}
             title={t('call')}
             aria-label={`${t('call')} ${order.phone}`}
-            className="w-7 h-7 rounded-xl bg-emerald-500/14 border border-emerald-500/25 text-emerald-700 dark:text-emerald-400 inline-flex items-center justify-center tactile shrink-0"
+            className="w-8 h-8 rounded-xl bg-emerald-500/14 border border-emerald-500/25 text-emerald-700 dark:text-emerald-400 inline-flex items-center justify-center tactile shrink-0"
           >
             <Phone className="w-3.5 h-3.5" />
           </a>
@@ -273,10 +280,10 @@ export const OrderCard = React.memo<OrderCardProps>(({
         </button>
       </div>
 
-      {/* Line 4: Compact Product Summary + Date/Time */}
-      <div className="flex items-center justify-between gap-2 pt-0.5 min-w-0">
+      {/* Line 4: Clean Product Summary + Date/Time */}
+      <div className="flex items-center justify-between gap-2 pt-0.5 min-w-0 border-t border-[var(--border-subtle)]/60">
         {productSummaryLine ? (
-          <span className="rounded-lg bg-[var(--primary)]/8 px-2 py-0.5 text-[11px] font-bold text-[var(--card-navy)] truncate max-w-[66%] tabular-nums">
+          <span className="text-[11.5px] font-bold text-[var(--card-navy)] truncate max-w-[66%] tabular-nums">
             {productSummaryLine}
           </span>
         ) : (

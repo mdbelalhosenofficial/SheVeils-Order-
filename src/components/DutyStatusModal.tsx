@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, Clock, Plus, Power, Save, Trash2, Users, X } from 'lucide-react';
+import { motion } from 'motion/react';
+import { Bell, BellOff, Check, Clock, Plus, Power, Save, Trash2, Users, X } from 'lucide-react';
 import { useI18n } from '@/i18n';
 import { useAuth } from '@/hooks/useAuth';
 import { useToast } from '@/hooks/useToast';
@@ -26,6 +27,14 @@ import {
   useDhakaClock,
 } from '@/lib/duty';
 import { triggerHaptic } from '@/lib/haptics';
+import {
+  areDutyAlertsEnabled,
+  getBrowserNotificationPermission,
+  playDutyChime,
+  requestDutyNotificationPermission,
+  sendDutySystemNotification,
+  setDutyAlertsEnabled,
+} from '@/lib/dutyNotification';
 import type { DutyPreset } from '@/lib/duty';
 import type { DutyManualMode, DutySchedule, DutySlot } from '@/types';
 
@@ -58,10 +67,16 @@ export const DutyStatusModal: React.FC<DutyStatusModalProps> = ({ open, onClose 
   );
 
   const [draft, setDraft] = useState<DutySchedule>(() => normalizeDutySchedule(resolvedOwn));
+  const [alertsOn, setAlertsOn] = useState<boolean>(() => areDutyAlertsEnabled());
+  const [notifPerm, setNotifPerm] = useState<NotificationPermission | 'unsupported'>(() =>
+    getBrowserNotificationPermission(),
+  );
 
   useEffect(() => {
     if (open) {
       setDraft(normalizeDutySchedule(resolvedOwn));
+      setAlertsOn(areDutyAlertsEnabled());
+      setNotifPerm(getBrowserNotificationPermission());
     }
   }, [open, resolvedOwn]);
 
@@ -198,16 +213,22 @@ export const DutyStatusModal: React.FC<DutyStatusModalProps> = ({ open, onClose 
   };
 
   return createPortal(
-    <div
-      className="fixed inset-0 z-[9999] bg-black/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+    <motion.div
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      transition={{ duration: 0.14, ease: 'easeOut' }}
+      className="fixed inset-0 z-[9999] bg-black/45 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-label={isBn ? 'ডিউটি টাইম ও লাইভ স্ট্যাটাস' : 'Duty Time & Live Status'}
       onClick={onClose}
     >
-      <div
+      <motion.div
+        initial={{ opacity: 0, y: 16 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.17, ease: [0.22, 1, 0.36, 1] }}
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-md max-h-[90vh] overflow-y-auto rounded-t-3xl sm:rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-2xl p-4 sm:p-5 pb-[max(24px,env(safe-area-inset-bottom))] space-y-4"
+        className="w-full max-w-md max-h-[90vh] overflow-y-auto rounded-t-3xl sm:rounded-3xl glass-modal p-4 sm:p-5 pb-[max(24px,env(safe-area-inset-bottom))] space-y-4"
       >
         <div className="w-10 h-1 bg-slate-300 dark:bg-slate-700 rounded-full mx-auto -mt-1 sm:hidden" />
 
@@ -311,6 +332,99 @@ export const DutyStatusModal: React.FC<DutyStatusModalProps> = ({ open, onClose 
                 </button>
               );
             })}
+          </div>
+        </div>
+
+        {/* Duty Shift Notification Setting */}
+        <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700/80 flex items-center justify-between gap-2.5">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <span
+              className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${
+                alertsOn
+                  ? 'bg-[var(--primary)]/12 text-[var(--primary)]'
+                  : 'bg-slate-200 dark:bg-slate-700 text-slate-500'
+              }`}
+            >
+              {alertsOn ? <Bell className="w-4 h-4" /> : <BellOff className="w-4 h-4" />}
+            </span>
+            <div className="min-w-0">
+              <div className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
+                {isBn ? 'ডিউটি শুরুর নোটিফিকেশন' : 'Shift Start Notifications'}
+              </div>
+              <div className="text-[10.5px] text-slate-500 dark:text-slate-400 truncate">
+                {!alertsOn
+                  ? isBn
+                    ? 'অ্যালার্ট বন্ধ আছে'
+                    : 'Alerts muted'
+                  : notifPerm === 'granted'
+                    ? isBn
+                      ? 'অ্যাপ ও ডিভাইস নোটিফিকেশন চালু'
+                      : 'In-app & device alerts active'
+                    : isBn
+                      ? 'ডিউটি হলেই অ্যালার্ট ও সাউন্ড বাজবে'
+                      : 'In-app banner & chime at shift start'}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            {alertsOn && notifPerm === 'default' && (
+              <button
+                type="button"
+                onClick={async () => {
+                  const res = await requestDutyNotificationPermission();
+                  setNotifPerm(res);
+                  if (res === 'granted') {
+                    triggerHaptic('success');
+                    playDutyChime();
+                    void sendDutySystemNotification(
+                      isBn ? 'ডিউটি অ্যালার্ট চালু হয়েছে' : 'Duty Alerts Enabled',
+                      isBn
+                        ? 'আপনার শিফট শুরু হলে নোটিফিকেশন পাবেন।'
+                        : 'You will be notified when your shift starts.',
+                    );
+                    showToast(
+                      isBn ? 'ডিভাইস নোটিফিকেশন চালু হয়েছে' : 'Device notifications enabled',
+                    );
+                  } else {
+                    showToast(
+                      isBn ? 'শুধু অ্যাপ অ্যালার্ট চালু থাকবে' : 'In-app alerts will stay active',
+                      { variant: 'info' },
+                    );
+                  }
+                }}
+                className="px-2.5 py-1.5 rounded-xl bg-[var(--primary)] text-white text-[11px] font-bold cursor-pointer tactile"
+              >
+                {isBn ? 'চালু করুন' : 'Allow'}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                const next = !alertsOn;
+                setAlertsOn(next);
+                setDutyAlertsEnabled(next);
+                triggerHaptic('light');
+                if (next) playDutyChime();
+                showToast(
+                  next
+                    ? isBn
+                      ? 'ডিউটি নোটিফিকেশন চালু হয়েছে'
+                      : 'Shift alerts enabled'
+                    : isBn
+                      ? 'ডিউটি নোটিফিকেশন বন্ধ হয়েছে'
+                      : 'Shift alerts muted',
+                  { variant: next ? 'success' : 'info' },
+                );
+              }}
+              className={`px-2.5 py-1.5 rounded-xl border text-[11px] font-bold cursor-pointer tactile ${
+                alertsOn
+                  ? 'bg-emerald-500/12 border-emerald-500/30 text-emerald-700 dark:text-emerald-300'
+                  : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-500'
+              }`}
+            >
+              {alertsOn ? (isBn ? 'চালু' : 'ON') : isBn ? 'বন্ধ' : 'OFF'}
+            </button>
           </div>
         </div>
 
@@ -549,8 +663,8 @@ export const DutyStatusModal: React.FC<DutyStatusModalProps> = ({ open, onClose 
             </div>
           </div>
         )}
-      </div>
-    </div>,
+      </motion.div>
+    </motion.div>,
     document.body,
   );
 };

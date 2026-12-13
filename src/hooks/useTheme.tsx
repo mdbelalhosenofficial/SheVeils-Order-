@@ -4,11 +4,11 @@ import { syncNativeStatusBar } from '@/lib/native';
 export type ThemeMode = 'light' | 'dark';
 
 export type ThemeId =
-  | 'ocean'
+  | 'google'
+  | 'google-dark'
   | 'rose'
   | 'emerald'
   | 'plum'
-  | 'midnight'
   | 'noir-gold';
 
 export interface AppThemeOption {
@@ -23,58 +23,58 @@ export interface AppThemeOption {
 
 export const APP_THEMES: AppThemeOption[] = [
   {
-    id: 'ocean',
+    id: 'google',
     mode: 'light',
-    nameBn: 'অ্যাকোয়া ব্লু',
-    nameEn: 'Ocean Blue',
-    primary: '#0a66ff',
-    accent: '#5b46f6',
-    bgMeta: '#eef3ff',
+    nameBn: 'গুগল ক্লাসিক',
+    nameEn: 'Google Light',
+    primary: '#1a73e8',
+    accent: '#185abc',
+    bgMeta: '#f8f9fa',
+  },
+  {
+    id: 'google-dark',
+    mode: 'dark',
+    nameBn: 'গুগল ডার্ক',
+    nameEn: 'Google Dark',
+    primary: '#8ab4f8',
+    accent: '#669df6',
+    bgMeta: '#202124',
   },
   {
     id: 'rose',
     mode: 'light',
-    nameBn: 'রোজ ভেলভেট',
-    nameEn: 'Rose Velvet',
-    primary: '#be185d',
-    accent: '#db2777',
-    bgMeta: '#fdf2f8',
+    nameBn: 'রোজ সফট',
+    nameEn: 'Soft Rose',
+    primary: '#c5221f',
+    accent: '#d93025',
+    bgMeta: '#fef7f6',
   },
   {
     id: 'emerald',
     mode: 'light',
-    nameBn: 'এমেরাল্ড সেজ',
-    nameEn: 'Emerald Sage',
-    primary: '#059669',
-    accent: '#0d9488',
-    bgMeta: '#ecfdf5',
+    nameBn: 'গুগল গ্রিন',
+    nameEn: 'Google Green',
+    primary: '#1e8e3e',
+    accent: '#137333',
+    bgMeta: '#f6fbf7',
   },
   {
     id: 'plum',
     mode: 'light',
-    nameBn: 'রয়্যাল প্লাম',
-    nameEn: 'Royal Plum',
-    primary: '#7c3aed',
-    accent: '#9333ea',
-    bgMeta: '#f5f3ff',
-  },
-  {
-    id: 'midnight',
-    mode: 'dark',
-    nameBn: 'মিডনাইট ডার্ক',
-    nameEn: 'Midnight Dark',
-    primary: '#60a5fa',
-    accent: '#818cf8',
-    bgMeta: '#090d1a',
+    nameBn: 'রয়্যাল পার্পল',
+    nameEn: 'Material Indigo',
+    primary: '#6200ee',
+    accent: '#3700b3',
+    bgMeta: '#f7f5fc',
   },
   {
     id: 'noir-gold',
     mode: 'dark',
-    nameBn: 'নয়ার গোল্ড',
-    nameEn: 'Noir Gold',
-    primary: '#f59e0b',
-    accent: '#d97706',
-    bgMeta: '#0c0b09',
+    nameBn: 'ডার্ক গোল্ড',
+    nameEn: 'Dark Amber',
+    primary: '#fbbc04',
+    accent: '#f29900',
+    bgMeta: '#1e1d1a',
   },
 ];
 
@@ -88,9 +88,9 @@ interface ThemeContextValue {
 
 const ThemeContext = createContext<ThemeContextValue | null>(null);
 const LEGACY_STORAGE_KEY = 'sheveils_theme_mode';
-const THEME_ID_KEY = 'sheveils_theme_id_v2';
-const LAST_LIGHT_KEY = 'sheveils_last_light_theme';
-const LAST_DARK_KEY = 'sheveils_last_dark_theme';
+const THEME_ID_KEY = 'sheveils_theme_id_v3';
+const LAST_LIGHT_KEY = 'sheveils_last_light_theme_v3';
+const LAST_DARK_KEY = 'sheveils_last_dark_theme_v3';
 
 function findThemeOption(id: string | null | undefined): AppThemeOption | undefined {
   return APP_THEMES.find((t) => t.id === id);
@@ -102,9 +102,9 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       const savedId = localStorage.getItem(THEME_ID_KEY);
       if (findThemeOption(savedId)) return savedId as ThemeId;
       const legacy = localStorage.getItem(LEGACY_STORAGE_KEY);
-      return legacy === 'dark' ? 'midnight' : 'ocean';
+      return legacy === 'dark' ? 'google-dark' : 'google';
     } catch {
-      return 'ocean';
+      return 'google';
     }
   });
 
@@ -147,14 +147,14 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       if (mode === 'dark') {
         const lastDark = localStorage.getItem(LAST_DARK_KEY);
         const found = findThemeOption(lastDark);
-        setThemeIdState(found && found.mode === 'dark' ? found.id : 'midnight');
+        setThemeIdState(found && found.mode === 'dark' ? found.id : 'google-dark');
       } else {
         const lastLight = localStorage.getItem(LAST_LIGHT_KEY);
         const found = findThemeOption(lastLight);
-        setThemeIdState(found && found.mode === 'light' ? found.id : 'ocean');
+        setThemeIdState(found && found.mode === 'light' ? found.id : 'google');
       }
     } catch {
-      setThemeIdState(mode === 'dark' ? 'midnight' : 'ocean');
+      setThemeIdState(mode === 'dark' ? 'google-dark' : 'google');
     }
   };
 

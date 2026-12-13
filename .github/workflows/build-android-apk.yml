@@ -46,7 +46,7 @@ jobs:
             node -e "const fs=require('fs');const p=JSON.parse(fs.readFileSync('package.json','utf8'));p.version='$APP_VER';fs.writeFileSync('package.json',JSON.stringify(p,null,2)+'\n');"
             echo "Synced package.json version to release tag $APP_VER"
           else
-            APP_VER=$(node -e "console.log((require('./package.json').version||'3.2.0').replace(/^[vV\s]+/,'').trim())")
+            APP_VER=$(node -e "console.log((require('./package.json').version||'3.2.1').replace(/^[vV\s]+/,'').trim())")
             echo "Using package.json version $APP_VER"
           fi
           echo "RESOLVED_APP_VERSION=$APP_VER" >> "$GITHUB_ENV"
@@ -55,6 +55,7 @@ jobs:
         env:
           VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
           VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
+          VITE_API_BASE_URL: ${{ secrets.VITE_API_BASE_URL }}
         run: npm run build
 
       - name: Add and sync Capacitor Android
@@ -80,16 +81,31 @@ jobs:
         run: |
           mkdir -p ~/.gradle/init.d
           cat <<'EOF' > ~/.gradle/init.d/01-maven-mirror.gradle
-          gradle.beforeProject { proj ->
-              proj.buildscript.repositories.google()
-              proj.buildscript.repositories.maven {
+          def applyMirrors = { repos ->
+              if (repos == null) return
+              repos.google()
+              repos.maven {
                   name = 'GoogleMavenCentralMirror'
                   url = uri('https://maven-central.storage-download.googleapis.com/maven2/')
               }
-              proj.buildscript.repositories.maven {
+              repos.maven {
                   name = 'GoogleMavenCentralEuMirror'
                   url = uri('https://maven-central-eu.storage-download.googleapis.com/maven2/')
               }
+              repos.maven {
+                  name = 'GoogleMavenCentralAsiaMirror'
+                  url = uri('https://maven-central-asia.storage-download.googleapis.com/maven2/')
+              }
+          }
+
+          gradle.settingsEvaluated { settings ->
+              try { applyMirrors(settings.pluginManagement.repositories) } catch (Throwable ignored) {}
+              try { applyMirrors(settings.dependencyResolutionManagement.repositories) } catch (Throwable ignored) {}
+          }
+
+          gradle.beforeProject { proj ->
+              try { applyMirrors(proj.buildscript.repositories) } catch (Throwable ignored) {}
+              try { applyMirrors(proj.repositories) } catch (Throwable ignored) {}
           }
           EOF
           find android node_modules -maxdepth 6 -name "*.gradle" -exec sed -i 's|mavenCentral()|maven { url "https://maven-central.storage-download.googleapis.com/maven2/" }\n        maven { url "https://maven-central-eu.storage-download.googleapis.com/maven2/" }\n        mavenCentral()|g' {} +
@@ -120,13 +136,13 @@ jobs:
           mkdir -p ../apk-out
           run_gradle() {
             local task="$1"
-            for attempt in 1 2; do
+            for attempt in 1 2 3; do
               if ./gradlew "$task" --max-workers=2 --no-daemon; then
                 return 0
               fi
-              if [ "$attempt" -lt 2 ]; then
-                echo "Gradle failed on attempt $attempt; retrying in 15s..."
-                sleep 15
+              if [ "$attempt" -lt 3 ]; then
+                echo "Gradle failed on attempt $attempt; retrying in 20s..."
+                sleep 20
               fi
             done
             return 1

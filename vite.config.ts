@@ -23,8 +23,8 @@ export default defineConfig(() => {
           name: 'SheVeils Order Manager',
           short_name: 'SheVeils',
           description: 'SheVeils দ্রুত অর্ডার ম্যানেজমেন্ট ও সেলস অ্যাপ',
-          theme_color: '#0866FF',
-          background_color: '#F0F2F5',
+          theme_color: '#1a73e8',
+          background_color: '#f8f9fa',
           display: 'standalone',
           orientation: 'portrait',
           scope: '/',
@@ -52,6 +52,9 @@ export default defineConfig(() => {
         },
         workbox: {
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2}'],
+          navigateFallback: '/index.html',
+          navigateFallbackDenylist: [/^\/api\//],
+          cleanupOutdatedCaches: true,
           runtimeCaching: [
             {
               urlPattern: /^https:\/\/.*\.supabase\.co\/storage\/v1\/object\/public\/.*/i,
@@ -70,7 +73,7 @@ export default defineConfig(() => {
           ],
         },
         devOptions: {
-          enabled: true,
+          enabled: false,
         },
       }),
       {
@@ -88,9 +91,22 @@ export default defineConfig(() => {
       },
     ],
     resolve: {
+      dedupe: ['react', 'react-dom', 'react/jsx-runtime'],
       alias: {
         '@': path.resolve(import.meta.dirname, 'src'),
       },
+    },
+    optimizeDeps: {
+      include: [
+        'react',
+        'react-dom',
+        'react/jsx-runtime',
+        'react-router-dom',
+        'motion/react',
+        'lucide-react',
+        '@tanstack/react-query',
+        '@tanstack/react-query-persist-client',
+      ],
     },
     build: {
       rollupOptions: {
@@ -110,7 +126,7 @@ export default defineConfig(() => {
       },
     },
     server: {
-      hmr: process.env.DISABLE_HMR !== 'true',
+      hmr: false,
       watch: process.env.DISABLE_HMR === 'true' ? null : {},
     },
   };

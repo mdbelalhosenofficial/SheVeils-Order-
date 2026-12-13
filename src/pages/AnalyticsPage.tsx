@@ -1,41 +1,73 @@
-import React, { Suspense, lazy, useMemo, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { motion } from 'motion/react';
 import {
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   ChevronUp,
+  Clock,
+  Compass,
   Lock,
+  MapPin,
+  Megaphone,
+  Package,
   TrendingDown,
   TrendingUp,
+  Wallet,
 } from 'lucide-react';
 import { useI18n } from '@/i18n';
 import { useAuth } from '@/hooks/useAuth';
-import { useOwnerSettings, useProfitSummary, useSalesSummary } from '@/hooks/useAppData';
+import { triggerHaptic } from '@/lib/haptics';
+import {
+  filterOrdersLocally,
+  getStableTodayEndIso,
+  useAllCachedOrders,
+  useOrdersInRange,
+  useOwnerSettings,
+  usePendingQueueOrders,
+  useProductCosts,
+  useProfitSummary,
+  useSalesSummary,
+  useSettings,
+  useStaffList,
+} from '@/hooks/useAppData';
+import { buildAutoAdGuide } from '@/lib/adGuide';
 import { filterExpensesByRange, fmtBDT, formatDateShort, getDhakaTodayStr } from '@/lib/format';
 import { ORDER_STATUSES, getOrderStatusLabel } from '@/lib/orderStatus';
 import { SourceIcon, getSourceLabel } from '@/components/SourceBadge';
+import {
+  AnalyticsDrilldownModal,
+  type AnalyticsDrilldownTarget,
+} from '@/components/AnalyticsDrilldownModal';
+import { OrderDetailModal } from '@/components/OrderDetailModal';
+import type { Order } from '@/types';
 
 const ExpenseManagerPanel = lazy(() =>
   import('@/components/ExpenseManagerPanel').then((m) => ({ default: m.ExpenseManagerPanel })),
 );
 
 type PeriodKind = 'today' | 'week' | 'month' | 'year' | 'all' | 'custom';
+const PERIOD_ORDER: PeriodKind[] = ['today', 'week', 'month', 'year', 'all', 'custom'];
 
 function getPeriodRange(kind: PeriodKind, customFrom: string, customTo: string) {
   const now = new Date();
+  const stableEnd = getStableTodayEndIso();
   if (kind === 'today') {
     const s = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-    return { pFrom: s.toISOString(), pTo: now.toISOString() };
+    return { pFrom: s.toISOString(), pTo: stableEnd };
   }
   if (kind === 'week') {
     const s = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 6);
-    return { pFrom: s.toISOString(), pTo: now.toISOString() };
+    return { pFrom: s.toISOString(), pTo: stableEnd };
   }
   if (kind === 'month') {
     const s = new Date(now.getFullYear(), now.getMonth(), 1);
-    return { pFrom: s.toISOString(), pTo: now.toISOString() };
+    return { pFrom: s.toISOString(), pTo: stableEnd };
   }
   if (kind === 'year') {
     const s = new Date(now.getFullYear(), 0, 1);
-    return { pFrom: s.toISOString(), pTo: now.toISOString() };
+    return { pFrom: s.toISOString(), pTo: stableEnd };
   }
   if (kind === 'custom') {
     const fromIso = customFrom ? new Date(customFrom + 'T00:00:00').toISOString() : null;
@@ -47,17 +79,46 @@ function getPeriodRange(kind: PeriodKind, customFrom: string, customTo: string) 
 
 export const AnalyticsPage: React.FC = () => {
   const { lang, t } = useI18n();
-  const { isOwner } = useAuth();
+  const { user, staff, isOwner } = useAuth();
+  const navigate = useNavigate();
 
   const [period, setPeriod] = useState<PeriodKind>('month');
+  const [periodDir, setPeriodDir] = useState<1 | -1>(1);
   const [customFrom, setCustomFrom] = useState(() => getDhakaTodayStr());
   const [customTo, setCustomTo] = useState(() => getDhakaTodayStr());
   const [expandedProduct, setExpandedProduct] = useState<string | null>(null);
+  const [drilldown, setDrilldown] = useState<AnalyticsDrilldownTarget | null>(null);
+  const [detailOrder, setDetailOrder] = useState<Order | null>(null);
+  const periodChipRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+
+  const selectPeriod = useCallback(
+    (next: PeriodKind, explicitDir?: 1 | -1) => {
+      const curIdx = PERIOD_ORDER.indexOf(period);
+      const nextIdx = PERIOD_ORDER.indexOf(next);
+      setPeriodDir(explicitDir ?? (nextIdx >= curIdx ? 1 : -1));
+      setPeriod(next);
+    },
+    [period],
+  );
+
+  useEffect(() => {
+    const el = periodChipRefs.current[period];
+    el?.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+  }, [period]);
 
   const { pFrom, pTo } = useMemo(
     () => getPeriodRange(period, customFrom, customTo),
     [customFrom, customTo, period],
   );
+
+  const periodLabel = useMemo(() => {
+    if (period === 'today') return t('today');
+    if (period === 'week') return t('last_7_days');
+    if (period === 'month') return t('this_month');
+    if (period === 'year') return t('this_year');
+    if (period === 'custom') return `${customFrom} → ${customTo}`;
+    return t('all_orders');
+  }, [customFrom, customTo, period, t]);
 
   const {
     data: sales,
@@ -68,6 +129,96 @@ export const AnalyticsPage: React.FC = () => {
   } = useSalesSummary(pFrom, pTo);
   const { data: profit, isLoading: profitLoading } = useProfitSummary(pFrom, pTo);
   const { data: ownerSettings } = useOwnerSettings();
+  const { data: settings } = useSettings();
+  const { data: productCosts = [] } = useProductCosts();
+  const { data: staffList = [] } = useStaffList();
+  const { data: rangeOrdersData } = useOrdersInRange(pFrom, pTo);
+  const allCachedOrders = useAllCachedOrders();
+  const { queueOrders } = usePendingQueueOrders();
+
+  const staffNameMap = useMemo(() => {
+    const m = new Map<string, string>();
+    for (const s of staffList) {
+      if (s.id && s.name) m.set(s.id, s.name);
+    }
+    if (staff?.id && staff?.name) m.set(staff.id, staff.name);
+    return m;
+  }, [staff?.id, staff?.name, staffList]);
+
+  const ordersPool = useMemo(() => {
+    const userId = user?.id || '';
+    const byId = new Map<string, Order>();
+    const clientToId = new Map<string, string>();
+
+    const addOrder = (o: Order) => {
+      if (!o?.id || o.deleted_at) return;
+      if (o.client_id) {
+        const existingId = clientToId.get(o.client_id);
+        if (existingId && existingId !== o.id) {
+          if (existingId.startsWith('local-') && !o.id.startsWith('local-')) {
+            byId.delete(existingId);
+            clientToId.set(o.client_id, o.id);
+            byId.set(o.id, o);
+          } else if (!existingId.startsWith('local-') && o.id.startsWith('local-')) {
+            return;
+          }
+        } else {
+          clientToId.set(o.client_id, o.id);
+        }
+      }
+      byId.set(o.id, o);
+    };
+
+    for (const o of allCachedOrders) addOrder(o);
+    for (const o of rangeOrdersData || []) addOrder(o);
+    for (const o of queueOrders) addOrder(o);
+
+    const scoped = filterOrdersLocally(
+      Array.from(byId.values()),
+      { search: '', dateFilter: 'all', statusFilter: 'all', sourceFilter: 'all' },
+      { userId, isOwner },
+    );
+    return scoped.map((o) =>
+      o.created_by_name || !o.created_by
+        ? o
+        : { ...o, created_by_name: staffNameMap.get(o.created_by) || o.created_by_name },
+    );
+  }, [allCachedOrders, isOwner, queueOrders, rangeOrdersData, staffNameMap, user?.id]);
+
+  const rangedOrders = useMemo(() => {
+    const fromMs = pFrom ? new Date(pFrom).getTime() : null;
+    const toMs = pTo ? new Date(pTo).getTime() : null;
+    return ordersPool.filter((o) => {
+      if (o.deleted_at) return false;
+      const ms = new Date(o.created_at).getTime();
+      if (Number.isNaN(ms)) return false;
+      if (fromMs !== null && ms < fromMs) return false;
+      if (toMs !== null && ms > toMs) return false;
+      return true;
+    });
+  }, [ordersPool, pFrom, pTo]);
+
+  const activeDetailOrder = useMemo(() => {
+    if (!detailOrder) return null;
+    return ordersPool.find((o) => o.id === detailOrder.id) || detailOrder;
+  }, [detailOrder, ordersPool]);
+
+  const openDrilldown = useCallback((next: AnalyticsDrilldownTarget) => {
+    triggerHaptic('light');
+    setDrilldown(next);
+  }, []);
+
+  const adGuide = useMemo(() => {
+    if (!sales) return null;
+    return buildAutoAdGuide({
+      sales,
+      profit: isOwner ? profit : null,
+      orders: ordersPool,
+      pFrom,
+      pTo,
+      lang,
+    });
+  }, [isOwner, lang, ordersPool, pFrom, pTo, profit, sales]);
 
   const trackedExpensesTotal = useMemo(() => {
     if (!isOwner) return 0;
@@ -96,32 +247,72 @@ export const AnalyticsPage: React.FC = () => {
         </div>
       )}
 
-      {/* Period Selector */}
-      <div className="glass-panel rounded-3xl p-3 space-y-2.5">
-        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
-          {(
-            [
-              ['today', t('today')],
-              ['week', t('last_7_days')],
-              ['month', t('this_month')],
-              ['year', t('this_year')],
-              ['all', t('all_orders')],
-              ['custom', t('custom_range')],
-            ] as Array<[PeriodKind, string]>
-          ).map(([k, label]) => (
-            <button
-              key={k}
-              type="button"
-              onClick={() => setPeriod(k)}
-              className={`px-3 py-1.5 rounded-full border text-xs font-bold whitespace-nowrap cursor-pointer tactile transition-all ${
-                period === k
-                  ? 'bg-[var(--primary)] text-white border-[var(--primary)] shadow-sm ring-2 ring-[var(--primary)]/20'
-                  : 'bg-white/85 dark:bg-slate-800/75 border-slate-200/90 dark:border-slate-700/80 text-[var(--text-soft)] hover:text-[var(--text)]'
-              }`}
-            >
-              {label}
-            </button>
-          ))}
+      {/* Smart Period Selector */}
+      <div data-no-swipe="true" className="glass-panel rounded-3xl p-2.5 space-y-2.5">
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            disabled={PERIOD_ORDER.indexOf(period) <= 0}
+            onClick={() => {
+              const idx = PERIOD_ORDER.indexOf(period);
+              if (idx > 0) {
+                triggerHaptic('light');
+                selectPeriod(PERIOD_ORDER[idx - 1], -1);
+              }
+            }}
+            aria-label={lang === 'bn' ? 'আগের সময়কাল' : 'Previous period'}
+            className="w-8 h-8 rounded-xl glass-sub flex items-center justify-center text-[var(--text-soft)] hover:text-[var(--text)] cursor-pointer tactile shrink-0 disabled:opacity-30 disabled:pointer-events-none"
+          >
+            <ChevronLeft className="w-4 h-4" />
+          </button>
+
+          <div className="flex-1 flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5 px-0.5">
+            {(
+              [
+                ['today', t('today')],
+                ['week', t('last_7_days')],
+                ['month', t('this_month')],
+                ['year', t('this_year')],
+                ['all', t('all_orders')],
+                ['custom', t('custom_range')],
+              ] as Array<[PeriodKind, string]>
+            ).map(([k, label]) => (
+              <button
+                key={k}
+                ref={(el) => {
+                  periodChipRefs.current[k] = el;
+                }}
+                type="button"
+                onClick={() => {
+                  triggerHaptic('light');
+                  selectPeriod(k);
+                }}
+                className={`px-3 py-1.5 rounded-full border text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer tactile transition-all ${
+                  period === k
+                    ? 'bg-[var(--primary)] text-white border-[var(--primary)] shadow-sm ring-2 ring-[var(--primary)]/20'
+                    : 'bg-white/85 dark:bg-slate-800/75 border-slate-200/90 dark:border-slate-700/80 text-[var(--text-soft)] hover:text-[var(--text)]'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          <button
+            type="button"
+            disabled={PERIOD_ORDER.indexOf(period) >= PERIOD_ORDER.length - 1}
+            onClick={() => {
+              const idx = PERIOD_ORDER.indexOf(period);
+              if (idx < PERIOD_ORDER.length - 1) {
+                triggerHaptic('light');
+                selectPeriod(PERIOD_ORDER[idx + 1], 1);
+              }
+            }}
+            aria-label={lang === 'bn' ? 'পরের সময়কাল' : 'Next period'}
+            className="w-8 h-8 rounded-xl glass-sub flex items-center justify-center text-[var(--text-soft)] hover:text-[var(--text)] cursor-pointer tactile shrink-0 disabled:opacity-30 disabled:pointer-events-none"
+          >
+            <ChevronRight className="w-4 h-4" />
+          </button>
         </div>
 
         {period === 'custom' && (
@@ -142,10 +333,17 @@ export const AnalyticsPage: React.FC = () => {
         )}
       </div>
 
-      {/* Staff & Owner Sales Analytics */}
-      {salesLoading ? (
+      {/* Staff & Owner Sales Analytics (Directional Slide on Period Change) */}
+      <motion.div
+        key={period}
+        initial={{ x: periodDir * 14, opacity: 0.92 }}
+        animate={{ x: 0, opacity: 1 }}
+        transition={{ duration: 0.12, ease: [0.22, 1, 0.36, 1] }}
+        className="space-y-3"
+      >
+      {salesLoading && !sales ? (
         <div className="h-44 rounded-3xl glass-card animate-pulse" />
-      ) : salesError || !sales ? (
+      ) : salesError && !sales ? (
         <div className="glass-panel border-red-500/30 rounded-3xl p-6 text-center space-y-2.5">
           <div className="text-sm font-bold text-[var(--danger)]">
             {lang === 'bn' ? 'অ্যানালিটিক্স লোড করতে সমস্যা হয়েছে' : 'Failed to load analytics'}
@@ -161,27 +359,42 @@ export const AnalyticsPage: React.FC = () => {
             {t('retry')}
           </button>
         </div>
-      ) : (
+      ) : !sales ? null : (
         <>
           {/* KPI Grid */}
           <section className="glass-panel rounded-3xl p-3.5 space-y-3">
-            <h2 className="text-[11px] font-bold text-[var(--text-soft)] uppercase tracking-wider">
-              {t('sales_analytics')}
-            </h2>
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-xs font-bold text-[var(--text-soft)]">
+                {t('sales_analytics')}
+              </h2>
+              <span className="text-[10.5px] font-medium text-[var(--text-muted)]">
+                {lang === 'bn' ? 'যেকোনো অংশে ট্যাপ করুন' : 'Tap any card for details'}
+              </span>
+            </div>
 
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-              <div className="p-3 rounded-2xl glass-sub">
-                <div className="text-[11px] font-semibold text-[var(--text-soft)]">
-                  {t('total_revenue')}
+              <button
+                type="button"
+                onClick={() => openDrilldown({ kind: 'kpi', metric: 'revenue' })}
+                className="p-3 rounded-2xl glass-sub hover:border-[var(--primary)]/45 text-left cursor-pointer tactile"
+              >
+                <div className="flex items-center justify-between gap-1 text-[11px] font-semibold text-[var(--text-soft)]">
+                  <span>{t('total_revenue')}</span>
+                  <ChevronRight className="w-3.5 h-3.5 opacity-60 shrink-0" />
                 </div>
                 <div className="text-lg font-extrabold text-[var(--primary)] tabular-nums mt-0.5">
                   {fmtBDT(sales.totals.revenue)}
                 </div>
-              </div>
+              </button>
 
-              <div className="p-3 rounded-2xl glass-sub">
-                <div className="text-[11px] font-semibold text-[var(--text-soft)]">
-                  {t('total_orders')}
+              <button
+                type="button"
+                onClick={() => openDrilldown({ kind: 'kpi', metric: 'orders' })}
+                className="p-3 rounded-2xl glass-sub hover:border-[var(--primary)]/45 text-left cursor-pointer tactile"
+              >
+                <div className="flex items-center justify-between gap-1 text-[11px] font-semibold text-[var(--text-soft)]">
+                  <span>{t('total_orders')}</span>
+                  <ChevronRight className="w-3.5 h-3.5 opacity-60 shrink-0" />
                 </div>
                 <div className="text-lg font-extrabold text-[var(--text)] tabular-nums mt-0.5">
                   {sales.totals.total_orders}
@@ -192,25 +405,35 @@ export const AnalyticsPage: React.FC = () => {
                     ? ` · ${getOrderStatusLabel('order_returned', lang)}: ${sales.totals.returned_orders}`
                     : ''}
                 </div>
-              </div>
+              </button>
 
-              <div className="p-3 rounded-2xl glass-sub">
-                <div className="text-[11px] font-semibold text-[var(--text-soft)]">
-                  {t('advance_collected')}
+              <button
+                type="button"
+                onClick={() => openDrilldown({ kind: 'kpi', metric: 'advance' })}
+                className="p-3 rounded-2xl glass-sub hover:border-[var(--primary)]/45 text-left cursor-pointer tactile"
+              >
+                <div className="flex items-center justify-between gap-1 text-[11px] font-semibold text-[var(--text-soft)]">
+                  <span>{t('advance_collected')}</span>
+                  <ChevronRight className="w-3.5 h-3.5 opacity-60 shrink-0" />
                 </div>
                 <div className="text-lg font-extrabold text-emerald-600 dark:text-emerald-400 tabular-nums mt-0.5">
                   {fmtBDT(sales.totals.advance_collected)}
                 </div>
-              </div>
+              </button>
 
-              <div className="p-3 rounded-2xl glass-sub">
-                <div className="text-[11px] font-semibold text-[var(--text-soft)]">
-                  {t('outstanding_due')}
+              <button
+                type="button"
+                onClick={() => openDrilldown({ kind: 'kpi', metric: 'due' })}
+                className="p-3 rounded-2xl glass-sub hover:border-[var(--primary)]/45 text-left cursor-pointer tactile"
+              >
+                <div className="flex items-center justify-between gap-1 text-[11px] font-semibold text-[var(--text-soft)]">
+                  <span>{t('outstanding_due')}</span>
+                  <ChevronRight className="w-3.5 h-3.5 opacity-60 shrink-0" />
                 </div>
                 <div className="text-lg font-extrabold text-amber-600 dark:text-amber-400 tabular-nums mt-0.5">
                   {fmtBDT(sales.totals.outstanding_due)}
                 </div>
-              </div>
+              </button>
             </div>
 
             {/* Organized Status Breakdown & Dhaka Zone Summary */}
@@ -231,30 +454,50 @@ export const AnalyticsPage: React.FC = () => {
                   };
                   const count = countMap[st.value] || 0;
                   return (
-                    <div
+                    <button
                       key={st.value}
-                      className={`px-2.5 py-2 rounded-2xl border flex items-center justify-between gap-2 ${st.pillClass}`}
+                      type="button"
+                      onClick={() => openDrilldown({ kind: 'status', status: st.value, count })}
+                      className={`px-2.5 py-2 rounded-2xl border flex items-center justify-between gap-2 text-left cursor-pointer tactile ${st.pillClass}`}
                     >
                       <span className="inline-flex items-center gap-1.5 min-w-0">
                         <span className={`w-2 h-2 rounded-full shrink-0 ${st.dotClass}`} />
                         <span className="truncate">{lang === 'bn' ? st.labelBn : st.labelEn}</span>
                       </span>
                       <span className="font-extrabold shrink-0">{count}</span>
-                    </div>
+                    </button>
                   );
                 })}
               </div>
 
-              <div className="px-3 py-2 rounded-2xl glass-sub flex items-center justify-between text-[11px] font-bold text-[var(--text-soft)] tabular-nums">
-                <span>{t('inside_short')}: <strong className="text-[var(--text)]">{sales.totals.inside_count}</strong></span>
-                <span>{t('outside_short')}: <strong className="text-[var(--text)]">{sales.totals.outside_count}</strong></span>
+              <div className="grid grid-cols-2 gap-2 text-[11px] font-bold text-[var(--text-soft)] tabular-nums">
+                <button
+                  type="button"
+                  onClick={() => openDrilldown({ kind: 'zone', zone: 'inside' })}
+                  className="px-3 py-2 rounded-2xl glass-sub hover:border-[var(--primary)]/45 flex items-center justify-between cursor-pointer tactile"
+                >
+                  <span>
+                    {t('inside_short')}: <strong className="text-[var(--text)]">{sales.totals.inside_count}</strong>
+                  </span>
+                  <ChevronRight className="w-3.5 h-3.5 opacity-60 shrink-0" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openDrilldown({ kind: 'zone', zone: 'outside' })}
+                  className="px-3 py-2 rounded-2xl glass-sub hover:border-[var(--primary)]/45 flex items-center justify-between cursor-pointer tactile"
+                >
+                  <span>
+                    {t('outside_short')}: <strong className="text-[var(--text)]">{sales.totals.outside_count}</strong>
+                  </span>
+                  <ChevronRight className="w-3.5 h-3.5 opacity-60 shrink-0" />
+                </button>
               </div>
             </div>
           </section>
 
           {/* Staff Performance Table */}
           <section className="glass-panel rounded-3xl p-3.5 space-y-2.5">
-            <h2 className="text-[11px] font-bold text-[var(--text-soft)] uppercase tracking-wider">
+            <h2 className="text-xs font-bold text-[var(--text-soft)]">
               {t('staff_sales')}
             </h2>
 
@@ -286,18 +529,31 @@ export const AnalyticsPage: React.FC = () => {
                   </thead>
                   <tbody className="divide-y divide-[var(--border-subtle)] tabular-nums">
                     {sales.by_staff.map((row, idx) => (
-                      <tr key={row.staff_id || idx}>
-                        <td className="py-2 pr-2 font-bold text-[var(--text)]">
-                          {row.staff_name || 'System'}
+                      <tr
+                        key={row.staff_id || idx}
+                        onClick={() =>
+                          openDrilldown({
+                            kind: 'staff',
+                            staffId: row.staff_id || null,
+                            staffName: row.staff_name || 'System',
+                          })
+                        }
+                        className="cursor-pointer hover:bg-[var(--surface-2)]/70 transition-colors"
+                      >
+                        <td className="py-2.5 pr-2 font-bold text-[var(--text)]">
+                          <span className="inline-flex items-center gap-1">
+                            <span>{row.staff_name || 'System'}</span>
+                            <ChevronRight className="w-3 h-3 opacity-50 shrink-0" />
+                          </span>
                         </td>
-                        <td className="py-2 px-2 text-right font-semibold">{row.total_orders}</td>
-                        <td className="py-2 px-2 text-right text-emerald-600 dark:text-emerald-400">
+                        <td className="py-2.5 px-2 text-right font-semibold">{row.total_orders}</td>
+                        <td className="py-2.5 px-2 text-right text-emerald-600 dark:text-emerald-400">
                           {row.delivered_orders}
                         </td>
-                        <td className="py-2 px-2 text-right text-red-600 dark:text-red-400">
+                        <td className="py-2.5 px-2 text-right text-red-600 dark:text-red-400">
                           {row.cancelled_orders}
                         </td>
-                        <td className="py-2 pl-2 text-right font-extrabold text-[var(--primary)]">
+                        <td className="py-2.5 pl-2 text-right font-extrabold text-[var(--primary)]">
                           {fmtBDT(row.revenue)}
                         </td>
                       </tr>
@@ -310,7 +566,7 @@ export const AnalyticsPage: React.FC = () => {
 
           {/* Product-Wise Ranked Sales */}
           <section className="glass-panel rounded-3xl p-3.5 space-y-2.5">
-            <h2 className="text-[11px] font-bold text-[var(--text-soft)] uppercase tracking-wider">
+            <h2 className="text-xs font-bold text-[var(--text-soft)]">
               {t('product_sales')}
             </h2>
 
@@ -324,7 +580,10 @@ export const AnalyticsPage: React.FC = () => {
                     <div key={prod.name} className="rounded-2xl glass-sub overflow-hidden">
                       <button
                         type="button"
-                        onClick={() => setExpandedProduct(open ? null : prod.name)}
+                        onClick={() => {
+                          triggerHaptic('light');
+                          setExpandedProduct(open ? null : prod.name);
+                        }}
                         className="w-full p-3 flex items-center justify-between gap-2 text-left cursor-pointer tactile"
                       >
                         <div className="min-w-0">
@@ -347,22 +606,37 @@ export const AnalyticsPage: React.FC = () => {
                         </div>
                       </button>
 
-                      {open && prod.breakdown?.length > 0 && (
-                        <div className="px-3 pb-3 pt-1 border-t border-dashed border-[var(--border-subtle)] space-y-1">
-                          {prod.breakdown.map((b, i) => (
-                            <div
-                              key={i}
-                              className="flex items-center justify-between text-[11px] text-[var(--text-soft)] tabular-nums"
-                            >
-                              <span>
-                                {b.variant ? `${b.variant} · ` : ''}
-                                {t('size')} {b.size}
-                              </span>
-                              <span className="font-semibold text-[var(--text)]">
-                                {b.qty} {t('pcs_unit')} · {fmtBDT(b.revenue)}
-                              </span>
+                      {open && (
+                        <div className="px-3 pb-3 pt-2 border-t border-[var(--border-subtle)] space-y-2">
+                          {prod.breakdown?.length > 0 && (
+                            <div className="space-y-1">
+                              {prod.breakdown.map((b, i) => (
+                                <div
+                                  key={i}
+                                  className="flex items-center justify-between text-[11px] text-[var(--text-soft)] tabular-nums"
+                                >
+                                  <span>
+                                    {b.variant ? `${b.variant} · ` : ''}
+                                    {t('size')} {b.size}
+                                  </span>
+                                  <span className="font-semibold text-[var(--text)]">
+                                    {b.qty} {t('pcs_unit')} · {fmtBDT(b.revenue)}
+                                  </span>
+                                </div>
+                              ))}
                             </div>
-                          ))}
+                          )}
+
+                          <button
+                            type="button"
+                            onClick={() => openDrilldown({ kind: 'product', productName: prod.name })}
+                            className="w-full py-1.5 px-3 rounded-xl bg-[var(--primary)]/10 text-[var(--primary)] text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer tactile"
+                          >
+                            <span>
+                              {lang === 'bn' ? 'সংশ্লিষ্ট অর্ডার ও বিস্তারিত দেখুন' : 'View matching orders & details'}
+                            </span>
+                            <ChevronRight className="w-3.5 h-3.5" />
+                          </button>
                         </div>
                       )}
                     </div>
@@ -374,7 +648,7 @@ export const AnalyticsPage: React.FC = () => {
 
           {/* Source Breakdown with Official Full-Color SVGs */}
           <section className="glass-panel rounded-3xl p-3.5 space-y-2.5">
-            <h2 className="text-[11px] font-bold text-[var(--text-soft)] uppercase tracking-wider">
+            <h2 className="text-xs font-bold text-[var(--text-soft)]">
               {t('source_sales')}
             </h2>
             {sales.by_source.length === 0 ? (
@@ -382,23 +656,26 @@ export const AnalyticsPage: React.FC = () => {
             ) : (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 {sales.by_source.map((src) => (
-                  <div
+                  <button
                     key={src.source}
-                    className="p-2.5 rounded-2xl glass-sub flex items-center justify-between gap-2"
+                    type="button"
+                    onClick={() => openDrilldown({ kind: 'source', source: src.source })}
+                    className="p-2.5 rounded-2xl glass-sub hover:border-[var(--primary)]/45 flex items-center justify-between gap-2 text-left cursor-pointer tactile"
                   >
                     <span className="inline-flex items-center gap-2 text-xs font-bold text-[var(--text)]">
                       <SourceIcon source={src.source} className="w-4 h-4" />
                       <span>{getSourceLabel(src.source, lang)}</span>
                     </span>
-                    <div className="text-right text-xs tabular-nums">
-                      <span className="font-bold text-[var(--text)] mr-2">
+                    <div className="text-right text-xs tabular-nums flex items-center gap-1.5">
+                      <span className="font-bold text-[var(--text)]">
                         {src.total_orders}
                       </span>
                       <span className="font-extrabold text-[var(--primary)]">
                         {fmtBDT(src.revenue)}
                       </span>
+                      <ChevronRight className="w-3.5 h-3.5 opacity-60 shrink-0" />
                     </div>
-                  </div>
+                  </button>
                 ))}
               </div>
             )}
@@ -407,23 +684,29 @@ export const AnalyticsPage: React.FC = () => {
           {/* Daily Sales Bar Chart */}
           {sales.daily_series?.length > 0 && (
             <section className="glass-panel rounded-3xl p-3.5 space-y-2.5">
-              <h2 className="text-[11px] font-bold text-[var(--text-soft)] uppercase tracking-wider">
+              <h2 className="text-xs font-bold text-[var(--text-soft)]">
                 {t('daily_sales_chart')}
               </h2>
-              <div className="space-y-1.5 max-h-64 overflow-y-auto pr-1">
+              <div className="space-y-1 max-h-64 overflow-y-auto pr-1">
                 {sales.daily_series.slice(0, 14).map((dayRow) => {
                   const pct = Math.max(
                     4,
                     Math.round(((Number(dayRow.revenue) || 0) / maxDailyRev) * 100),
                   );
                   return (
-                    <div key={dayRow.day} className="space-y-0.5 text-[11px] tabular-nums">
+                    <button
+                      key={dayRow.day}
+                      type="button"
+                      onClick={() => openDrilldown({ kind: 'day', day: dayRow.day })}
+                      className="w-full p-1.5 rounded-xl hover:bg-[var(--surface-2)] space-y-1 text-[11px] tabular-nums text-left cursor-pointer transition-colors"
+                    >
                       <div className="flex justify-between font-semibold">
                         <span className="text-[var(--text-soft)]">
                           {formatDateShort(dayRow.day, lang)} ({dayRow.total_orders})
                         </span>
-                        <span className="font-bold text-[var(--text)]">
-                          {fmtBDT(dayRow.revenue)}
+                        <span className="font-bold text-[var(--text)] inline-flex items-center gap-1">
+                          <span>{fmtBDT(dayRow.revenue)}</span>
+                          <ChevronRight className="w-3 h-3 opacity-50 shrink-0" />
                         </span>
                       </div>
                       <div className="h-2 rounded-full glass-sub overflow-hidden">
@@ -432,10 +715,83 @@ export const AnalyticsPage: React.FC = () => {
                           style={{ width: `${pct}%` }}
                         />
                       </div>
-                    </div>
+                    </button>
                   );
                 })}
               </div>
+            </section>
+          )}
+
+          {/* Automatic Data-Driven Ad Running Guide */}
+          {adGuide && (
+            <section className="glass-panel rounded-3xl p-3.5 space-y-2.5">
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <span className="w-8 h-8 rounded-xl bg-[var(--primary)]/12 text-[var(--primary)] flex items-center justify-center shrink-0">
+                    <Compass className="w-4 h-4" />
+                  </span>
+                  <div className="min-w-0">
+                    <h2 className="text-xs font-extrabold text-[var(--text)] truncate">
+                      {lang === 'bn' ? 'অটোমেটিক অ্যাড গাইড' : 'Auto Ad Campaign Guide'}
+                    </h2>
+                    <p className="text-[11px] text-[var(--text-soft)] truncate">
+                      {adGuide.summaryLine}
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              {!adGuide.hasEnoughData ? (
+                <div className="p-3 rounded-2xl glass-sub text-xs text-[var(--text-soft)]">
+                  {adGuide.summaryLine}
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {adGuide.cards.map((card) => {
+                    const CardIcon =
+                      card.id === 'product'
+                        ? Package
+                        : card.id === 'platform'
+                          ? Megaphone
+                          : card.id === 'location'
+                            ? MapPin
+                            : card.id === 'schedule'
+                              ? Clock
+                              : Wallet;
+                    return (
+                      <button
+                        key={card.id}
+                        type="button"
+                        onClick={() => openDrilldown({ kind: 'ad_guide', cardId: card.id })}
+                        className={`p-3 rounded-2xl glass-sub hover:border-[var(--primary)]/45 space-y-1.5 text-left cursor-pointer tactile ${
+                          card.id === 'budget' && adGuide.cards.length % 2 === 1
+                            ? 'sm:col-span-2'
+                            : ''
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-[var(--text-soft)]">
+                            <CardIcon className="w-3.5 h-3.5 text-[var(--primary)] shrink-0" />
+                            <span>{card.label}</span>
+                          </span>
+                          {card.metricBadge && (
+                            <span className="text-[10.5px] font-bold text-[var(--primary)] tabular-nums shrink-0 inline-flex items-center gap-0.5">
+                              <span>{card.metricBadge}</span>
+                              <ChevronRight className="w-3 h-3 opacity-60 shrink-0" />
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-xs sm:text-[13px] font-extrabold text-[var(--text)]">
+                          {card.headline}
+                        </div>
+                        <p className="text-[11.5px] leading-relaxed text-[var(--text-soft)]">
+                          {card.detail}
+                        </p>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </section>
           )}
         </>
@@ -445,7 +801,7 @@ export const AnalyticsPage: React.FC = () => {
       {isOwner && (
         <section className="glass-panel border-2 border-[var(--primary)]/25 rounded-3xl p-3.5 space-y-3">
           <div className="flex items-center justify-between gap-2">
-            <h2 className="text-[11px] font-extrabold text-[var(--primary)] uppercase tracking-wider flex items-center gap-1.5">
+            <h2 className="text-xs font-extrabold text-[var(--primary)] flex items-center gap-1.5">
               <Lock className="w-3.5 h-3.5" />
               <span>{t('profit_loss_owner')}</span>
             </h2>
@@ -455,71 +811,127 @@ export const AnalyticsPage: React.FC = () => {
             {t('profit_formula')}
           </p>
 
-          {profitLoading || !profit ? (
+          {profitLoading && !profit ? (
             <div className="h-32 rounded-2xl glass-sub animate-pulse" />
-          ) : (
+          ) : !profit ? null : (
             <>
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs">
-                <div className="p-2.5 rounded-2xl glass-sub">
-                  <div className="text-[11px] text-[var(--text-soft)]">{t('total_revenue')}</div>
+                <button
+                  type="button"
+                  onClick={() => openDrilldown({ kind: 'profit', metric: 'revenue' })}
+                  className="p-2.5 rounded-2xl glass-sub hover:border-[var(--primary)]/45 text-left cursor-pointer tactile"
+                >
+                  <div className="flex items-center justify-between gap-1 text-[11px] text-[var(--text-soft)]">
+                    <span>{t('total_revenue')}</span>
+                    <ChevronRight className="w-3 h-3 opacity-60 shrink-0" />
+                  </div>
                   <div className="text-sm font-extrabold text-[var(--text)] tabular-nums mt-0.5">
                     {fmtBDT(profit.revenue)}
                   </div>
-                </div>
-                <div className="p-2.5 rounded-2xl glass-sub">
-                  <div className="text-[11px] text-[var(--text-soft)]">{t('cogs')}</div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openDrilldown({ kind: 'profit', metric: 'cogs' })}
+                  className="p-2.5 rounded-2xl glass-sub hover:border-[var(--primary)]/45 text-left cursor-pointer tactile"
+                >
+                  <div className="flex items-center justify-between gap-1 text-[11px] text-[var(--text-soft)]">
+                    <span>{t('cogs')}</span>
+                    <ChevronRight className="w-3 h-3 opacity-60 shrink-0" />
+                  </div>
                   <div className="text-sm font-extrabold text-[var(--text)] tabular-nums mt-0.5">
                     {fmtBDT(profit.cogs)}
                   </div>
-                </div>
-                <div className="p-2.5 rounded-2xl glass-sub">
-                  <div className="text-[11px] text-[var(--text-soft)]">{t('courier_cost')}</div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openDrilldown({ kind: 'profit', metric: 'courier_cost' })}
+                  className="p-2.5 rounded-2xl glass-sub hover:border-[var(--primary)]/45 text-left cursor-pointer tactile"
+                >
+                  <div className="flex items-center justify-between gap-1 text-[11px] text-[var(--text-soft)]">
+                    <span>{t('courier_cost')}</span>
+                    <ChevronRight className="w-3 h-3 opacity-60 shrink-0" />
+                  </div>
                   <div className="text-sm font-extrabold text-[var(--text)] tabular-nums mt-0.5">
                     {fmtBDT(profit.courier_cost)}
                   </div>
-                </div>
-                <div className="p-2.5 rounded-2xl glass-sub">
-                  <div className="text-[11px] text-[var(--text-soft)]">
-                    {t('ad_cost')} ({profit.period_days}d)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openDrilldown({ kind: 'profit', metric: 'ad_cost' })}
+                  className="p-2.5 rounded-2xl glass-sub hover:border-[var(--primary)]/45 text-left cursor-pointer tactile"
+                >
+                  <div className="flex items-center justify-between gap-1 text-[11px] text-[var(--text-soft)]">
+                    <span>
+                      {t('ad_cost')} ({profit.period_days}d)
+                    </span>
+                    <ChevronRight className="w-3 h-3 opacity-60 shrink-0" />
                   </div>
                   <div className="text-sm font-extrabold text-[var(--text)] tabular-nums mt-0.5">
                     {fmtBDT(profit.ad_cost)}
                   </div>
-                </div>
-                <div className="p-2.5 rounded-2xl glass-sub">
-                  <div className="text-[11px] text-[var(--text-soft)]">{t('wage_cost')}</div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openDrilldown({ kind: 'profit', metric: 'wage_cost' })}
+                  className="p-2.5 rounded-2xl glass-sub hover:border-[var(--primary)]/45 text-left cursor-pointer tactile"
+                >
+                  <div className="flex items-center justify-between gap-1 text-[11px] text-[var(--text-soft)]">
+                    <span>{t('wage_cost')}</span>
+                    <ChevronRight className="w-3 h-3 opacity-60 shrink-0" />
+                  </div>
                   <div className="text-sm font-extrabold text-[var(--text)] tabular-nums mt-0.5">
                     {fmtBDT(profit.wage_cost)}
                   </div>
-                </div>
-                <div className="p-2.5 rounded-2xl glass-sub">
-                  <div className="text-[11px] text-[var(--text-soft)]">
-                    {lang === 'bn' ? 'অন্যান্য ও কাস্টম খরচ' : 'Tracked Expenses'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openDrilldown({ kind: 'profit', metric: 'tracked_expenses' })}
+                  className="p-2.5 rounded-2xl glass-sub hover:border-[var(--primary)]/45 text-left cursor-pointer tactile"
+                >
+                  <div className="flex items-center justify-between gap-1 text-[11px] text-[var(--text-soft)]">
+                    <span className="truncate">
+                      {lang === 'bn' ? 'অন্যান্য ও কাস্টম খরচ' : 'Tracked Expenses'}
+                    </span>
+                    <ChevronRight className="w-3 h-3 opacity-60 shrink-0" />
                   </div>
                   <div className="text-sm font-extrabold text-[var(--text)] tabular-nums mt-0.5">
                     {fmtBDT(trackedExpensesTotal)}
                   </div>
-                </div>
-                <div className="p-2.5 rounded-2xl glass-sub col-span-2 sm:col-span-3">
-                  <div className="text-[11px] text-[var(--text-soft)]">{t('total_expenses')}</div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openDrilldown({ kind: 'profit', metric: 'total_expenses' })}
+                  className="p-2.5 rounded-2xl glass-sub hover:border-[var(--primary)]/45 col-span-2 sm:col-span-3 text-left cursor-pointer tactile"
+                >
+                  <div className="flex items-center justify-between gap-1 text-[11px] text-[var(--text-soft)]">
+                    <span>{t('total_expenses')}</span>
+                    <ChevronRight className="w-3.5 h-3.5 opacity-60 shrink-0" />
+                  </div>
                   <div className="text-sm font-extrabold text-amber-600 dark:text-amber-400 tabular-nums mt-0.5">
                     {fmtBDT(adjustedTotalExpense)}
                   </div>
-                </div>
+                </button>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                <div className="p-3 rounded-2xl glass-sub">
-                  <div className="text-[11px] font-semibold text-[var(--text-soft)]">
-                    {t('net_income')}
+                <button
+                  type="button"
+                  onClick={() => openDrilldown({ kind: 'profit', metric: 'net_income' })}
+                  className="p-3 rounded-2xl glass-sub hover:border-[var(--primary)]/45 text-left cursor-pointer tactile"
+                >
+                  <div className="flex items-center justify-between gap-1 text-[11px] font-semibold text-[var(--text-soft)]">
+                    <span>{t('net_income')}</span>
+                    <ChevronRight className="w-3.5 h-3.5 opacity-60 shrink-0" />
                   </div>
                   <div className="text-base font-extrabold text-[var(--text)] tabular-nums mt-0.5">
                     {fmtBDT(profit.net_income)}
                   </div>
-                </div>
+                </button>
 
-                <div
-                  className={`p-3 rounded-2xl border flex items-center justify-between ${
+                <button
+                  type="button"
+                  onClick={() => openDrilldown({ kind: 'profit', metric: 'net_profit' })}
+                  className={`p-3 rounded-2xl border flex items-center justify-between text-left cursor-pointer tactile ${
                     adjustedNetProfit >= 0
                       ? 'bg-emerald-500/14 border-emerald-500/40 text-emerald-700 dark:text-emerald-300'
                       : 'bg-red-500/14 border-red-500/40 text-red-700 dark:text-red-300'
@@ -536,10 +948,10 @@ export const AnalyticsPage: React.FC = () => {
                   ) : (
                     <TrendingDown className="w-6 h-6 shrink-0" />
                   )}
-                </div>
+                </button>
               </div>
 
-              <div className="pt-3 border-t border-dashed border-[var(--border-subtle)]">
+              <div className="pt-3 border-t border-[var(--border-subtle)]">
                 <Suspense fallback={null}>
                   <ExpenseManagerPanel pFrom={pFrom} pTo={pTo} compact />
                 </Suspense>
@@ -548,6 +960,32 @@ export const AnalyticsPage: React.FC = () => {
           )}
         </section>
       )}
+      </motion.div>
+
+      {sales && (
+        <AnalyticsDrilldownModal
+          target={drilldown}
+          onClose={() => setDrilldown(null)}
+          onOpenOrder={(ord) => setDetailOrder(ord)}
+          lang={lang}
+          periodLabel={periodLabel}
+          pFrom={pFrom}
+          pTo={pTo}
+          sales={sales}
+          profit={isOwner ? profit : null}
+          orders={rangedOrders}
+          ownerSettings={ownerSettings}
+          settings={settings}
+          productCosts={productCosts}
+          isOwner={isOwner}
+        />
+      )}
+
+      <OrderDetailModal
+        order={activeDetailOrder}
+        onClose={() => setDetailOrder(null)}
+        onEdit={(o) => navigate('/new', { state: { editOrder: o } })}
+      />
     </div>
   );
 };

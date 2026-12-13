@@ -1,6 +1,8 @@
 import React, { createContext, useContext, useEffect, useState, useCallback } from 'react';
 import type { Session, User } from '@supabase/supabase-js';
 import { isSupabaseConfigured, supabase } from '@/lib/supabase';
+import { clearAllLocalCaches } from '@/lib/localCache';
+import { resetPrefetchMarker } from '@/lib/queryClient';
 import type { StaffMember } from '@/types';
 
 interface CachedUserSnapshot {
@@ -97,39 +99,53 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const cached = readCachedStaff(authUser.id);
       if (cached) setStaff(cached);
 
-      let { data, error } = await supabase
-        .from('staff')
-        .select('id, name, role, duty_schedule, created_at')
-        .eq('id', authUser.id)
-        .maybeSingle();
+      if (!navigator.onLine) {
+        return;
+      }
 
-      if (error && (error.code === '42703' || /duty_schedule|42703/i.test(String(error.message || '')))) {
-        const retry = await supabase
+      try {
+        let { data, error } = await supabase
           .from('staff')
-          .select('id, name, role, created_at')
+          .select('id, name, role, duty_schedule, created_at')
           .eq('id', authUser.id)
           .maybeSingle();
-        data = retry.data as typeof data;
-        error = retry.error;
-      }
 
-      if (error) {
-        setAuthError(error.message);
-        return;
-      }
+        if (error && (error.code === '42703' || /duty_schedule|42703/i.test(String(error.message || '')))) {
+          const retry = await supabase
+            .from('staff')
+            .select('id, name, role, created_at')
+            .eq('id', authUser.id)
+            .maybeSingle();
+          data = retry.data as typeof data;
+          error = retry.error;
+        }
 
-      if (!data) {
-        setAuthError('এই অ্যাকাউন্টটি staff টেবিলে যোগ করা হয়নি। Owner-কে add_staff.sql চালাতে বলুন।');
-        setStaff(null);
-        clearAuthCache();
-        return;
-      }
+        if (error) {
+          const msg = String(error.message || '');
+          const isNet = !navigator.onLine || /Failed to fetch|NetworkError|Load failed|fetch|timeout|network/i.test(msg);
+          if (!cached && !isNet) {
+            setAuthError(msg);
+          }
+          return;
+        }
 
-      const staffRow = data as StaffMember;
-      setAuthError(null);
-      setStaff(staffRow);
-      setCachedUser(authUser);
-      persistAuthCache(authUser, staffRow);
+        if (!data) {
+          setAuthError('এই অ্যাকাউন্টটি staff টেবিলে যোগ করা হয়নি। Owner-কে add_staff.sql চালাতে বলুন।');
+          setStaff(null);
+          clearAuthCache();
+          return;
+        }
+
+        const staffRow = data as StaffMember;
+        setAuthError(null);
+        setStaff(staffRow);
+        setCachedUser(authUser);
+        persistAuthCache(authUser, staffRow);
+      } catch (err) {
+        if (!cached && navigator.onLine) {
+          setAuthError(err instanceof Error ? err.message : 'Network error');
+        }
+      }
     },
     [clearAuthCache, persistAuthCache],
   );
@@ -147,20 +163,30 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     supabase.auth
       .getSession()
-      .then(({ data }) => {
+      .then(({ data, error }) => {
         if (!mounted) return;
-        setSession(data.session);
         if (data.session?.user) {
+          setSession(data.session);
           setCachedUser(data.session.user);
           const cached = readCachedStaff(data.session.user.id);
           if (cached) {
             setStaff(cached);
             setLoading(false);
           }
+          if (!navigator.onLine) {
+            setLoading(false);
+            return;
+          }
           loadStaffProfile(data.session.user).finally(() => {
             if (mounted) setLoading(false);
           });
         } else {
+          // Offline or transient refresh error: keep cached user/staff so app works offline seamlessly
+          if (!navigator.onLine || error) {
+            setLoading(false);
+            return;
+          }
+          setSession(null);
           setStaff(null);
           clearAuthCache();
           setLoading(false);
@@ -170,13 +196,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (mounted) setLoading(false);
       });
 
-    const { data: sub } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+    const { data: sub } = supabase.auth.onAuthStateChange((event, nextSession) => {
       if (!mounted) return;
-      setSession(nextSession);
       if (nextSession?.user) {
+        setSession(nextSession);
         setCachedUser(nextSession.user);
         void loadStaffProfile(nextSession.user);
-      } else {
+      } else if (event === 'SIGNED_OUT' || (navigator.onLine && event === 'INITIAL_SESSION')) {
+        setSession(null);
         setStaff(null);
         setAuthError(null);
         clearAuthCache();
@@ -209,8 +236,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setSession(null);
     clearAuthCache();
     try {
-      const { clearAllLocalCaches } = await import('@/lib/localCache');
-      const { resetPrefetchMarker } = await import('./useAppData');
       clearAllLocalCaches();
       resetPrefetchMarker();
     } catch {

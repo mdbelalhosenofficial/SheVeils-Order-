@@ -2,12 +2,15 @@ import React, { Suspense, lazy, useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
+  Building2,
   Check,
+  ChevronDown,
   ChevronRight,
   Clock,
   Download,
   ExternalLink,
   GitMerge,
+  HardDrive,
   ImagePlus,
   Loader2,
   Lock,
@@ -17,13 +20,17 @@ import {
   Pencil,
   Plus,
   RefreshCw,
+  Ruler,
   Save,
   ShieldCheck,
+  ShoppingBag,
   Smartphone,
   Sun,
   Trash2,
+  Truck,
   Users,
   Vibrate,
+  Wallet,
   X,
 } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
@@ -32,6 +39,8 @@ import { APP_THEMES, useTheme } from '@/hooks/useTheme';
 import { useAuth } from '@/hooks/useAuth';
 import { useToast } from '@/hooks/useToast';
 import {
+  isNetworkError,
+  refreshPendingQueueStats,
   useMergeAndRemoveStaff,
   useOwnerSettings,
   useProductCosts,
@@ -42,6 +51,8 @@ import {
   useTeamMembersWithEmail,
   useUpdateStaffDutySchedule,
 } from '@/hooks/useAppData';
+import { writeLocalJson } from '@/lib/localCache';
+import { enqueuePendingAppAction } from '@/lib/offlineQueue';
 import {
   DUTY_PRESETS,
   WEEKDAYS,
@@ -80,7 +91,15 @@ import {
 } from '@/lib/appUpdater';
 import { isNativeApp } from '@/lib/native';
 import { PWAInstallButton } from '@/components/PWAInstallButton';
-import type { DutyManualMode, DutySchedule, DutySlot, Product, WageItem } from '@/types';
+import type {
+  AppSettings,
+  DutyManualMode,
+  DutySchedule,
+  DutySlot,
+  OwnerSettings,
+  Product,
+  WageItem,
+} from '@/types';
 
 import { AboutDeveloperModal, DEFAULT_DEVELOPER_PHOTO } from '@/components/AboutDeveloperModal';
 
@@ -174,6 +193,16 @@ export const SettingsPage: React.FC = () => {
   );
   const [removingStaffId, setRemovingStaffId] = useState<string | null>(null);
   const [mergeTargetStaffId, setMergeTargetStaffId] = useState<string>('');
+  const [openSection, setOpenSection] = useState<
+    'duty' | 'appearance' | 'company' | 'delivery' | 'expenses' | 'products' | 'sizes' | 'backup' | null
+  >(null);
+
+  const toggleSection = (
+    id: 'duty' | 'appearance' | 'company' | 'delivery' | 'expenses' | 'products' | 'sizes' | 'backup',
+  ) => {
+    triggerHaptic('light');
+    setOpenSection((prev) => (prev === id ? null : id));
+  };
 
   useEffect(() => {
     let mounted = true;
@@ -318,48 +347,132 @@ export const SettingsPage: React.FC = () => {
     setter(next.join(', '));
   };
 
+  const persistSettingsPatchOffline = async (
+    patch: Record<string, unknown>,
+    nextSettings: AppSettings,
+  ) => {
+    qc.setQueryData(['settings'], nextSettings);
+    writeLocalJson('settings', nextSettings);
+    await enqueuePendingAppAction({
+      id: `app-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      type: 'update_settings',
+      patch,
+      createdAt: new Date().toISOString(),
+    });
+    await refreshPendingQueueStats();
+  };
+
+  const getCurrentSettingsBase = (): AppSettings =>
+    qc.getQueryData<AppSettings>(['settings']) ||
+    settings || {
+      id: 1,
+      company: {
+        name: compName.trim() || 'SheVeils',
+        address: compAddr.trim(),
+        phone: compPhone.trim(),
+        logo_path: compLogo,
+      },
+      delivery: { inside: delInside, outside: delOutside },
+      team_sales_visible: teamVisible,
+    };
+
   const saveProductSizesMap = async (nextProductSizes: Record<string, string[]>) => {
-    const baseCompany = settings?.company || {
+    const cur = getCurrentSettingsBase();
+    const baseCompany = cur.company || {
       name: compName.trim() || 'SheVeils',
       address: compAddr.trim(),
       phone: compPhone.trim(),
       logo_path: compLogo,
     };
-    const { error } = await supabase
-      .from('settings')
-      .update({
-        company: {
-          ...baseCompany,
-          product_sizes: nextProductSizes,
-        },
-      })
-      .eq('id', 1);
-    if (error) throw error;
-    await qc.invalidateQueries({ queryKey: ['settings'] });
+    const nextCompany = {
+      ...baseCompany,
+      product_sizes: nextProductSizes,
+    };
+    const nextSettings: AppSettings = { ...cur, company: nextCompany };
+    const patch = { company: nextCompany };
+
+    if (!navigator.onLine) {
+      await persistSettingsPatchOffline(patch, nextSettings);
+      return;
+    }
+
+    try {
+      const { error } = await supabase.from('settings').update(patch).eq('id', 1);
+      if (error) {
+        if (isNetworkError(error)) {
+          await persistSettingsPatchOffline(patch, nextSettings);
+          return;
+        }
+        throw error;
+      }
+      qc.setQueryData(['settings'], nextSettings);
+      writeLocalJson('settings', nextSettings);
+      await qc.invalidateQueries({ queryKey: ['settings'] });
+    } catch (err) {
+      if (isNetworkError(err)) {
+        await persistSettingsPatchOffline(patch, nextSettings);
+        return;
+      }
+      throw err;
+    }
   };
 
   const saveCompanySettings = async () => {
     if (!isOwner) return;
     setBusy(true);
     try {
-      const { error } = await supabase
-        .from('settings')
-        .update({
-          company: {
-            ...(settings?.company || {}),
-            name: compName.trim() || 'SheVeils',
-            address: compAddr.trim(),
-            phone: compPhone.trim(),
-            logo_path: compLogo,
-          },
-          team_sales_visible: teamVisible,
-        })
-        .eq('id', 1);
-      if (error) throw error;
+      const cur = getCurrentSettingsBase();
+      const nextCompany = {
+        ...(cur.company || {}),
+        name: compName.trim() || 'SheVeils',
+        address: compAddr.trim(),
+        phone: compPhone.trim(),
+        logo_path: compLogo,
+      };
+      const patch = { company: nextCompany, team_sales_visible: teamVisible };
+      const nextSettings: AppSettings = {
+        ...cur,
+        company: nextCompany,
+        team_sales_visible: teamVisible,
+      };
+
+      if (!navigator.onLine) {
+        await persistSettingsPatchOffline(patch, nextSettings);
+        showToast(lang === 'bn' ? 'অফলাইনে সেভ হয়েছে' : 'Saved offline');
+        return;
+      }
+
+      const { error } = await supabase.from('settings').update(patch).eq('id', 1);
+      if (error) {
+        if (isNetworkError(error)) {
+          await persistSettingsPatchOffline(patch, nextSettings);
+          showToast(lang === 'bn' ? 'অফলাইনে সেভ হয়েছে' : 'Saved offline');
+          return;
+        }
+        throw error;
+      }
+      qc.setQueryData(['settings'], nextSettings);
+      writeLocalJson('settings', nextSettings);
       await qc.invalidateQueries({ queryKey: ['settings'] });
       showToast(lang === 'bn' ? 'সেটিংস সেভ হয়েছে' : 'Settings saved');
     } catch (err) {
-      showToast((err as Error).message, { variant: 'error' });
+      if (isNetworkError(err)) {
+        const cur = getCurrentSettingsBase();
+        const nextCompany = {
+          ...(cur.company || {}),
+          name: compName.trim() || 'SheVeils',
+          address: compAddr.trim(),
+          phone: compPhone.trim(),
+          logo_path: compLogo,
+        };
+        await persistSettingsPatchOffline(
+          { company: nextCompany, team_sales_visible: teamVisible },
+          { ...cur, company: nextCompany, team_sales_visible: teamVisible },
+        );
+        showToast(lang === 'bn' ? 'অফলাইনে সেভ হয়েছে' : 'Saved offline');
+      } else {
+        showToast((err as Error).message, { variant: 'error' });
+      }
     } finally {
       setBusy(false);
     }
@@ -368,23 +481,49 @@ export const SettingsPage: React.FC = () => {
   const handleToggleTeamVisible = async (next: boolean) => {
     if (!isOwner) return;
     setTeamVisible(next);
+    const cur = getCurrentSettingsBase();
+    const patch = { team_sales_visible: next };
+    const nextSettings: AppSettings = { ...cur, team_sales_visible: next };
     try {
-      const { error } = await supabase
-        .from('settings')
-        .update({ team_sales_visible: next })
-        .eq('id', 1);
-      if (error) throw error;
+      if (!navigator.onLine) {
+        await persistSettingsPatchOffline(patch, nextSettings);
+        showToast(lang === 'bn' ? 'অফলাইনে আপডেট হয়েছে' : 'Updated offline');
+        return;
+      }
+      const { error } = await supabase.from('settings').update(patch).eq('id', 1);
+      if (error) {
+        if (isNetworkError(error)) {
+          await persistSettingsPatchOffline(patch, nextSettings);
+          showToast(lang === 'bn' ? 'অফলাইনে আপডেট হয়েছে' : 'Updated offline');
+          return;
+        }
+        throw error;
+      }
+      qc.setQueryData(['settings'], nextSettings);
+      writeLocalJson('settings', nextSettings);
       await qc.invalidateQueries({ queryKey: ['settings'] });
       await qc.invalidateQueries({ queryKey: ['sales_summary'] });
       showToast(lang === 'bn' ? 'আপডেট হয়েছে' : 'Updated');
     } catch (err) {
-      showToast((err as Error).message, { variant: 'error' });
+      if (isNetworkError(err)) {
+        await persistSettingsPatchOffline(patch, nextSettings);
+        showToast(lang === 'bn' ? 'অফলাইনে আপডেট হয়েছে' : 'Updated offline');
+      } else {
+        showToast((err as Error).message, { variant: 'error' });
+      }
     }
   };
 
   const handleLogoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file || !isOwner) return;
+    if (!navigator.onLine) {
+      showToast(
+        lang === 'bn' ? 'ছবি আপলোড করতে ইন্টারনেট সংযোগ প্রয়োজন' : 'Internet connection required to upload logo',
+        { variant: 'error' },
+      );
+      return;
+    }
     setBusy(true);
     try {
       const oldPath = compLogo;
@@ -416,16 +555,35 @@ export const SettingsPage: React.FC = () => {
   const handleSaveDelivery = async () => {
     if (!isOwner) return;
     setBusy(true);
+    const cur = getCurrentSettingsBase();
+    const patch = { delivery: { inside: delInside, outside: delOutside } };
+    const nextSettings: AppSettings = { ...cur, delivery: { inside: delInside, outside: delOutside } };
     try {
-      const { error } = await supabase
-        .from('settings')
-        .update({ delivery: { inside: delInside, outside: delOutside } })
-        .eq('id', 1);
-      if (error) throw error;
+      if (!navigator.onLine) {
+        await persistSettingsPatchOffline(patch, nextSettings);
+        showToast(lang === 'bn' ? 'ডেলিভারি চার্জ অফলাইনে সেভ হয়েছে' : 'Delivery charges saved offline');
+        return;
+      }
+      const { error } = await supabase.from('settings').update(patch).eq('id', 1);
+      if (error) {
+        if (isNetworkError(error)) {
+          await persistSettingsPatchOffline(patch, nextSettings);
+          showToast(lang === 'bn' ? 'ডেলিভারি চার্জ অফলাইনে সেভ হয়েছে' : 'Delivery charges saved offline');
+          return;
+        }
+        throw error;
+      }
+      qc.setQueryData(['settings'], nextSettings);
+      writeLocalJson('settings', nextSettings);
       await qc.invalidateQueries({ queryKey: ['settings'] });
       showToast(lang === 'bn' ? 'ডেলিভারি চার্জ সেভ হয়েছে' : 'Delivery charges saved');
     } catch (err) {
-      showToast((err as Error).message, { variant: 'error' });
+      if (isNetworkError(err)) {
+        await persistSettingsPatchOffline(patch, nextSettings);
+        showToast(lang === 'bn' ? 'ডেলিভারি চার্জ অফলাইনে সেভ হয়েছে' : 'Delivery charges saved offline');
+      } else {
+        showToast((err as Error).message, { variant: 'error' });
+      }
     } finally {
       setBusy(false);
     }
@@ -434,24 +592,54 @@ export const SettingsPage: React.FC = () => {
   const handleSaveExpenses = async () => {
     if (!isOwner) return;
     setBusy(true);
+    const nextExpense = {
+      ...(ownerSettings?.expense || {}),
+      adDailyUsd,
+      usdRate,
+      wages,
+    };
+    const nextOwner: OwnerSettings = { id: 1, expense: nextExpense };
+
+    const queueOfflineExpenses = async () => {
+      qc.setQueryData(['owner_settings'], nextOwner);
+      writeLocalJson('owner_settings', nextOwner);
+      await enqueuePendingAppAction({
+        id: `app-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        type: 'upsert_owner_settings',
+        expense: nextExpense,
+        createdAt: new Date().toISOString(),
+      });
+      await refreshPendingQueueStats();
+      showToast(lang === 'bn' ? 'খরচের সেটিংস অফলাইনে সেভ হয়েছে' : 'Expense settings saved offline');
+    };
+
     try {
-      const { error } = await supabase
-        .from('owner_settings')
-        .upsert({
-          id: 1,
-          expense: {
-            ...(ownerSettings?.expense || {}),
-            adDailyUsd,
-            usdRate,
-            wages,
-          },
-        });
-      if (error) throw error;
+      if (!navigator.onLine) {
+        await queueOfflineExpenses();
+        return;
+      }
+      const { error } = await supabase.from('owner_settings').upsert({
+        id: 1,
+        expense: nextExpense,
+      });
+      if (error) {
+        if (isNetworkError(error)) {
+          await queueOfflineExpenses();
+          return;
+        }
+        throw error;
+      }
+      qc.setQueryData(['owner_settings'], nextOwner);
+      writeLocalJson('owner_settings', nextOwner);
       await qc.invalidateQueries({ queryKey: ['owner_settings'] });
       await qc.invalidateQueries({ queryKey: ['profit_summary'] });
       showToast(lang === 'bn' ? 'খরচের সেটিংস সেভ হয়েছে' : 'Expense settings saved');
     } catch (err) {
-      showToast((err as Error).message, { variant: 'error' });
+      if (isNetworkError(err)) {
+        await queueOfflineExpenses();
+      } else {
+        showToast((err as Error).message, { variant: 'error' });
+      }
     } finally {
       setBusy(false);
     }
@@ -468,9 +656,21 @@ export const SettingsPage: React.FC = () => {
     setNewWageMonthly('');
   };
 
+  const requireOnlineForCatalog = () => {
+    if (navigator.onLine) return true;
+    showToast(
+      lang === 'bn'
+        ? 'প্রোডাক্ট বা সাইজ পরিবর্তন করতে ইন্টারনেট সংযোগ প্রয়োজন'
+        : 'Internet connection is required for catalog changes',
+      { variant: 'error' },
+    );
+    return false;
+  };
+
   const handleAddProduct = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!isOwner || !newProdName.trim() || !newProdShort.trim()) return;
+    if (!requireOnlineForCatalog()) return;
     setBusy(true);
     try {
       const variants = parseCommaList(newProdVariants);
@@ -534,6 +734,7 @@ export const SettingsPage: React.FC = () => {
   const handleSaveEditProduct = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!isOwner || !editingProdId || !editProdName.trim() || !editProdShort.trim()) return;
+    if (!requireOnlineForCatalog()) return;
     setBusy(true);
     try {
       const variants = parseCommaList(editProdVariants);
@@ -578,6 +779,7 @@ export const SettingsPage: React.FC = () => {
 
   const handleDeleteProduct = async (prod: Product) => {
     if (!isOwner) return;
+    if (!requireOnlineForCatalog()) return;
     triggerHaptic('warning');
     setBusy(true);
     try {
@@ -608,6 +810,7 @@ export const SettingsPage: React.FC = () => {
 
   const handleProductImageUpload = async (prod: Product, file: File) => {
     if (!isOwner) return;
+    if (!requireOnlineForCatalog()) return;
     setBusy(true);
     try {
       const oldPath = prod.image_path;
@@ -629,6 +832,7 @@ export const SettingsPage: React.FC = () => {
 
   const handleToggleProductActive = async (prod: Product) => {
     if (!isOwner) return;
+    if (!requireOnlineForCatalog()) return;
     try {
       const { error } = await supabase
         .from('products')
@@ -644,6 +848,7 @@ export const SettingsPage: React.FC = () => {
   const handleAddSize = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!isOwner || !newSizeName.trim()) return;
+    if (!requireOnlineForCatalog()) return;
     try {
       const nextSort = sizes.length > 0 ? Math.max(...sizes.map((s) => s.sort)) + 1 : 0;
       const { error } = await supabase.from('sizes').insert({
@@ -661,6 +866,7 @@ export const SettingsPage: React.FC = () => {
 
   const handleDeleteSize = async (sizeName: string) => {
     if (!isOwner) return;
+    if (!requireOnlineForCatalog()) return;
     triggerHaptic('warning');
     try {
       const { error } = await supabase.from('sizes').delete().eq('name', sizeName);
@@ -673,9 +879,10 @@ export const SettingsPage: React.FC = () => {
 
   const logoUrl = getMediaUrl(compLogo);
   const devPhotoUrl = getMediaUrl(settings?.company?.developer_photo_path);
+  const activeThemeObj = APP_THEMES.find((o) => o.id === themeId) || APP_THEMES[0];
 
   return (
-    <div className="space-y-3 pb-4">
+    <div className="space-y-2.5 pb-4">
       {/* Staff Profile Card */}
       <section className="glass-panel rounded-3xl p-3.5 flex items-center justify-between gap-3">
         <div className="min-w-0">
@@ -695,56 +902,238 @@ export const SettingsPage: React.FC = () => {
         </span>
       </section>
 
-      {/* Duty Time & Live Green Indicator Card (সবুজ বাতি) */}
+      {/* Smart App Updater Card (Compact 1-row, auto-expands when update available) */}
+      <section className="glass-panel rounded-3xl p-2 space-y-2">
+        <button
+          type="button"
+          disabled={checkingUpdate || downloadingUpdate}
+          onClick={handleCheckUpdates}
+          className="w-full p-2 rounded-2xl flex items-center justify-between gap-2.5 cursor-pointer tactile disabled:opacity-70 text-left"
+        >
+          <span className="flex items-center gap-3 min-w-0">
+            <span
+              className={`w-9 h-9 rounded-2xl flex items-center justify-center shrink-0 ${
+                updateInfo?.hasUpdate
+                  ? 'bg-[var(--primary)]/14 text-[var(--primary)]'
+                  : updateInfo && !updateInfo.hasUpdate
+                    ? 'bg-emerald-500/14 text-emerald-600 dark:text-emerald-400'
+                    : 'bg-[var(--primary)]/12 text-[var(--primary)]'
+              }`}
+            >
+              {checkingUpdate ? (
+                <Loader2 className="w-4.5 h-4.5 animate-spin" />
+              ) : updateInfo && !updateInfo.hasUpdate ? (
+                <ShieldCheck className="w-4.5 h-4.5" />
+              ) : (
+                <Smartphone className="w-4.5 h-4.5" />
+              )}
+            </span>
+            <span className="min-w-0">
+              <span className="block text-[13.5px] font-bold text-[var(--text)] truncate">
+                {lang === 'bn' ? 'অ্যাপ আপডেট ও ভার্সন' : 'App Updates & Version'}
+              </span>
+              <span className="block text-[11px] text-[var(--text-soft)] truncate tabular-nums">
+                {checkingUpdate
+                  ? lang === 'bn'
+                    ? 'সর্বশেষ ভার্সন যাচাই করা হচ্ছে...'
+                    : 'Checking latest release...'
+                  : updateInfo?.hasUpdate
+                    ? lang === 'bn'
+                      ? `নতুন আপডেট v${updateInfo.latestVersion} প্রস্তুত (বর্তমান: v${currentVersion})`
+                      : `Update v${updateInfo.latestVersion} available (Current: v${currentVersion})`
+                    : updateInfo && !updateInfo.hasUpdate
+                      ? lang === 'bn'
+                        ? `সর্বশেষ ভার্সনে আছেন · v${currentVersion}`
+                        : `Up to date · v${currentVersion}`
+                      : lang === 'bn'
+                        ? `বর্তমান ভার্সন v${currentVersion} · ট্যাপ করে চেক করুন`
+                        : `Installed v${currentVersion} · Tap to check`}
+              </span>
+            </span>
+          </span>
+
+          <span className="inline-flex items-center gap-1.5 shrink-0">
+            <span
+              className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold tabular-nums ${
+                updateInfo?.hasUpdate
+                  ? 'bg-[var(--primary)]/14 text-[var(--primary)] border border-[var(--primary)]/35'
+                  : updateInfo && !updateInfo.hasUpdate
+                    ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/35'
+                    : 'bg-[var(--primary)]/12 text-[var(--primary)]'
+              }`}
+            >
+              {updateInfo?.hasUpdate
+                ? `New • v${updateInfo.latestVersion}`
+                : `v${currentVersion}`}
+            </span>
+            <ChevronRight className="w-4 h-4 text-[var(--text-soft)]" />
+          </span>
+        </button>
+
+        {updateInfo?.hasUpdate && (
+          <div className="p-3 rounded-2xl glass-sub space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <span className="block text-xs font-extrabold text-emerald-700 dark:text-emerald-300 truncate">
+                  {updateInfo.releaseName}
+                </span>
+                <span className="block text-[10.5px] font-semibold text-[var(--text-soft)] tabular-nums">
+                  {lang === 'bn'
+                    ? `ইনস্টলড: v${currentVersion} → নতুন: v${updateInfo.latestVersion}`
+                    : `Installed: v${currentVersion} → New: v${updateInfo.latestVersion}`}
+                </span>
+              </div>
+              {updateInfo.apkSize && (
+                <span className="text-[11px] font-semibold text-[var(--text-soft)] tabular-nums shrink-0">
+                  {(updateInfo.apkSize / (1024 * 1024)).toFixed(1)} MB
+                </span>
+              )}
+            </div>
+
+            {updateInfo.releaseNotes && (
+              <p className="text-[11px] text-[var(--text-soft)] whitespace-pre-line line-clamp-4 m-0">
+                {updateInfo.releaseNotes}
+              </p>
+            )}
+
+            {downloadingUpdate && (
+              <div className="space-y-1">
+                <div className="flex justify-between text-[11px] font-bold text-[var(--primary)] tabular-nums">
+                  <span>{lang === 'bn' ? 'ডাউনলোড হচ্ছে...' : 'Downloading update...'}</span>
+                  <span>{downloadProgress}%</span>
+                </div>
+                <div className="h-2 rounded-full glass-card overflow-hidden">
+                  <div
+                    className="h-full rounded-full bg-[var(--primary)] transition-all duration-200"
+                    style={{ width: `${Math.max(8, downloadProgress)}%` }}
+                  />
+                </div>
+              </div>
+            )}
+
+            {isNativeApp() && !updateInfo.apkUrl ? (
+              <div className="space-y-2">
+                <p className="text-[11px] font-semibold text-amber-700 dark:text-amber-300 m-0">
+                  {lang === 'bn'
+                    ? 'রিলিজ তৈরি হয়েছে, তবে APK ফাইল এখনো আপলোড হয়নি (GitHub Actions-এ বিল্ড চলতে পারে)। কয়েক মিনিট পর আবার চেক করুন অথবা রিলিজ পেজ দেখুন।'
+                    : 'Release is published, but the APK file is not attached yet (build may still be running). Check again shortly or open the release page.'}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => openLatestReleaseInBrowser()}
+                  className="w-full py-2.5 rounded-2xl bg-[var(--primary)] hover:bg-[var(--primary-dark)] text-white text-xs font-bold flex items-center justify-center gap-2 cursor-pointer tactile shadow-sm"
+                >
+                  <ExternalLink className="w-4 h-4" />
+                  <span>
+                    {lang === 'bn' ? 'GitHub Release পেজ দেখুন' : 'View GitHub Release'}
+                  </span>
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                disabled={downloadingUpdate}
+                onClick={handleInstallUpdate}
+                className="w-full py-2.5 rounded-2xl bg-[var(--primary)] hover:bg-[var(--primary-dark)] text-white text-xs font-bold flex items-center justify-center gap-2 cursor-pointer tactile shadow-sm disabled:opacity-60"
+              >
+                {downloadingUpdate ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : isNativeApp() ? (
+                  <Download className="w-4 h-4" />
+                ) : (
+                  <RefreshCw className="w-4 h-4" />
+                )}
+                <span>
+                  {downloadingUpdate
+                    ? lang === 'bn'
+                      ? `ডাউনলোড হচ্ছে (${downloadProgress}%)...`
+                      : `Downloading (${downloadProgress}%)...`
+                    : isNativeApp()
+                      ? lang === 'bn'
+                        ? `v${updateInfo.latestVersion} ডাউনলোড ও ইনস্টল করুন`
+                        : `Download & Install v${updateInfo.latestVersion}`
+                      : lang === 'bn'
+                        ? 'এখনই আপডেট ও রিলোড করুন'
+                        : 'Update & Reload Now'}
+                </span>
+              </button>
+            )}
+          </div>
+        )}
+      </section>
+
+      {/* 1. Duty Time & Team Schedule (Collapsible) */}
       {(() => {
         const selfMember = staffList.find((m) => m.id === (user?.id || staff?.id)) || staff;
         const selfSched = resolveStaffDutySchedule(selfMember, settings);
         const selfEval = evaluateDutyStatus(selfSched, clock);
+        const isOpen = openSection === 'duty';
 
         return (
-          <section className="glass-panel rounded-3xl p-3.5 space-y-3">
-            <div className="flex items-center justify-between gap-3">
-              <div className="flex items-center gap-3 min-w-0">
+          <section className="glass-panel rounded-3xl overflow-hidden">
+            <button
+              type="button"
+              aria-expanded={isOpen}
+              onClick={() => toggleSection('duty')}
+              className="w-full min-h-[56px] px-3.5 py-2.5 flex items-center justify-between gap-3 cursor-pointer text-left tactile"
+            >
+              <span className="flex items-center gap-3 min-w-0">
                 <span
-                  className={`w-10 h-10 rounded-2xl border flex items-center justify-center shrink-0 ${
+                  className={`w-9 h-9 rounded-2xl border flex items-center justify-center shrink-0 ${
                     selfEval.isOnDuty
                       ? 'bg-emerald-500/14 border-emerald-500/35'
                       : 'glass-sub border-[var(--border-subtle)]'
                   }`}
                 >
                   <span
-                    className={`w-3.5 h-3.5 rounded-full ${
+                    className={`w-3 h-3 rounded-full ${
                       selfEval.isOnDuty
-                        ? 'bg-emerald-500 shadow-[0_0_10px_3px_rgba(16,185,129,0.65)] animate-pulse'
+                        ? 'bg-emerald-500 shadow-[0_0_8px_2px_rgba(16,185,129,0.55)] animate-pulse'
                         : 'bg-slate-400 dark:bg-slate-500'
                     }`}
                   />
                 </span>
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2">
-                    <span className="text-sm font-extrabold text-[var(--text)] truncate">
-                      {lang === 'bn' ? 'ডিউটি টাইম ও লাইভ স্ট্যাটাস' : 'Duty Time & Live Status'}
-                    </span>
-                  </div>
-                  <div className="text-[11px] text-[var(--text-soft)] tabular-nums truncate">
+                <span className="min-w-0">
+                  <span className="block text-[13.5px] font-bold text-[var(--text)] truncate">
+                    {lang === 'bn' ? 'ডিউটি টাইম ও টিম শিডিউল' : 'Duty Time & Team Schedule'}
+                  </span>
+                  <span className="block text-[11px] text-[var(--text-soft)] tabular-nums truncate">
                     {selfSched.enabled ? `${formatDutyWindow(selfSched, lang)} · ` : ''}
                     {getDutySummaryText(selfEval, lang)}
-                  </div>
-                </div>
-              </div>
+                  </span>
+                </span>
+              </span>
 
-              <button
-                type="button"
-                onClick={() => {
-                  triggerHaptic('light');
-                  setDutyModalOpen(true);
-                }}
-                className="px-3 py-2 rounded-2xl bg-[var(--primary)]/12 text-[var(--primary)] text-xs font-bold inline-flex items-center gap-1 cursor-pointer tactile shrink-0"
-              >
-                <Clock className="w-3.5 h-3.5" />
-                <span>{lang === 'bn' ? 'সেট / পরিবর্তন' : 'Manage'}</span>
-              </button>
-            </div>
+              <ChevronDown
+                className={`w-4 h-4 text-[var(--text-soft)] shrink-0 transition-transform duration-150 ${
+                  isOpen ? 'rotate-180 text-[var(--primary)]' : ''
+                }`}
+              />
+            </button>
+
+            {isOpen && (
+              <div className="px-3.5 pb-3.5 pt-2.5 border-t border-[var(--border-subtle)] space-y-3">
+                <div className="flex items-center justify-between gap-2 p-2.5 rounded-2xl glass-sub">
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold text-[var(--text)]">
+                      {lang === 'bn' ? 'আপনার নিজের ডিউটি' : 'Your Duty Schedule'}
+                    </div>
+                    <div className="text-[11px] text-[var(--text-soft)] tabular-nums truncate">
+                      {getDutySummaryText(selfEval, lang)}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      triggerHaptic('light');
+                      setDutyModalOpen(true);
+                    }}
+                    className="px-3 py-2 rounded-2xl bg-[var(--primary)]/12 text-[var(--primary)] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer tactile shrink-0"
+                  >
+                    <Clock className="w-3.5 h-3.5" />
+                    <span>{lang === 'bn' ? 'সেট / পরিবর্তন' : 'Manage'}</span>
+                  </button>
+                </div>
 
             {isOwner && staffList.length > 0 && (() => {
               const adminEmailMap = new Map(
@@ -764,7 +1153,7 @@ export const SettingsPage: React.FC = () => {
 
               return (
               <div className="pt-2.5 border-t border-dashed border-[var(--border-subtle)] space-y-2">
-                <div className="flex items-center justify-between text-[11px] font-bold text-[var(--text-soft)] uppercase tracking-wider">
+                <div className="flex items-center justify-between text-[11.5px] font-bold text-[var(--text-soft)]">
                   <span className="inline-flex items-center gap-1.5">
                     <Users className="w-3.5 h-3.5 text-[var(--primary)]" />
                     <span>{lang === 'bn' ? 'টিম শিডিউল ও সদস্য (Owner)' : 'Team Duty & Members'}</span>
@@ -1255,183 +1644,50 @@ export const SettingsPage: React.FC = () => {
               </div>
               );
             })()}
+              </div>
+            )}
           </section>
         );
       })()}
 
-      {/* Smart App Updater Card (Google / Meta Style Auto-Check + Integrity Verified APK) */}
-      <section className="glass-panel rounded-3xl p-2.5 space-y-2">
+      {/* 2. Theme, Language, Haptics & Install (Collapsible) */}
+      <section className="glass-panel rounded-3xl overflow-hidden">
         <button
           type="button"
-          disabled={checkingUpdate || downloadingUpdate}
-          onClick={handleCheckUpdates}
-          className="w-full p-2 rounded-2xl flex items-center justify-between gap-2.5 cursor-pointer tactile disabled:opacity-70 text-left"
+          aria-expanded={openSection === 'appearance'}
+          onClick={() => toggleSection('appearance')}
+          className="w-full min-h-[56px] px-3.5 py-2.5 flex items-center justify-between gap-3 cursor-pointer text-left tactile"
         >
           <span className="flex items-center gap-3 min-w-0">
-            <span
-              className={`w-10 h-10 rounded-2xl flex items-center justify-center shrink-0 ${
-                updateInfo?.hasUpdate
-                  ? 'bg-[var(--primary)]/14 text-[var(--primary)]'
-                  : updateInfo && !updateInfo.hasUpdate
-                    ? 'bg-emerald-500/14 text-emerald-600 dark:text-emerald-400'
-                    : 'bg-[var(--primary)]/12 text-[var(--primary)]'
-              }`}
-            >
-              {checkingUpdate ? (
-                <Loader2 className="w-5 h-5 animate-spin" />
-              ) : updateInfo && !updateInfo.hasUpdate ? (
-                <ShieldCheck className="w-5 h-5" />
-              ) : (
-                <Smartphone className="w-5 h-5" />
-              )}
+            <span className="w-9 h-9 rounded-2xl bg-[var(--primary)]/12 text-[var(--primary)] flex items-center justify-center shrink-0">
+              <Palette className="w-4.5 h-4.5" />
             </span>
             <span className="min-w-0">
-              <span className="block text-sm font-bold text-[var(--text)] truncate">
-                {lang === 'bn' ? 'অ্যাপ আপডেট ও ভার্সন' : 'App Updates & Version'}
+              <span className="block text-[13.5px] font-bold text-[var(--text)] truncate">
+                {t('theme_design')}
               </span>
-              <span className="block text-[11px] text-[var(--text-soft)] truncate tabular-nums">
-                {checkingUpdate
+              <span className="block text-[11px] text-[var(--text-soft)] truncate">
+                {lang === 'bn' ? activeThemeObj.nameBn : activeThemeObj.nameEn} ·{' '}
+                {lang === 'bn' ? 'বাংলা' : 'EN'} ·{' '}
+                {hapticEnabled
                   ? lang === 'bn'
-                    ? 'সর্বশেষ ভার্সন যাচাই করা হচ্ছে...'
-                    : 'Checking latest release...'
-                  : updateInfo?.hasUpdate
-                    ? lang === 'bn'
-                      ? `নতুন আপডেট v${updateInfo.latestVersion} প্রস্তুত (বর্তমান: v${currentVersion})`
-                      : `Update v${updateInfo.latestVersion} available (Current: v${currentVersion})`
-                    : updateInfo && !updateInfo.hasUpdate
-                      ? lang === 'bn'
-                        ? `সর্বশেষ ভার্সনে আছেন · ইনস্টলড v${currentVersion}`
-                        : `Up to date · Installed v${currentVersion}`
-                      : lang === 'bn'
-                        ? `বর্তমান ভার্সন v${currentVersion} · ট্যাপ করে চেক করুন`
-                        : `Installed v${currentVersion} · Tap to check`}
+                    ? 'ভাইব্রেশন চালু'
+                    : 'Haptics ON'
+                  : lang === 'bn'
+                    ? 'ভাইব্রেশন বন্ধ'
+                    : 'Haptics OFF'}
               </span>
             </span>
           </span>
-
-          <span className="inline-flex items-center gap-1.5 shrink-0">
-            <span
-              className={`px-2.5 py-1 rounded-full text-[11px] font-bold tabular-nums ${
-                updateInfo?.hasUpdate
-                  ? 'bg-[var(--primary)]/14 text-[var(--primary)] border border-[var(--primary)]/35'
-                  : updateInfo && !updateInfo.hasUpdate
-                    ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/35'
-                    : 'bg-[var(--primary)]/12 text-[var(--primary)]'
-              }`}
-            >
-              {updateInfo?.hasUpdate
-                ? `New • v${updateInfo.latestVersion}`
-                : updateInfo && !updateInfo.hasUpdate
-                  ? `Up to date • v${currentVersion}`
-                  : `v${currentVersion}`}
-            </span>
-            <ChevronRight className="w-4 h-4 text-[var(--text-soft)]" />
-          </span>
+          <ChevronDown
+            className={`w-4 h-4 text-[var(--text-soft)] shrink-0 transition-transform duration-150 ${
+              openSection === 'appearance' ? 'rotate-180 text-[var(--primary)]' : ''
+            }`}
+          />
         </button>
 
-        {updateInfo?.hasUpdate && (
-          <div className="p-3 rounded-2xl glass-sub space-y-2.5">
-            <div className="flex items-center justify-between gap-2">
-              <div className="min-w-0">
-                <span className="block text-xs font-extrabold text-emerald-700 dark:text-emerald-300 truncate">
-                  {updateInfo.releaseName}
-                </span>
-                <span className="block text-[10.5px] font-semibold text-[var(--text-soft)] tabular-nums">
-                  {lang === 'bn'
-                    ? `ইনস্টলড: v${currentVersion} → নতুন: v${updateInfo.latestVersion}`
-                    : `Installed: v${currentVersion} → New: v${updateInfo.latestVersion}`}
-                </span>
-              </div>
-              {updateInfo.apkSize && (
-                <span className="text-[11px] font-semibold text-[var(--text-soft)] tabular-nums shrink-0">
-                  {(updateInfo.apkSize / (1024 * 1024)).toFixed(1)} MB
-                </span>
-              )}
-            </div>
-
-            {updateInfo.releaseNotes && (
-              <p className="text-[11px] text-[var(--text-soft)] whitespace-pre-line line-clamp-4 m-0">
-                {updateInfo.releaseNotes}
-              </p>
-            )}
-
-            {downloadingUpdate && (
-              <div className="space-y-1">
-                <div className="flex justify-between text-[11px] font-bold text-[var(--primary)] tabular-nums">
-                  <span>{lang === 'bn' ? 'ডাউনলোড হচ্ছে...' : 'Downloading update...'}</span>
-                  <span>{downloadProgress}%</span>
-                </div>
-                <div className="h-2 rounded-full glass-card overflow-hidden">
-                  <div
-                    className="h-full rounded-full bg-[var(--primary)] transition-all duration-200"
-                    style={{ width: `${Math.max(8, downloadProgress)}%` }}
-                  />
-                </div>
-              </div>
-            )}
-
-            {isNativeApp() && !updateInfo.apkUrl ? (
-              <div className="space-y-2">
-                <p className="text-[11px] font-semibold text-amber-700 dark:text-amber-300 m-0">
-                  {lang === 'bn'
-                    ? 'রিলিজ তৈরি হয়েছে, তবে APK ফাইল এখনো আপলোড হয়নি (GitHub Actions-এ বিল্ড চলতে পারে)। কয়েক মিনিট পর আবার চেক করুন অথবা রিলিজ পেজ দেখুন।'
-                    : 'Release is published, but the APK file is not attached yet (build may still be running). Check again shortly or open the release page.'}
-                </p>
-                <button
-                  type="button"
-                  onClick={() => openLatestReleaseInBrowser()}
-                  className="w-full py-2.5 rounded-2xl bg-[var(--primary)] hover:bg-[var(--primary-dark)] text-white text-xs font-bold flex items-center justify-center gap-2 cursor-pointer tactile shadow-sm"
-                >
-                  <ExternalLink className="w-4 h-4" />
-                  <span>
-                    {lang === 'bn' ? 'GitHub Release পেজ দেখুন' : 'View GitHub Release'}
-                  </span>
-                </button>
-              </div>
-            ) : (
-              <button
-                type="button"
-                disabled={downloadingUpdate}
-                onClick={handleInstallUpdate}
-                className="w-full py-2.5 rounded-2xl bg-[var(--primary)] hover:bg-[var(--primary-dark)] text-white text-xs font-bold flex items-center justify-center gap-2 cursor-pointer tactile shadow-sm disabled:opacity-60"
-              >
-                {downloadingUpdate ? (
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                ) : isNativeApp() ? (
-                  <Download className="w-4 h-4" />
-                ) : (
-                  <RefreshCw className="w-4 h-4" />
-                )}
-                <span>
-                  {downloadingUpdate
-                    ? lang === 'bn'
-                      ? `ডাউনলোড হচ্ছে (${downloadProgress}%)...`
-                      : `Downloading (${downloadProgress}%)...`
-                    : isNativeApp()
-                      ? lang === 'bn'
-                        ? `v${updateInfo.latestVersion} ডাউনলোড ও ইনস্টল করুন`
-                        : `Download & Install v${updateInfo.latestVersion}`
-                      : lang === 'bn'
-                        ? 'এখনই আপডেট ও রিলোড করুন'
-                        : 'Update & Reload Now'}
-                </span>
-              </button>
-            )}
-          </div>
-        )}
-      </section>
-
-      {/* Theme, Language & Install App */}
-      <section className="glass-panel rounded-3xl p-3.5 space-y-3">
-        <div className="flex items-center justify-between gap-2">
-          <h2 className="text-[11px] font-bold text-[var(--text-soft)] uppercase tracking-wider flex items-center gap-1.5">
-            <Palette className="w-3.5 h-3.5 text-[var(--primary)]" />
-            <span>{t('theme_design')}</span>
-          </h2>
-          <span className="text-[10.5px] font-bold text-[var(--text-soft)]">
-            {lang === 'bn' ? '৬টি থিম কালার' : '6 Curated Themes'}
-          </span>
-        </div>
+        {openSection === 'appearance' && (
+          <div className="px-3.5 pb-3.5 pt-2.5 border-t border-[var(--border-subtle)] space-y-3">
 
         {/* 6 Curated Color Themes Grid */}
         <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
@@ -1564,7 +1820,7 @@ export const SettingsPage: React.FC = () => {
 
           <span className="inline-flex items-center gap-2 shrink-0">
             <span
-              className={`text-[11px] font-extrabold uppercase tracking-wide ${
+              className={`text-[11px] font-bold ${
                 hapticEnabled ? 'text-[var(--primary)]' : 'text-[var(--text-soft)]'
               }`}
             >
@@ -1587,14 +1843,41 @@ export const SettingsPage: React.FC = () => {
         </button>
 
         <PWAInstallButton />
+          </div>
+        )}
       </section>
 
-      {/* Company Info */}
-      <section className="glass-panel rounded-3xl p-3.5 space-y-3">
-        <h2 className="text-[11px] font-bold text-[var(--text-soft)] uppercase tracking-wider">
-          {t('company_info')}
-        </h2>
+      {/* 3. Company Info (Collapsible) */}
+      <section className="glass-panel rounded-3xl overflow-hidden">
+        <button
+          type="button"
+          aria-expanded={openSection === 'company'}
+          onClick={() => toggleSection('company')}
+          className="w-full min-h-[56px] px-3.5 py-2.5 flex items-center justify-between gap-3 cursor-pointer text-left tactile"
+        >
+          <span className="flex items-center gap-3 min-w-0">
+            <span className="w-9 h-9 rounded-2xl bg-[var(--primary)]/12 text-[var(--primary)] flex items-center justify-center shrink-0">
+              <Building2 className="w-4.5 h-4.5" />
+            </span>
+            <span className="min-w-0">
+              <span className="block text-[13.5px] font-bold text-[var(--text)] truncate">
+                {t('company_info')}
+              </span>
+              <span className="block text-[11px] text-[var(--text-soft)] truncate tabular-nums">
+                {compName || 'SheVeils'}
+                {compPhone ? ` · ${compPhone}` : compAddr ? ` · ${compAddr}` : ''}
+              </span>
+            </span>
+          </span>
+          <ChevronDown
+            className={`w-4 h-4 text-[var(--text-soft)] shrink-0 transition-transform duration-150 ${
+              openSection === 'company' ? 'rotate-180 text-[var(--primary)]' : ''
+            }`}
+          />
+        </button>
 
+        {openSection === 'company' && (
+          <div className="px-3.5 pb-3.5 pt-2.5 border-t border-[var(--border-subtle)] space-y-3">
         <div className="flex items-center gap-3">
           <div className="w-14 h-14 rounded-2xl glass-sub overflow-hidden flex items-center justify-center shrink-0">
             {logoUrl ? (
@@ -1654,17 +1937,46 @@ export const SettingsPage: React.FC = () => {
             </button>
           )}
         </div>
+          </div>
+        )}
       </section>
 
       {/* OWNER-ONLY CONTROLS */}
       {isOwner && (
         <>
-          {/* Team Visibility + Delivery Charges */}
-          <section className="glass-panel rounded-3xl p-3.5 space-y-3">
-            <h2 className="text-[11px] font-bold text-[var(--primary)] uppercase tracking-wider flex items-center gap-1.5">
-              <Lock className="w-3.5 h-3.5" />
-              <span>{t('delivery_management')}</span>
-            </h2>
+          {/* 4. Team Visibility + Delivery Charges (Collapsible) */}
+          <section className="glass-panel rounded-3xl overflow-hidden">
+            <button
+              type="button"
+              aria-expanded={openSection === 'delivery'}
+              onClick={() => toggleSection('delivery')}
+              className="w-full min-h-[56px] px-3.5 py-2.5 flex items-center justify-between gap-3 cursor-pointer text-left tactile"
+            >
+              <span className="flex items-center gap-3 min-w-0">
+                <span className="w-9 h-9 rounded-2xl bg-[var(--primary)]/12 text-[var(--primary)] flex items-center justify-center shrink-0">
+                  <Truck className="w-4.5 h-4.5" />
+                </span>
+                <span className="min-w-0">
+                  <span className="flex items-center gap-1.5 text-[13.5px] font-bold text-[var(--text)] truncate">
+                    <span className="truncate">{t('delivery_management')}</span>
+                    <Lock className="w-3 h-3 text-[var(--primary)] shrink-0" />
+                  </span>
+                  <span className="block text-[11px] text-[var(--text-soft)] tabular-nums truncate">
+                    {lang === 'bn'
+                      ? `ঢাকা ৳${delInside} · বাইরে ৳${delOutside}`
+                      : `Dhaka ৳${delInside} · Outside ৳${delOutside}`}
+                  </span>
+                </span>
+              </span>
+              <ChevronDown
+                className={`w-4 h-4 text-[var(--text-soft)] shrink-0 transition-transform duration-150 ${
+                  openSection === 'delivery' ? 'rotate-180 text-[var(--primary)]' : ''
+                }`}
+              />
+            </button>
+
+            {openSection === 'delivery' && (
+              <div className="px-3.5 pb-3.5 pt-2.5 border-t border-[var(--border-subtle)] space-y-3">
 
             <label
               className={`flex items-center justify-between gap-2 p-2.5 rounded-2xl border cursor-pointer transition-colors ${
@@ -1718,15 +2030,44 @@ export const SettingsPage: React.FC = () => {
               <Save className="w-4 h-4" />
               <span>{t('save')}</span>
             </button>
+              </div>
+            )}
           </section>
 
-          {/* Expense Settings (Recurring Ads/Salary + Detailed Expense Tracker) */}
-          <section className="glass-panel rounded-3xl p-3.5 space-y-4">
+          {/* 5. Expense Settings (Collapsible) */}
+          <section className="glass-panel rounded-3xl overflow-hidden">
+            <button
+              type="button"
+              aria-expanded={openSection === 'expenses'}
+              onClick={() => toggleSection('expenses')}
+              className="w-full min-h-[56px] px-3.5 py-2.5 flex items-center justify-between gap-3 cursor-pointer text-left tactile"
+            >
+              <span className="flex items-center gap-3 min-w-0">
+                <span className="w-9 h-9 rounded-2xl bg-[var(--primary)]/12 text-[var(--primary)] flex items-center justify-center shrink-0">
+                  <Wallet className="w-4.5 h-4.5" />
+                </span>
+                <span className="min-w-0">
+                  <span className="flex items-center gap-1.5 text-[13.5px] font-bold text-[var(--text)] truncate">
+                    <span className="truncate">{t('expense_settings')}</span>
+                    <Lock className="w-3 h-3 text-[var(--primary)] shrink-0" />
+                  </span>
+                  <span className="block text-[11px] text-[var(--text-soft)] tabular-nums truncate">
+                    {lang === 'bn'
+                      ? `বুস্ট $${adDailyUsd}/দিন · ${wages.length} বেতন`
+                      : `Boost $${adDailyUsd}/day · ${wages.length} wages`}
+                  </span>
+                </span>
+              </span>
+              <ChevronDown
+                className={`w-4 h-4 text-[var(--text-soft)] shrink-0 transition-transform duration-150 ${
+                  openSection === 'expenses' ? 'rotate-180 text-[var(--primary)]' : ''
+                }`}
+              />
+            </button>
+
+            {openSection === 'expenses' && (
+              <div className="px-3.5 pb-3.5 pt-2.5 border-t border-[var(--border-subtle)] space-y-4">
             <div className="space-y-3">
-              <h2 className="text-[11px] font-bold text-[var(--primary)] uppercase tracking-wider flex items-center gap-1.5">
-                <Lock className="w-3.5 h-3.5" />
-                <span>{t('expense_settings')}</span>
-              </h2>
 
               <div className="grid grid-cols-2 gap-2.5">
                 <div>
@@ -1815,14 +2156,41 @@ export const SettingsPage: React.FC = () => {
                 <ExpenseManagerPanel compact />
               </Suspense>
             </div>
+              </div>
+            )}
           </section>
 
-          {/* Smart Product, Variant & Size Management (Add, Edit, Delete) */}
-          <section className="glass-panel rounded-3xl p-3.5 space-y-3">
-            <h2 className="text-[11px] font-bold text-[var(--primary)] uppercase tracking-wider flex items-center gap-1.5">
-              <Lock className="w-3.5 h-3.5" />
-              <span>{t('product_management')}</span>
-            </h2>
+          {/* 6. Product, Variant & Size Management (Collapsible) */}
+          <section className="glass-panel rounded-3xl overflow-hidden">
+            <button
+              type="button"
+              aria-expanded={openSection === 'products'}
+              onClick={() => toggleSection('products')}
+              className="w-full min-h-[56px] px-3.5 py-2.5 flex items-center justify-between gap-3 cursor-pointer text-left tactile"
+            >
+              <span className="flex items-center gap-3 min-w-0">
+                <span className="w-9 h-9 rounded-2xl bg-[var(--primary)]/12 text-[var(--primary)] flex items-center justify-center shrink-0">
+                  <ShoppingBag className="w-4.5 h-4.5" />
+                </span>
+                <span className="min-w-0">
+                  <span className="flex items-center gap-1.5 text-[13.5px] font-bold text-[var(--text)] truncate">
+                    <span className="truncate">{t('product_management')}</span>
+                    <Lock className="w-3 h-3 text-[var(--primary)] shrink-0" />
+                  </span>
+                  <span className="block text-[11px] text-[var(--text-soft)] tabular-nums truncate">
+                    {products.length} {lang === 'bn' ? 'টি প্রোডাক্ট' : 'products'}
+                  </span>
+                </span>
+              </span>
+              <ChevronDown
+                className={`w-4 h-4 text-[var(--text-soft)] shrink-0 transition-transform duration-150 ${
+                  openSection === 'products' ? 'rotate-180 text-[var(--primary)]' : ''
+                }`}
+              />
+            </button>
+
+            {openSection === 'products' && (
+              <div className="px-3.5 pb-3.5 pt-2.5 border-t border-[var(--border-subtle)] space-y-3">
 
             {/* Add New Product Form */}
             <form onSubmit={handleAddProduct} className="space-y-2 p-3 rounded-2xl glass-sub">
@@ -2155,15 +2523,41 @@ export const SettingsPage: React.FC = () => {
                 );
               })}
             </div>
+              </div>
+            )}
           </section>
 
-          {/* Global Size Presets Management */}
-          <section className="glass-panel rounded-3xl p-3.5 space-y-2.5">
-            <h2 className="text-[11px] font-bold text-[var(--primary)] uppercase tracking-wider flex items-center gap-1.5">
-              <Lock className="w-3.5 h-3.5" />
-              <span>{t('size_management')}</span>
-            </h2>
+          {/* 7. Global Size Presets Management (Collapsible) */}
+          <section className="glass-panel rounded-3xl overflow-hidden">
+            <button
+              type="button"
+              aria-expanded={openSection === 'sizes'}
+              onClick={() => toggleSection('sizes')}
+              className="w-full min-h-[56px] px-3.5 py-2.5 flex items-center justify-between gap-3 cursor-pointer text-left tactile"
+            >
+              <span className="flex items-center gap-3 min-w-0">
+                <span className="w-9 h-9 rounded-2xl bg-[var(--primary)]/12 text-[var(--primary)] flex items-center justify-center shrink-0">
+                  <Ruler className="w-4.5 h-4.5" />
+                </span>
+                <span className="min-w-0">
+                  <span className="flex items-center gap-1.5 text-[13.5px] font-bold text-[var(--text)] truncate">
+                    <span className="truncate">{t('size_management')}</span>
+                    <Lock className="w-3 h-3 text-[var(--primary)] shrink-0" />
+                  </span>
+                  <span className="block text-[11px] text-[var(--text-soft)] tabular-nums truncate">
+                    {sizes.length} {lang === 'bn' ? 'টি সাইজ' : 'sizes'}
+                  </span>
+                </span>
+              </span>
+              <ChevronDown
+                className={`w-4 h-4 text-[var(--text-soft)] shrink-0 transition-transform duration-150 ${
+                  openSection === 'sizes' ? 'rotate-180 text-[var(--primary)]' : ''
+                }`}
+              />
+            </button>
 
+            {openSection === 'sizes' && (
+              <div className="px-3.5 pb-3.5 pt-2.5 border-t border-[var(--border-subtle)] space-y-2.5">
             <div className="flex flex-wrap gap-1.5">
               {sizes.map((sz) => (
                 <span
@@ -2197,15 +2591,42 @@ export const SettingsPage: React.FC = () => {
                 {lang === 'bn' ? 'যোগ' : 'Add'}
               </button>
             </form>
+              </div>
+            )}
           </section>
         </>
       )}
 
-      {/* Data Export & Backup */}
-      <section className="glass-panel rounded-3xl p-3.5 space-y-2.5">
-        <h2 className="text-[11px] font-bold text-[var(--text-soft)] uppercase tracking-wider">
-          {t('data_backup')}
-        </h2>
+      {/* 8. Data Export & Backup (Collapsible) */}
+      <section className="glass-panel rounded-3xl overflow-hidden">
+        <button
+          type="button"
+          aria-expanded={openSection === 'backup'}
+          onClick={() => toggleSection('backup')}
+          className="w-full min-h-[56px] px-3.5 py-2.5 flex items-center justify-between gap-3 cursor-pointer text-left tactile"
+        >
+          <span className="flex items-center gap-3 min-w-0">
+            <span className="w-9 h-9 rounded-2xl bg-[var(--primary)]/12 text-[var(--primary)] flex items-center justify-center shrink-0">
+              <HardDrive className="w-4.5 h-4.5" />
+            </span>
+            <span className="min-w-0">
+              <span className="block text-[13.5px] font-bold text-[var(--text)] truncate">
+                {t('data_backup')}
+              </span>
+              <span className="block text-[11px] text-[var(--text-soft)] truncate">
+                Excel (CSV) · JSON
+              </span>
+            </span>
+          </span>
+          <ChevronDown
+            className={`w-4 h-4 text-[var(--text-soft)] shrink-0 transition-transform duration-150 ${
+              openSection === 'backup' ? 'rotate-180 text-[var(--primary)]' : ''
+            }`}
+          />
+        </button>
+
+        {openSection === 'backup' && (
+          <div className="px-3.5 pb-3.5 pt-2.5 border-t border-[var(--border-subtle)]">
         <div className="grid grid-cols-2 gap-2">
           <button
             type="button"
@@ -2254,6 +2675,8 @@ export const SettingsPage: React.FC = () => {
             <span>{t('export_json')}</span>
           </button>
         </div>
+          </div>
+        )}
       </section>
 
       {/* About App & Developer Card */}

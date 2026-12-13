@@ -2,9 +2,12 @@ import React, { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo
 import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
 import { useQueryClient, type InfiniteData } from '@tanstack/react-query';
+import { motion } from 'motion/react';
 import {
   Calendar,
   Check,
+  ChevronLeft,
+  ChevronRight,
   FileSpreadsheet,
   Printer,
   Search,
@@ -20,13 +23,15 @@ import {
   filterOrdersLocally,
   getDefaultOrdersQueryKey,
   triggerSyncNow,
+  useAllCachedOrders,
   useOrdersInfinite,
   usePendingQueueOrders,
   useSettings,
   useStaffList,
 } from '@/hooks/useAppData';
-import { readCachedOrdersSnapshot } from '@/lib/localCache';
-import { ORDER_STATUSES } from '@/lib/orderStatus';
+import { useHorizontalSwipeHandler } from '@/hooks/useSwipeNav';
+import { fmtBDT, getPaymentBreakdown } from '@/lib/format';
+import { ORDER_STATUSES, normalizeOrderStatus } from '@/lib/orderStatus';
 import { ORDER_SOURCES, SourceIcon, getSourceLabel } from '@/components/SourceBadge';
 import { OrderCard } from '@/components/OrderCard';
 import {
@@ -62,8 +67,46 @@ export const OrdersPage: React.FC = () => {
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [dateFilter, setDateFilter] = useState<DateFilterKind>('all');
   const [statusFilter, setStatusFilter] = useState<OrderStatus | 'all'>('all');
+  const [statusSlideDir, setStatusSlideDir] = useState<1 | -1>(1);
   const [sourceFilter, setSourceFilter] = useState<OrderSource | 'all'>('all');
   const [staffFilter, setStaffFilter] = useState<string>('all');
+
+  const statusOrder = useMemo<Array<OrderStatus | 'all'>>(
+    () => ['all', ...ORDER_STATUSES.map((s) => s.value)],
+    [],
+  );
+  const statusChipRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+
+  const selectStatusFilter = useCallback(
+    (next: OrderStatus | 'all', explicitDir?: 1 | -1) => {
+      const curIdx = statusOrder.indexOf(statusFilter);
+      const nextIdx = statusOrder.indexOf(next);
+      setStatusSlideDir(explicitDir ?? (nextIdx >= curIdx ? 1 : -1));
+      setStatusFilter(next);
+    },
+    [statusFilter, statusOrder],
+  );
+
+  useEffect(() => {
+    const el = statusChipRefs.current[statusFilter];
+    el?.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+  }, [statusFilter]);
+
+  // Smooth Telegram-style horizontal swipe across status categories on OrdersPage
+  useHorizontalSwipeHandler({
+    canHandle: (dir) => {
+      const idx = statusOrder.indexOf(statusFilter);
+      if (dir === 1) return idx >= 0 && idx < statusOrder.length - 1;
+      return idx > 0;
+    },
+    onCommit: (dir) => {
+      const idx = statusOrder.indexOf(statusFilter);
+      const nextIdx = Math.max(0, Math.min(statusOrder.length - 1, idx + dir));
+      if (nextIdx !== idx) {
+        selectStatusFilter(statusOrder[nextIdx], dir);
+      }
+    },
+  });
 
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const selectionMode = selectedIds.size > 0;
@@ -132,7 +175,16 @@ export const OrdersPage: React.FC = () => {
   const company = settings?.company || DEFAULT_COMPANY;
   const { data: staffList = [] } = useStaffList();
 
+  const staffNameMap = useMemo(() => {
+    const m = new Map<string, string>();
+    for (const s of staffList) {
+      if (s.id && s.name) m.set(s.id, s.name);
+    }
+    return m;
+  }, [staffList]);
+
   const { queueOrders } = usePendingQueueOrders();
+  const allCachedOrders = useAllCachedOrders();
 
   const {
     data,
@@ -151,27 +203,59 @@ export const OrdersPage: React.FC = () => {
     staffFilter: isOwner ? staffFilter : undefined,
   });
 
-  // Instant 0ms client-side filtered fallback from cached orders while server query updates
+  const serverItems = useMemo(() => (data?.pages || []).flatMap((p) => p.items), [data]);
+
+  const syncedClientIds = useMemo(() => {
+    const s = new Set<string>();
+    for (const o of allCachedOrders) {
+      if (o?.client_id && !o.id.startsWith('local-')) s.add(o.client_id);
+    }
+    for (const o of serverItems) {
+      if (o?.client_id && !o.id.startsWith('local-')) s.add(o.client_id);
+    }
+    return s;
+  }, [allCachedOrders, serverItems]);
+
+  const filteredQueueOrders = useMemo(() => {
+    const userId = user?.id || '';
+    const unsynced = queueOrders.filter(
+      (qo) => !qo.client_id || !syncedClientIds.has(qo.client_id),
+    );
+    return filterOrdersLocally(
+      unsynced,
+      {
+        search: searchInput,
+        dateFilter,
+        statusFilter,
+        sourceFilter,
+        staffFilter: isOwner ? staffFilter : 'all',
+      },
+      { userId, isOwner },
+    );
+  }, [dateFilter, isOwner, queueOrders, searchInput, sourceFilter, staffFilter, statusFilter, syncedClientIds, user?.id]);
+
+  // Instant 0ms client-side filtered list (excludes local-* already rendered in filteredQueueOrders)
   const orders = useMemo(() => {
     const userId = user?.id || '';
-    const serverItems = (data?.pages || []).flatMap((p) => p.items);
     if (data && searchInput === debouncedSearch) {
+      const nonLocal = serverItems.filter((o) => !o.id.startsWith('local-'));
       if (!isOwner) {
-        return userId ? serverItems.filter((o) => o.created_by === userId) : [];
+        return userId ? nonLocal.filter((o) => o.created_by === userId) : [];
       }
       if (staffFilter !== 'all') {
-        return serverItems.filter((o) => o.created_by === staffFilter);
+        return nonLocal.filter((o) => o.created_by === staffFilter);
       }
-      return serverItems;
+      return nonLocal;
     }
 
     const defaultCached = userId
       ? qc.getQueryData<InfiniteData<{ items: Order[] }>>([...getDefaultOrdersQueryKey(userId, isOwner)])
       : undefined;
-    const pool =
-      serverItems.length > 0
-        ? serverItems
-        : defaultCached?.pages.flatMap((p) => p.items) || readCachedOrdersSnapshot(userId) || [];
+    const pool = (
+      allCachedOrders.length > 0
+        ? allCachedOrders
+        : defaultCached?.pages.flatMap((p) => p.items) || []
+    ).filter((o) => !o.id.startsWith('local-'));
 
     return filterOrdersLocally(
       pool,
@@ -184,13 +268,102 @@ export const OrdersPage: React.FC = () => {
       },
       { userId, isOwner },
     );
-  }, [data, dateFilter, debouncedSearch, isOwner, qc, searchInput, sourceFilter, staffFilter, statusFilter, user?.id]);
+  }, [allCachedOrders, data, dateFilter, debouncedSearch, isOwner, qc, searchInput, serverItems, sourceFilter, staffFilter, statusFilter, user?.id]);
 
-  // Keep detail modal synchronized immediately on 0ms optimistic updates
+  // Accurate order counts across the ENTIRE dataset per status category
+  const statusCounts = useMemo(() => {
+    const userId = user?.id || '';
+    const defaultCached = userId
+      ? qc.getQueryData<InfiniteData<{ items: Order[] }>>([...getDefaultOrdersQueryKey(userId, isOwner)])
+      : undefined;
+
+    const byId = new Map<string, Order>();
+    const byClientId = new Map<string, string>();
+    const putOrder = (o: Order) => {
+      if (!o?.id || o.deleted_at) return;
+      if (o.client_id) {
+        const existingId = byClientId.get(o.client_id);
+        if (existingId && existingId !== o.id) {
+          if (existingId.startsWith('local-') && !o.id.startsWith('local-')) {
+            byId.delete(existingId);
+            byClientId.set(o.client_id, o.id);
+            byId.set(o.id, o);
+          } else if (!existingId.startsWith('local-') && o.id.startsWith('local-')) {
+            return;
+          }
+        } else {
+          byClientId.set(o.client_id, o.id);
+        }
+      }
+      byId.set(o.id, o);
+    };
+
+    for (const o of allCachedOrders) putOrder(o);
+    for (const o of defaultCached?.pages.flatMap((p) => p.items) || []) putOrder(o);
+    for (const o of serverItems) putOrder(o);
+    for (const qo of queueOrders) putOrder(qo);
+
+    const filteredAllStatuses = filterOrdersLocally(
+      Array.from(byId.values()),
+      {
+        search: searchInput,
+        dateFilter,
+        statusFilter: 'all',
+        sourceFilter,
+        staffFilter: isOwner ? staffFilter : 'all',
+      },
+      { userId, isOwner },
+    );
+
+    const counts: Record<string, number> = { all: filteredAllStatuses.length };
+    for (const st of ORDER_STATUSES) {
+      counts[st.value] = 0;
+    }
+    for (const o of filteredAllStatuses) {
+      const norm = normalizeOrderStatus(o.status);
+      counts[norm] = (counts[norm] || 0) + 1;
+    }
+
+    const activeVisibleCount = orders.length + filteredQueueOrders.length;
+    if (statusFilter !== 'all' && activeVisibleCount > (counts[statusFilter] || 0)) {
+      counts[statusFilter] = activeVisibleCount;
+    }
+    if (statusFilter === 'all' && activeVisibleCount > counts.all) {
+      counts.all = activeVisibleCount;
+    }
+    return counts;
+  }, [allCachedOrders, dateFilter, filteredQueueOrders.length, isOwner, orders.length, qc, queueOrders, searchInput, serverItems, sourceFilter, staffFilter, statusFilter, user?.id]);
+
+  // Keep detail modal synchronized at 0ms even if order moves out of active status-filtered tab or is offline queued
   const activeDetailOrder = useMemo(() => {
     if (!detailOrder) return null;
-    return orders.find((o) => o.id === detailOrder.id) || detailOrder;
-  }, [detailOrder, orders]);
+    const queueHit = filteredQueueOrders.find((o) => o.id === detailOrder.id);
+    if (queueHit) return queueHit;
+    const directHit = orders.find((o) => o.id === detailOrder.id);
+    if (directHit) return directHit;
+    const mirrorHit = allCachedOrders.find((o) => o.id === detailOrder.id);
+    if (mirrorHit) return mirrorHit;
+
+    const userId = user?.id || '';
+    if (userId) {
+      const defCached = qc.getQueryData<InfiniteData<{ items: Order[] }>>([
+        ...getDefaultOrdersQueryKey(userId, isOwner),
+      ]);
+      const defHit = defCached?.pages.flatMap((p) => p.items).find((o) => o.id === detailOrder.id);
+      if (defHit) return defHit;
+    }
+
+    const allQueries = qc.getQueriesData<InfiniteData<{ items: Order[] }>>({ queryKey: ['orders'] });
+    for (const [, qData] of allQueries) {
+      if (!qData?.pages) continue;
+      for (const page of qData.pages) {
+        const hit = page.items.find((o) => o.id === detailOrder.id);
+        if (hit) return hit;
+      }
+    }
+
+    return detailOrder;
+  }, [allCachedOrders, detailOrder, filteredQueueOrders, isOwner, orders, qc, user?.id]);
 
   // IntersectionObserver for infinite scroll
   const loadMoreRef = useRef<HTMLDivElement | null>(null);
@@ -237,12 +410,17 @@ export const OrdersPage: React.FC = () => {
     [navigate],
   );
 
+  const combinedVisibleOrders = useMemo(
+    () => [...filteredQueueOrders, ...orders],
+    [filteredQueueOrders, orders],
+  );
+
   const ordersToPrint = useMemo(() => {
     if (selectedIds.size > 0) {
-      return orders.filter((o) => selectedIds.has(o.id));
+      return combinedVisibleOrders.filter((o) => selectedIds.has(o.id));
     }
-    return orders;
-  }, [orders, selectedIds]);
+    return combinedVisibleOrders;
+  }, [combinedVisibleOrders, selectedIds]);
 
   const dateFilterLabel = useMemo(() => {
     if (dateFilter === 'today') return t('today');
@@ -250,6 +428,24 @@ export const OrdersPage: React.FC = () => {
     if (dateFilter === 'month') return t('this_month');
     return t('all_orders');
   }, [dateFilter, t]);
+
+  const filteredSummary = useMemo(() => {
+    let totalAmount = 0;
+    let totalDue = 0;
+    const exactTotalCount =
+      statusFilter === 'all'
+        ? statusCounts.all ?? combinedVisibleOrders.length
+        : statusCounts[statusFilter] ?? combinedVisibleOrders.length;
+    for (const o of combinedVisibleOrders) {
+      totalAmount += Number(o.total) || 0;
+      totalDue += getPaymentBreakdown(o).dueAmount;
+    }
+    return {
+      count: Math.max(combinedVisibleOrders.length, exactTotalCount),
+      totalAmount,
+      totalDue,
+    };
+  }, [combinedVisibleOrders, statusCounts, statusFilter]);
 
   // Direct A4 Portrait Print (Android PrintManager on APK, window.print on Web; Preview Modal fallback if bridge absent)
   const handleDirectPrint = () => {
@@ -429,61 +625,156 @@ export const OrdersPage: React.FC = () => {
         </button>
       </div>
 
-      {/* Single Horizontal Scrollable Row for Color-Coded Primary Status Chips */}
-      <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+      {/* Smart Status Filter Strip with Counts & Left/Right Step Controls */}
+      <div className="glass-panel rounded-2xl p-1 flex items-center gap-1">
         <button
           type="button"
+          disabled={statusOrder.indexOf(statusFilter) <= 0}
           onClick={() => {
-            triggerHaptic('light');
-            setStatusFilter('all');
+            const idx = statusOrder.indexOf(statusFilter);
+            if (idx > 0) {
+              triggerHaptic('light');
+              selectStatusFilter(statusOrder[idx - 1], -1);
+            }
           }}
-          className={`h-8 px-3 rounded-full border text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 tactile ${
-            statusFilter === 'all'
-              ? 'bg-[var(--primary)] text-white border-[var(--primary)] shadow-sm ring-2 ring-[var(--primary)]/20'
-              : 'bg-white/85 dark:bg-slate-800/75 border-slate-200/90 dark:border-slate-700/80 text-[var(--text-soft)] hover:text-[var(--text)]'
-          }`}
+          aria-label={lang === 'bn' ? 'আগের ফিল্টার' : 'Previous filter'}
+          className="w-8 h-8 rounded-xl glass-sub flex items-center justify-center text-[var(--text-soft)] hover:text-[var(--text)] cursor-pointer tactile shrink-0 disabled:opacity-30 disabled:pointer-events-none"
         >
-          {statusFilter === 'all' && <Check className="w-3 h-3 shrink-0 stroke-[3]" />}
-          <span>{lang === 'bn' ? 'সব' : 'All'}</span>
+          <ChevronLeft className="w-4 h-4" />
         </button>
 
-        {ORDER_STATUSES.map((st) => {
-          const isActive = statusFilter === st.value;
-          return (
+        <div
+          data-no-swipe="true"
+          className="flex-1 flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5 px-0.5"
+        >
+          <button
+            ref={(el) => {
+              statusChipRefs.current['all'] = el;
+            }}
+            type="button"
+            onClick={() => {
+              triggerHaptic('light');
+              selectStatusFilter('all');
+            }}
+            className={`h-8 px-3 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 tactile ${
+              statusFilter === 'all'
+                ? 'bg-[var(--primary)] text-white border-[var(--primary)] shadow-xs'
+                : 'bg-[var(--surface-2)] border-[var(--border-subtle)] text-[var(--text-soft)] hover:text-[var(--text)]'
+            }`}
+          >
+            {statusFilter === 'all' && <Check className="w-3 h-3 shrink-0 stroke-[3]" />}
+            <span>{lang === 'bn' ? 'সব' : 'All'}</span>
+            <span
+              className={`tabular-nums text-[10.5px] font-extrabold ${
+                statusFilter === 'all' ? 'text-white/90' : 'text-[var(--text-soft)]'
+              }`}
+            >
+              ({statusCounts.all ?? 0})
+            </span>
+          </button>
+
+          {ORDER_STATUSES.map((st) => {
+            const isActive = statusFilter === st.value;
+            const count = statusCounts[st.value] ?? 0;
+            return (
+              <button
+                key={st.value}
+                ref={(el) => {
+                  statusChipRefs.current[st.value] = el;
+                }}
+                type="button"
+                onClick={() => {
+                  triggerHaptic('light');
+                  selectStatusFilter(st.value);
+                }}
+                className={`h-8 px-3 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 tactile ${
+                  isActive ? `${st.activeClass} ring-1 ring-black/10 dark:ring-white/20` : st.pillClass
+                }`}
+              >
+                {isActive ? (
+                  <Check className="w-3 h-3 shrink-0 stroke-[3]" />
+                ) : (
+                  <span className={`w-2 h-2 rounded-full shrink-0 ${st.dotClass}`} />
+                )}
+                <span>{lang === 'bn' ? st.labelBn : st.labelEn}</span>
+                <span className="tabular-nums text-[10.5px] font-extrabold opacity-85">
+                  ({count})
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        <button
+          type="button"
+          disabled={statusOrder.indexOf(statusFilter) >= statusOrder.length - 1}
+          onClick={() => {
+            const idx = statusOrder.indexOf(statusFilter);
+            if (idx < statusOrder.length - 1) {
+              triggerHaptic('light');
+              selectStatusFilter(statusOrder[idx + 1], 1);
+            }
+          }}
+          aria-label={lang === 'bn' ? 'পরের ফিল্টার' : 'Next filter'}
+          className="w-8 h-8 rounded-xl glass-sub flex items-center justify-center text-[var(--text-soft)] hover:text-[var(--text)] cursor-pointer tactile shrink-0 disabled:opacity-30 disabled:pointer-events-none"
+        >
+          <ChevronRight className="w-4 h-4" />
+        </button>
+      </div>
+
+      {/* Live Filtered Orders Summary Strip */}
+      {combinedVisibleOrders.length > 0 && (
+        <div className="px-1.5 py-0.5 flex flex-wrap items-center justify-between gap-2 text-[11.5px] font-semibold text-[var(--text-soft)] tabular-nums">
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <span className="font-bold text-[var(--text)]">
+              {lang === 'bn' ? `${filteredSummary.count}টি অর্ডার` : `${filteredSummary.count} orders`}
+            </span>
+            <span>·</span>
+            <span>
+              {lang === 'bn' ? 'মোট' : 'Total'}{' '}
+              <strong className="text-[var(--text)]">{fmtBDT(filteredSummary.totalAmount)}</strong>
+            </span>
+            {filteredSummary.totalDue > 0 && (
+              <>
+                <span>·</span>
+                <span className="text-amber-700 dark:text-amber-400">
+                  {lang === 'bn' ? 'বাকি' : 'Due'}{' '}
+                  <strong>{fmtBDT(filteredSummary.totalDue)}</strong>
+                </span>
+              </>
+            )}
+          </div>
+          {activeFilterCount > 0 && (
             <button
-              key={st.value}
               type="button"
               onClick={() => {
                 triggerHaptic('light');
-                setStatusFilter(st.value);
+                setDateFilter('all');
+                setStatusFilter('all');
+                setSourceFilter('all');
+                setStaffFilter('all');
               }}
-              className={`h-8 px-3 rounded-full border text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 tactile ${
-                isActive ? `${st.activeClass} ring-2 ring-black/10 dark:ring-white/20` : st.pillClass
-              }`}
+              className="text-[11px] font-bold text-[var(--primary)] hover:underline cursor-pointer"
             >
-              {isActive ? (
-                <Check className="w-3 h-3 shrink-0 stroke-[3]" />
-              ) : (
-                <span className={`w-2 h-2 rounded-full shrink-0 ${st.dotClass}`} />
-              )}
-              <span>{lang === 'bn' ? st.labelBn : st.labelEn}</span>
+              {lang === 'bn' ? 'সব ফিল্টার মুছুন' : 'Clear filters'}
             </button>
-          );
-        })}
-      </div>
+          )}
+        </div>
+      )}
 
       {/* Offline Queue Items */}
-      {queueOrders.length > 0 && (
+      {filteredQueueOrders.length > 0 && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-2">
-          {queueOrders.map((qo) => (
+          {filteredQueueOrders.map((qo) => (
             <OrderCard
               key={qo.id}
               order={qo}
+              creatorName={qo.created_by ? staffNameMap.get(qo.created_by) : undefined}
               selectionMode={false}
               selected={false}
               onToggleSelect={handleNoop}
               onLongPressSelect={handleNoop}
-              onOpenDetail={handleNoop}
+              onOpenDetail={handleOpenDetail}
               onRetryOffline={handleRetryOffline}
             />
           ))}
@@ -491,72 +782,79 @@ export const OrdersPage: React.FC = () => {
       )}
 
       {/* Orders List — Compact Grid (3-4 cards per mobile viewport, 2 cols on desktop) */}
-      {isLoading && orders.length === 0 ? (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-2">
-          {[1, 2, 3, 4].map((k) => (
-            <div key={k} className="h-32 rounded-2xl glass-card animate-pulse" />
-          ))}
-        </div>
-      ) : isError && orders.length === 0 ? (
-        <div className="glass-panel rounded-2xl p-6 text-center space-y-2.5 border-red-500/30">
-          <div className="text-sm font-bold text-[var(--danger)]">
-            {lang === 'bn' ? 'অর্ডার লোড করতে সমস্যা হয়েছে' : 'Failed to load orders'}
-          </div>
-          <div className="text-xs text-[var(--text-soft)] break-words">
-            {(error as Error)?.message || t('error_generic')}
-          </div>
-          <button
-            type="button"
-            onClick={() => refetch()}
-            className="px-4 py-2 rounded-full bg-[var(--primary)] text-white text-xs font-bold cursor-pointer tactile"
-          >
-            {t('retry')}
-          </button>
-        </div>
-      ) : orders.length === 0 ? (
-        <div className="glass-panel rounded-2xl p-8 text-center">
-          <div className="text-sm font-bold text-[var(--text)]">{t('no_orders')}</div>
-          <div className="text-xs text-[var(--text-soft)] mt-1">{t('no_orders_helper')}</div>
-        </div>
-      ) : (
-        <>
+      <motion.div
+        key={statusFilter}
+        initial={{ x: statusSlideDir * 14, opacity: 0.92 }}
+        animate={{ x: 0, opacity: 1 }}
+        transition={{ duration: 0.12, ease: [0.22, 1, 0.36, 1] }}
+      >
+        {isLoading && combinedVisibleOrders.length === 0 ? (
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-2">
-            {orders.map((order) => (
-              <OrderCard
-                key={order.id}
-                order={order}
-                selectionMode={selectionMode}
-                selected={selectedIds.has(order.id)}
-                onToggleSelect={toggleSelect}
-                onLongPressSelect={handleLongPressSelect}
-                onOpenDetail={handleOpenDetail}
-              />
+            {[1, 2, 3, 4].map((k) => (
+              <div key={k} className="h-32 rounded-2xl glass-card animate-pulse" />
             ))}
           </div>
-
-          {hasNextPage && (
-            <div ref={loadMoreRef} className="pt-1 flex justify-center">
-              <button
-                type="button"
-                disabled={isFetchingNextPage}
-                onClick={() => fetchNextPage()}
-                className="px-5 py-2 rounded-full glass-card text-xs font-bold text-[var(--primary)] cursor-pointer tactile disabled:opacity-60"
-              >
-                {isFetchingNextPage ? '...' : t('load_more')}
-              </button>
+        ) : isError && combinedVisibleOrders.length === 0 ? (
+          <div className="glass-panel rounded-2xl p-6 text-center space-y-2.5 border-red-500/30">
+            <div className="text-sm font-bold text-[var(--danger)]">
+              {lang === 'bn' ? 'অর্ডার লোড করতে সমস্যা হয়েছে' : 'Failed to load orders'}
             </div>
-          )}
-        </>
-      )}
+            <div className="text-xs text-[var(--text-soft)] break-words">
+              {(error as Error)?.message || t('error_generic')}
+            </div>
+            <button
+              type="button"
+              onClick={() => refetch()}
+              className="px-4 py-2 rounded-full bg-[var(--primary)] text-white text-xs font-bold cursor-pointer tactile"
+            >
+              {t('retry')}
+            </button>
+          </div>
+        ) : combinedVisibleOrders.length === 0 ? (
+          <div className="glass-panel rounded-2xl p-8 text-center">
+            <div className="text-sm font-bold text-[var(--text)]">{t('no_orders')}</div>
+            <div className="text-xs text-[var(--text-soft)] mt-1">{t('no_orders_helper')}</div>
+          </div>
+        ) : (
+          <>
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-2">
+              {orders.map((order) => (
+                <OrderCard
+                  key={order.id}
+                  order={order}
+                  creatorName={order.created_by ? staffNameMap.get(order.created_by) : undefined}
+                  selectionMode={selectionMode}
+                  selected={selectedIds.has(order.id)}
+                  onToggleSelect={toggleSelect}
+                  onLongPressSelect={handleLongPressSelect}
+                  onOpenDetail={handleOpenDetail}
+                  onRetryOffline={handleRetryOffline}
+                />
+              ))}
+            </div>
 
-      {/* Order Detail Modal (Instant 0ms Mount) */}
-      {activeDetailOrder && (
-        <OrderDetailModal
-          order={activeDetailOrder}
-          onClose={() => setDetailOrder(null)}
-          onEdit={handleEditOrder}
-        />
-      )}
+            {hasNextPage && (
+              <div ref={loadMoreRef} className="pt-2 flex justify-center">
+                <button
+                  type="button"
+                  disabled={isFetchingNextPage}
+                  onClick={() => fetchNextPage()}
+                  className="px-5 py-2 rounded-full glass-card text-xs font-bold text-[var(--primary)] cursor-pointer tactile disabled:opacity-60"
+                >
+                  {isFetchingNextPage ? '...' : t('load_more')}
+                </button>
+              </div>
+            )}
+          </>
+        )}
+      </motion.div>
+
+      {/* Order Detail Modal (Instant 0ms Mount + Spring Exit) */}
+      <OrderDetailModal
+        order={activeDetailOrder}
+        onClose={() => setDetailOrder(null)}
+        onEdit={handleEditOrder}
+      />
 
       {/* Solid Opaque Color-Coded Filter Dropdown Panel rendered in document.body Portal (z-[9999]) */}
       {filterOpen &&
@@ -622,7 +920,7 @@ export const OrdersPage: React.FC = () => {
 
               {/* Date Range Filter */}
               <div className="space-y-2">
-                <div className="flex items-center gap-1.5 text-[11px] font-extrabold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
+                <div className="flex items-center gap-1.5 text-[11.5px] font-bold text-slate-500 dark:text-slate-400">
                   <Calendar className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
                   <span>{lang === 'bn' ? 'তারিখ' : 'Date Range'}</span>
                 </div>
@@ -662,7 +960,7 @@ export const OrdersPage: React.FC = () => {
 
               {/* Color-Coded Order Status Filter */}
               <div className="space-y-2">
-                <div className="text-[11px] font-extrabold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
+                <div className="text-[11.5px] font-bold text-slate-500 dark:text-slate-400">
                   {lang === 'bn' ? 'স্ট্যাটাস' : 'Order Status'}
                 </div>
                 <div className="grid grid-cols-2 gap-1.5">
@@ -720,7 +1018,7 @@ export const OrdersPage: React.FC = () => {
 
               {/* Order Source Filter */}
               <div className="space-y-2">
-                <div className="text-[11px] font-extrabold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
+                <div className="text-[11.5px] font-bold text-slate-500 dark:text-slate-400">
                   {t('order_source')}
                 </div>
                 <div className="grid grid-cols-2 gap-1.5">
@@ -791,7 +1089,7 @@ export const OrdersPage: React.FC = () => {
               {/* Owner-Only Staff Filter */}
               {isOwner && staffList.length > 0 && (
                 <div className="space-y-2">
-                  <div className="flex items-center gap-1.5 text-[11px] font-extrabold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
+                  <div className="flex items-center gap-1.5 text-[11.5px] font-bold text-slate-500 dark:text-slate-400">
                     <Users className="w-3.5 h-3.5 text-violet-600 dark:text-violet-400" />
                     <span>{lang === 'bn' ? 'স্টাফ অনুযায়ী' : 'Staff Member'}</span>
                   </div>

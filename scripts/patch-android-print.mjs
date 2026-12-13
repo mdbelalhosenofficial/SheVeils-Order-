@@ -8,7 +8,7 @@ function cleanSemver(raw) {
   return m ? m[1] : '';
 }
 
-let appVersion = '3.2.0';
+let appVersion = '3.2.1';
 try {
   const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
   const pkgVer = cleanSemver(pkg?.version);

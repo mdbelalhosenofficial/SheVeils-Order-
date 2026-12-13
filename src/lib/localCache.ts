@@ -87,7 +87,7 @@ export function writeCachedOrdersSnapshot(orders: Order[], userId?: string | nul
     localStorage.removeItem(KEYS.legacyOrders);
     const payload: ScopedOrdersSnapshot = {
       userId,
-      items: orders.slice(0, 90),
+      items: orders.slice(0, 150),
     };
     localStorage.setItem(KEYS.orders, JSON.stringify(payload));
   } catch {

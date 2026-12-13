@@ -1,18 +1,21 @@
-import React, { useRef, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
+  ChevronDown,
   Copy,
   Pencil,
   Plus,
+  Search,
   Trash2,
   X,
 } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useI18n } from '@/i18n';
 import { useToast } from '@/hooks/useToast';
-import { useSavedMessages } from '@/hooks/useAppData';
+import { isNetworkError, refreshPendingQueueStats, useSavedMessages } from '@/hooks/useAppData';
 import { writeLocalJson } from '@/lib/localCache';
+import { enqueuePendingAppAction } from '@/lib/offlineQueue';
 import { supabase } from '@/lib/supabase';
 import { copyTextNativeOrWeb } from '@/lib/native';
 import { triggerHaptic } from '@/lib/haptics';
@@ -24,6 +27,7 @@ export const MessagesPage: React.FC = () => {
   const qc = useQueryClient();
   const { data: messages = [], isLoading, isError, refetch } = useSavedMessages();
 
+  const [composerOpen, setComposerOpen] = useState(false);
   const [title, setTitle] = useState('');
   const [body, setBody] = useState('');
 
@@ -32,8 +36,46 @@ export const MessagesPage: React.FC = () => {
   const [editBody, setEditBody] = useState('');
   const [adding, setAdding] = useState(false);
   const [savingEdit, setSavingEdit] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const swapVersionRef = useRef(0);
+
+  const quickSnippets = useMemo(
+    () => [
+      {
+        label: lang === 'bn' ? 'সালাম' : 'Greeting',
+        text: 'আসসালামু আলাইকুম, SheVeils থেকে বলছি।',
+      },
+      {
+        label: lang === 'bn' ? 'কনফার্ম' : 'Confirmed',
+        text: 'আপনার অর্ডারটি কনফার্ম করা হয়েছে।',
+      },
+      {
+        label: lang === 'bn' ? 'পার্সেল প্রেরণ' : 'Dispatched',
+        text: 'আপনার পার্সেলটি কুরিয়ারে পাঠানো হয়েছে, ডেলিভারি ম্যান কল দিলে অনুগ্রহ করে রিসিভ করবেন।',
+      },
+      {
+        label: lang === 'bn' ? 'ধন্যবাদ' : 'Thank you',
+        text: 'ধন্যবাদ সাথে থাকার জন্য।',
+      },
+    ],
+    [lang],
+  );
+
+  const appendSnippet = (current: string, snippet: string) => {
+    const trimmed = current.trimEnd();
+    return trimmed ? `${trimmed}\n${snippet}` : snippet;
+  };
+
+  const trimmedSearch = searchQuery.trim().toLowerCase();
+  const filteredMessages = useMemo(() => {
+    if (!trimmedSearch) return messages;
+    return messages.filter(
+      (m) =>
+        m.title.toLowerCase().includes(trimmedSearch) ||
+        m.body.toLowerCase().includes(trimmedSearch),
+    );
+  }, [messages, trimmedSearch]);
 
   const invalidate = () => qc.invalidateQueries({ queryKey: ['saved_messages'] });
 
@@ -61,6 +103,25 @@ export const MessagesPage: React.FC = () => {
     triggerHaptic('success');
     showToast(t('added'));
 
+    const queueCreateOffline = async () => {
+      await enqueuePendingAppAction({
+        id: `app-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        type: 'saved_message_create',
+        tempId,
+        title: cleanTitle,
+        body: cleanBody,
+        sort: nextSort,
+        createdAt: new Date().toISOString(),
+      });
+      await refreshPendingQueueStats();
+    };
+
+    if (!navigator.onLine) {
+      await queueCreateOffline();
+      setAdding(false);
+      return;
+    }
+
     try {
       const { data: inserted, error } = await supabase
         .from('saved_messages')
@@ -80,9 +141,13 @@ export const MessagesPage: React.FC = () => {
       }
       await invalidate();
     } catch (err) {
-      qc.setQueryData<SavedMessage[]>(['saved_messages'], prevList);
-      writeLocalJson('messages', prevList);
-      showToast((err as Error).message, { variant: 'error' });
+      if (isNetworkError(err)) {
+        await queueCreateOffline();
+      } else {
+        qc.setQueryData<SavedMessage[]>(['saved_messages'], prevList);
+        writeLocalJson('messages', prevList);
+        showToast((err as Error).message, { variant: 'error' });
+      }
     } finally {
       setAdding(false);
     }
@@ -105,11 +170,25 @@ export const MessagesPage: React.FC = () => {
     triggerHaptic('success');
     showToast(lang === 'bn' ? 'মেসেজ আপডেট হয়েছে' : 'Message updated');
 
+    const queueEditOffline = async () => {
+      await enqueuePendingAppAction({
+        id: `app-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        type: 'saved_message_update',
+        messageId: targetId,
+        title: cleanTitle,
+        body: cleanBody,
+        createdAt: new Date().toISOString(),
+      });
+      await refreshPendingQueueStats();
+    };
+
+    if (!navigator.onLine || targetId.startsWith('temp-')) {
+      await queueEditOffline();
+      setSavingEdit(false);
+      return;
+    }
+
     try {
-      if (targetId.startsWith('temp-')) {
-        await invalidate();
-        return;
-      }
       const { error } = await supabase
         .from('saved_messages')
         .update({ title: cleanTitle, body: cleanBody })
@@ -117,9 +196,13 @@ export const MessagesPage: React.FC = () => {
       if (error) throw error;
       await invalidate();
     } catch (err) {
-      qc.setQueryData<SavedMessage[]>(['saved_messages'], prevList);
-      writeLocalJson('messages', prevList);
-      showToast((err as Error).message, { variant: 'error' });
+      if (isNetworkError(err)) {
+        await queueEditOffline();
+      } else {
+        qc.setQueryData<SavedMessage[]>(['saved_messages'], prevList);
+        writeLocalJson('messages', prevList);
+        showToast((err as Error).message, { variant: 'error' });
+      }
     } finally {
       setSavingEdit(false);
     }
@@ -136,15 +219,33 @@ export const MessagesPage: React.FC = () => {
     triggerHaptic('warning');
     showToast(lang === 'bn' ? 'ডিলিট হয়েছে' : 'Deleted', { variant: 'info' });
 
+    const queueDeleteOffline = async () => {
+      await enqueuePendingAppAction({
+        id: `app-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        type: 'saved_message_delete',
+        messageId: id,
+        createdAt: new Date().toISOString(),
+      });
+      await refreshPendingQueueStats();
+    };
+
+    if (!navigator.onLine || id.startsWith('temp-')) {
+      await queueDeleteOffline();
+      return;
+    }
+
     try {
-      if (id.startsWith('temp-')) return;
       const { error } = await supabase.from('saved_messages').delete().eq('id', id);
       if (error) throw error;
       await invalidate();
     } catch (err) {
-      qc.setQueryData<SavedMessage[]>(['saved_messages'], prevList);
-      writeLocalJson('messages', prevList);
-      showToast((err as Error).message, { variant: 'error' });
+      if (isNetworkError(err)) {
+        await queueDeleteOffline();
+      } else {
+        qc.setQueryData<SavedMessage[]>(['saved_messages'], prevList);
+        writeLocalJson('messages', prevList);
+        showToast((err as Error).message, { variant: 'error' });
+      }
     }
   };
 
@@ -167,8 +268,21 @@ export const MessagesPage: React.FC = () => {
     writeLocalJson('messages', reindexed);
     triggerHaptic('light');
 
+    const queueReorderOffline = async () => {
+      await enqueuePendingAppAction({
+        id: `app-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        type: 'saved_message_reorder',
+        items: reindexed.map((m) => ({ id: m.id, sort: m.sort })),
+        createdAt: new Date().toISOString(),
+      });
+      await refreshPendingQueueStats();
+    };
+
     const persistRows = reindexed.filter((m) => !m.id.startsWith('temp-'));
-    if (persistRows.length === 0) return;
+    if (!navigator.onLine || persistRows.length === 0) {
+      await queueReorderOffline();
+      return;
+    }
 
     try {
       const results = await Promise.all(
@@ -182,11 +296,15 @@ export const MessagesPage: React.FC = () => {
         await invalidate();
       }
     } catch (err) {
-      if (swapVersionRef.current === version) {
-        qc.setQueryData<SavedMessage[]>(['saved_messages'], prevList);
-        writeLocalJson('messages', prevList);
+      if (isNetworkError(err)) {
+        await queueReorderOffline();
+      } else {
+        if (swapVersionRef.current === version) {
+          qc.setQueryData<SavedMessage[]>(['saved_messages'], prevList);
+          writeLocalJson('messages', prevList);
+        }
+        showToast((err as Error).message, { variant: 'error' });
       }
-      showToast((err as Error).message, { variant: 'error' });
     }
   };
 
@@ -197,36 +315,106 @@ export const MessagesPage: React.FC = () => {
 
   return (
     <div className="space-y-3 pb-4">
-      {/* Add New Saved Message */}
-      <form onSubmit={handleAdd} className="glass-panel rounded-3xl p-3.5 space-y-2.5">
-        <h2 className="text-[11px] font-bold text-[var(--text-soft)] uppercase tracking-wider">
-          {t('saved_messages')}
-        </h2>
-        <input
-          type="text"
-          required
-          value={title}
-          onChange={(e) => setTitle(e.target.value)}
-          placeholder={t('msg_title')}
-          className="w-full px-3.5 py-2.5 rounded-2xl glass-input text-sm font-semibold text-[var(--text)]"
-        />
-        <textarea
-          rows={3}
-          required
-          value={body}
-          onChange={(e) => setBody(e.target.value)}
-          placeholder={t('msg_text')}
-          className="w-full px-3.5 py-2 rounded-2xl glass-input text-xs leading-relaxed text-[var(--text)] resize-none"
-        />
+      {/* Header + Collapsible New Saved Message Composer */}
+      <section className="glass-panel rounded-3xl p-3.5 space-y-2.5">
         <button
-          type="submit"
-          disabled={adding}
-          className="w-full py-2.5 rounded-2xl bg-[var(--primary)] hover:bg-[var(--primary-dark)] text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer tactile shadow-sm disabled:opacity-60"
+          type="button"
+          onClick={() => {
+            triggerHaptic('light');
+            setComposerOpen((v) => !v);
+          }}
+          className="w-full flex items-center justify-between gap-2 cursor-pointer"
         >
-          <Plus className="w-4 h-4" />
-          <span>{t('add_message')}</span>
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="w-7 h-7 rounded-xl bg-[var(--primary)]/12 text-[var(--primary)] flex items-center justify-center shrink-0">
+              <Plus className="w-4 h-4" />
+            </span>
+            <div className="text-left min-w-0">
+              <h2 className="text-xs font-extrabold text-[var(--text)] uppercase tracking-wider truncate">
+                {t('saved_messages')}
+              </h2>
+              <p className="text-[11px] text-[var(--text-soft)] truncate">
+                {lang === 'bn'
+                  ? 'নতুন মেসেজ যোগ বা দ্রুত সাজান'
+                  : 'Add or organize quick message templates'}
+              </p>
+            </div>
+          </div>
+          <ChevronDown
+            className={`w-4 h-4 text-[var(--text-soft)] shrink-0 transition-transform ${
+              composerOpen ? 'rotate-180' : ''
+            }`}
+          />
         </button>
-      </form>
+
+        {composerOpen && (
+          <form onSubmit={handleAdd} className="space-y-2.5 pt-1 border-t border-[var(--border-subtle)]">
+            <input
+              type="text"
+              required
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              placeholder={t('msg_title')}
+              className="w-full px-3.5 py-2.5 rounded-2xl glass-input text-sm font-semibold text-[var(--text)]"
+            />
+            <textarea
+              rows={3}
+              required
+              value={body}
+              onChange={(e) => setBody(e.target.value)}
+              placeholder={t('msg_text')}
+              className="w-full px-3.5 py-2 rounded-2xl glass-input text-xs leading-relaxed text-[var(--text)] resize-none"
+            />
+            <div className="flex flex-wrap gap-1.5">
+              {quickSnippets.map((snip) => (
+                <button
+                  key={snip.label}
+                  type="button"
+                  onClick={() => {
+                    triggerHaptic('light');
+                    setBody((prev) => appendSnippet(prev, snip.text));
+                  }}
+                  className="px-2.5 py-1 rounded-xl glass-sub border border-[var(--border-subtle)] text-[11px] font-semibold text-[var(--text-soft)] hover:text-[var(--text)] cursor-pointer tactile"
+                >
+                  + {snip.label}
+                </button>
+              ))}
+            </div>
+            <button
+              type="submit"
+              disabled={adding}
+              className="w-full h-10 rounded-2xl bg-[var(--primary)] hover:bg-[var(--primary-dark)] text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer tactile shadow-sm disabled:opacity-60"
+            >
+              <Plus className="w-4 h-4" />
+              <span>{t('add_message')}</span>
+            </button>
+          </form>
+        )}
+      </section>
+
+      {/* Instant Search Bar */}
+      {messages.length > 0 && (
+        <div className="relative">
+          <Search className="w-4 h-4 text-[var(--text-soft)] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <input
+            type="search"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder={lang === 'bn' ? 'সেভ করা মেসেজ খুঁজুন...' : 'Search saved messages...'}
+            className="w-full pl-9.5 pr-9 py-2.5 rounded-2xl glass-input text-xs sm:text-sm text-[var(--text)]"
+          />
+          {searchQuery && (
+            <button
+              type="button"
+              onClick={() => setSearchQuery('')}
+              aria-label={t('close')}
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[var(--text-soft)] hover:text-[var(--text)] cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Saved Messages List */}
       {isLoading && messages.length === 0 ? (
@@ -242,29 +430,54 @@ export const MessagesPage: React.FC = () => {
             {t('retry')}
           </button>
         </div>
+      ) : filteredMessages.length === 0 ? (
+        <div className="glass-panel rounded-3xl p-7 text-center space-y-1">
+          <div className="text-sm font-bold text-[var(--text)]">
+            {trimmedSearch
+              ? lang === 'bn'
+                ? 'কোনো মেসেজ খুঁজে পাওয়া যায়নি'
+                : 'No matching messages'
+              : lang === 'bn'
+                ? 'এখনো কোনো মেসেজ সেভ করা নেই'
+                : 'No saved messages yet'}
+          </div>
+          {trimmedSearch && (
+            <button
+              type="button"
+              onClick={() => setSearchQuery('')}
+              className="text-xs font-bold text-[var(--primary)] hover:underline cursor-pointer"
+            >
+              {lang === 'bn' ? 'সার্চ মুছুন' : 'Clear search'}
+            </button>
+          )}
+        </div>
       ) : (
         <div className="space-y-2.5">
-          {messages.map((m, idx) => (
+          {filteredMessages.map((m, idx) => (
             <div key={m.id} className="glass-card rounded-3xl p-3.5 space-y-2">
               <div className="flex items-center justify-between gap-2">
                 <h3 className="text-sm font-bold text-[var(--text)] truncate">{m.title}</h3>
                 <div className="flex items-center gap-1 shrink-0">
-                  <button
-                    type="button"
-                    disabled={idx === 0}
-                    onClick={() => handleSwap(idx, -1)}
-                    className="w-7 h-7 rounded-xl glass-sub flex items-center justify-center text-[var(--text-soft)] disabled:opacity-35 cursor-pointer tactile"
-                  >
-                    <ArrowUp className="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    disabled={idx === messages.length - 1}
-                    onClick={() => handleSwap(idx, 1)}
-                    className="w-7 h-7 rounded-xl glass-sub flex items-center justify-center text-[var(--text-soft)] disabled:opacity-35 cursor-pointer tactile"
-                  >
-                    <ArrowDown className="w-3.5 h-3.5" />
-                  </button>
+                  {!trimmedSearch && (
+                    <>
+                      <button
+                        type="button"
+                        disabled={idx === 0}
+                        onClick={() => handleSwap(idx, -1)}
+                        className="w-7 h-7 rounded-xl glass-sub flex items-center justify-center text-[var(--text-soft)] disabled:opacity-35 cursor-pointer tactile"
+                      >
+                        <ArrowUp className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={idx === filteredMessages.length - 1}
+                        onClick={() => handleSwap(idx, 1)}
+                        className="w-7 h-7 rounded-xl glass-sub flex items-center justify-center text-[var(--text-soft)] disabled:opacity-35 cursor-pointer tactile"
+                      >
+                        <ArrowDown className="w-3.5 h-3.5" />
+                      </button>
+                    </>
+                  )}
                   {confirmDeleteId === m.id ? (
                     <div className="flex items-center gap-1">
                       <button
@@ -366,6 +579,21 @@ export const MessagesPage: React.FC = () => {
               onChange={(e) => setEditBody(e.target.value)}
               className="w-full px-3.5 py-2 rounded-2xl glass-input text-xs text-[var(--text)] resize-none"
             />
+            <div className="flex flex-wrap gap-1.5">
+              {quickSnippets.map((snip) => (
+                <button
+                  key={snip.label}
+                  type="button"
+                  onClick={() => {
+                    triggerHaptic('light');
+                    setEditBody((prev) => appendSnippet(prev, snip.text));
+                  }}
+                  className="px-2.5 py-1 rounded-xl glass-sub border border-[var(--border-subtle)] text-[11px] font-semibold text-[var(--text-soft)] hover:text-[var(--text)] cursor-pointer tactile"
+                >
+                  + {snip.label}
+                </button>
+              ))}
+            </div>
             <button
               type="button"
               disabled={savingEdit}

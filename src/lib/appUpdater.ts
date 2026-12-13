@@ -12,7 +12,7 @@ export function normalizeVersion(raw: string): string {
   return cleaned.split(/[-+]/)[0].trim();
 }
 
-export const APP_VERSION = normalizeVersion(PACKAGE_VERSION) || '3.2.0';
+export const APP_VERSION = normalizeVersion(PACKAGE_VERSION) || '3.2.1';
 export const GITHUB_REPO = 'mdbelalhosenofficial/SheVeils-Order-';
 export const GITHUB_RELEASES_ATOM = `https://github.com/${GITHUB_REPO}/releases.atom`;
 export const GITHUB_LATEST_RELEASE_API = `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`;
@@ -214,7 +214,6 @@ export function parseReleasesAtom(
   const latestTag = rawTag.trim();
   const latestVersion = normalizeVersion(latestTag) || currentVersion;
   const hasUpdate = compareVersions(latestVersion, currentVersion) > 0;
-  const apkUrl = hasUpdate ? buildApkDownloadUrl(latestTag) : null;
 
   return {
     hasUpdate,
@@ -223,13 +222,43 @@ export function parseReleasesAtom(
     releaseName: titleText || latestTag,
     releaseNotes: stripHtml(contentText),
     releaseUrl: linkHref || GITHUB_LATEST_RELEASE_PAGE,
-    apkUrl,
-    apkName: hasUpdate ? 'SheVeils.apk' : null,
+    apkUrl: null,
+    apkName: null,
     apkSize: null,
     publishedAt: updatedText || null,
     checkedAt: new Date().toISOString(),
     source: 'atom',
   };
+}
+
+async function resolveVerifiedApkAssetFromReleaseHtml(
+  tag: string,
+): Promise<{ apkUrl: string; apkName: string } | null> {
+  const cleanTag = String(tag || '').trim();
+  if (!cleanTag) return null;
+  const expandedUrl = `https://github.com/${GITHUB_REPO}/releases/expanded_assets/${encodeURIComponent(cleanTag)}`;
+
+  let html = '';
+  try {
+    if (typeof window !== 'undefined' && typeof window.AndroidUpdater?.fetchText === 'function') {
+      html = await fetchTextNative(expandedUrl);
+    } else {
+      const res = await fetch(expandedUrl, { cache: 'no-store' });
+      if (!res.ok) return null;
+      html = await res.text();
+    }
+  } catch {
+    return null;
+  }
+
+  const match = html.match(
+    /href="([^"]*\/releases\/download\/[^"]+\/([^"/?#]+\.apk))"/i,
+  );
+  if (!match) return null;
+  const href = match[1];
+  const fileName = decodeURIComponent(match[2] || 'SheVeils.apk');
+  const fullUrl = href.startsWith('http') ? href : `https://github.com${href}`;
+  return { apkUrl: fullUrl, apkName: fileName };
 }
 
 function fetchTextNative(url: string): Promise<string> {
@@ -269,45 +298,65 @@ function fetchTextNative(url: string): Promise<string> {
 }
 
 async function fetchReleasesAtom(currentVersion: string): Promise<AppUpdateInfo> {
+  let info: AppUpdateInfo | null = null;
   if (typeof window !== 'undefined' && typeof window.AndroidUpdater?.fetchText === 'function') {
     try {
       const xml = await fetchTextNative(GITHUB_RELEASES_ATOM);
-      return parseReleasesAtom(xml, currentVersion);
+      info = parseReleasesAtom(xml, currentVersion);
     } catch {
       // fall through to standard browser fetch
     }
   }
 
-  const res = await fetch(GITHUB_RELEASES_ATOM, {
-    headers: {
-      Accept: 'application/atom+xml, application/xml, text/xml',
-    },
-    cache: 'no-store',
-  });
+  if (!info) {
+    const res = await fetch(GITHUB_RELEASES_ATOM, {
+      headers: {
+        Accept: 'application/atom+xml, application/xml, text/xml',
+      },
+      cache: 'no-store',
+    });
 
-  if (res.status === 404) {
-    return {
-      hasUpdate: false,
-      currentVersion,
-      latestVersion: currentVersion,
-      releaseName: `v${currentVersion}`,
-      releaseNotes: '',
-      releaseUrl: GITHUB_LATEST_RELEASE_PAGE,
-      apkUrl: null,
-      apkName: null,
-      apkSize: null,
-      publishedAt: null,
-      checkedAt: new Date().toISOString(),
-      source: 'atom',
-    };
+    if (res.status === 404) {
+      return {
+        hasUpdate: false,
+        currentVersion,
+        latestVersion: currentVersion,
+        releaseName: `v${currentVersion}`,
+        releaseNotes: '',
+        releaseUrl: GITHUB_LATEST_RELEASE_PAGE,
+        apkUrl: null,
+        apkName: null,
+        apkSize: null,
+        publishedAt: null,
+        checkedAt: new Date().toISOString(),
+        source: 'atom',
+      };
+    }
+
+    if (!res.ok) {
+      throw new Error(`Atom feed check failed (${res.status})`);
+    }
+
+    const xml = await res.text();
+    info = parseReleasesAtom(xml, currentVersion);
   }
 
-  if (!res.ok) {
-    throw new Error(`Atom feed check failed (${res.status})`);
+  if (info.hasUpdate) {
+    const tagFromUrl =
+      info.releaseUrl.match(/\/releases\/tag\/([^/?#]+)/i)?.[1] || `v${info.latestVersion}`;
+    const verifiedAsset = await resolveVerifiedApkAssetFromReleaseHtml(
+      decodeURIComponent(tagFromUrl),
+    );
+    if (verifiedAsset) {
+      info = {
+        ...info,
+        apkUrl: verifiedAsset.apkUrl,
+        apkName: verifiedAsset.apkName,
+      };
+    }
   }
 
-  const xml = await res.text();
-  return parseReleasesAtom(xml, currentVersion);
+  return info;
 }
 
 interface GithubAsset {

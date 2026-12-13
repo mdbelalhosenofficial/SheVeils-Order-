@@ -3,7 +3,9 @@ import { Pencil, Plus, Receipt, Save, Trash2, X } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useI18n } from '@/i18n';
 import { useToast } from '@/hooks/useToast';
-import { useOwnerSettings } from '@/hooks/useAppData';
+import { isNetworkError, refreshPendingQueueStats, useOwnerSettings } from '@/hooks/useAppData';
+import { writeLocalJson } from '@/lib/localCache';
+import { enqueuePendingAppAction } from '@/lib/offlineQueue';
 import { supabase } from '@/lib/supabase';
 import { triggerHaptic } from '@/lib/haptics';
 import {
@@ -79,18 +81,49 @@ export const ExpenseManagerPanel: React.FC<ExpenseManagerPanelProps> = ({
       ...baseExpense,
       entries: nextEntries,
     };
-
-    qc.setQueryData(['owner_settings'], (prev: OwnerSettings | null | undefined) => ({
-      id: prev?.id ?? 1,
+    const nextOwnerSettings: OwnerSettings = {
+      id: ownerSettings?.id ?? 1,
       expense: nextExpense,
-    }));
+    };
 
-    const { error } = await supabase.from('owner_settings').upsert({
-      id: 1,
-      expense: nextExpense,
-    });
-    if (error) throw error;
-    await qc.invalidateQueries({ queryKey: ['owner_settings'] });
+    qc.setQueryData(['owner_settings'], nextOwnerSettings);
+    writeLocalJson('owner_settings', nextOwnerSettings);
+
+    const queueOfflineExpense = async () => {
+      await enqueuePendingAppAction({
+        id: `app-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        type: 'upsert_owner_settings',
+        expense: nextExpense,
+        createdAt: new Date().toISOString(),
+      });
+      await refreshPendingQueueStats();
+    };
+
+    if (!navigator.onLine) {
+      await queueOfflineExpense();
+      return;
+    }
+
+    try {
+      const { error } = await supabase.from('owner_settings').upsert({
+        id: 1,
+        expense: nextExpense,
+      });
+      if (error) {
+        if (isNetworkError(error)) {
+          await queueOfflineExpense();
+          return;
+        }
+        throw error;
+      }
+      await qc.invalidateQueries({ queryKey: ['owner_settings'] });
+    } catch (err) {
+      if (isNetworkError(err)) {
+        await queueOfflineExpense();
+        return;
+      }
+      throw err;
+    }
   };
 
   const resetForm = () => {

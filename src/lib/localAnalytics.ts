@@ -1,0 +1,512 @@
+import type {
+  AppSettings,
+  Order,
+  OrderSource,
+  OwnerSettings,
+  PendingOrderPayload,
+  ProductCost,
+  ProfitSummary,
+  SalesSummary,
+  StaffMember,
+} from '@/types';
+import { getDhakaTodayStr, getPaymentBreakdown } from './format';
+import { isExcludedFromRevenueStatus, normalizeOrderStatus } from './orderStatus';
+import { pendingPayloadToOptimisticOrder } from './offlineQueue';
+
+function toDhakaDateKey(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso.slice(0, 10);
+  const dhakaMs = d.getTime() + 6 * 60 * 60 * 1000;
+  return new Date(dhakaMs).toISOString().slice(0, 10);
+}
+
+export function mergeOrdersWithPendingQueue(
+  cachedOrders: Order[],
+  pendingOrders: PendingOrderPayload[],
+  userId: string,
+  isOwner: boolean,
+): Order[] {
+  const byId = new Map<string, Order>();
+  const clientIds = new Set<string>();
+
+  for (const o of cachedOrders) {
+    if (!o || o.deleted_at) continue;
+    if (!isOwner && o.created_by !== userId) continue;
+    byId.set(o.id, o);
+    if (o.client_id) clientIds.add(o.client_id);
+  }
+
+  for (const p of pendingOrders) {
+    if (p.client_id && clientIds.has(p.client_id)) continue;
+    const opt = pendingPayloadToOptimisticOrder(p);
+    if (!isOwner && opt.created_by && opt.created_by !== userId) continue;
+    if (!byId.has(opt.id)) {
+      byId.set(opt.id, opt);
+    }
+  }
+
+  return Array.from(byId.values());
+}
+
+export function filterOrdersByDateRange(
+  orders: Order[],
+  pFrom: string | null,
+  pTo: string | null,
+): Order[] {
+  const fromMs = pFrom ? new Date(pFrom).getTime() : null;
+  const toMs = pTo ? new Date(pTo).getTime() : null;
+  return orders.filter((o) => {
+    if (!o || o.deleted_at) return false;
+    const ms = new Date(o.created_at).getTime();
+    if (Number.isNaN(ms)) return false;
+    if (fromMs !== null && !Number.isNaN(fromMs) && ms < fromMs) return false;
+    if (toMs !== null && !Number.isNaN(toMs) && ms > toMs) return false;
+    return true;
+  });
+}
+
+export function computeLocalSalesSummary(params: {
+  orders: Order[];
+  pendingOrders?: PendingOrderPayload[];
+  pFrom: string | null;
+  pTo: string | null;
+  userId: string;
+  isOwner: boolean;
+  teamSalesVisible?: boolean;
+  staffList?: StaffMember[];
+}): SalesSummary {
+  const {
+    orders,
+    pendingOrders = [],
+    pFrom,
+    pTo,
+    userId,
+    isOwner,
+    teamSalesVisible = false,
+    staffList = [],
+  } = params;
+
+  const staffMap = new Map<string, string>();
+  for (const s of staffList) {
+    if (s.id && s.name) staffMap.set(s.id, s.name);
+  }
+
+  const combined = mergeOrdersWithPendingQueue(orders, pendingOrders, userId, isOwner);
+  const ranged = filterOrdersByDateRange(combined, pFrom, pTo);
+
+  let totalOrders = 0;
+  let placedOrders = 0;
+  let confirmedOrders = 0;
+  let shippedOrders = 0;
+  let deliveredOrders = 0;
+  let completedOrders = 0;
+  let cancelledOrders = 0;
+  let returnedOrders = 0;
+  let onHoldOrders = 0;
+  let paymentOnprocessOrders = 0;
+  let paymentFailedOrders = 0;
+
+  let revenue = 0;
+  let advanceCollected = 0;
+  let outstandingDue = 0;
+  let insideCount = 0;
+  let outsideCount = 0;
+
+  const staffBuckets = new Map<
+    string,
+    {
+      staff_id: string | null;
+      staff_name: string;
+      total_orders: number;
+      confirmed_orders: number;
+      delivered_orders: number;
+      cancelled_orders: number;
+      revenue: number;
+    }
+  >();
+
+  const productBuckets = new Map<
+    string,
+    {
+      name: string;
+      total_qty: number;
+      total_revenue: number;
+      breakdownMap: Map<string, { variant: string; size: string; qty: number; revenue: number }>;
+    }
+  >();
+
+  const sourceBuckets = new Map<
+    OrderSource,
+    { source: OrderSource; total_orders: number; cancelled_orders: number; revenue: number }
+  >();
+
+  const dailyBuckets = new Map<
+    string,
+    {
+      day: string;
+      total_orders: number;
+      cancelled_orders: number;
+      revenue: number;
+      inside_count: number;
+      outside_count: number;
+    }
+  >();
+
+  for (const o of ranged) {
+    const st = normalizeOrderStatus(o.status);
+    const excluded = isExcludedFromRevenueStatus(st);
+    const total = Number(o.total) || 0;
+    const payBd = getPaymentBreakdown(o);
+
+    if (st === 'order_placed') placedOrders++;
+    else if (st === 'order_confirmed') confirmedOrders++;
+    else if (st === 'order_shipped') shippedOrders++;
+    else if (st === 'order_delivered') deliveredOrders++;
+    else if (st === 'order_completed') completedOrders++;
+    else if (st === 'order_cancelled') cancelledOrders++;
+    else if (st === 'order_returned') returnedOrders++;
+    else if (st === 'on_hold') onHoldOrders++;
+    else if (st === 'payment_onprocess') paymentOnprocessOrders++;
+    else if (st === 'payment_failed') paymentFailedOrders++;
+
+    if (!excluded) {
+      totalOrders++;
+      revenue += total;
+      advanceCollected += payBd.totalPaid;
+      outstandingDue += payBd.dueAmount;
+      if (o.location === 'inside') insideCount++;
+      else if (o.location === 'outside') outsideCount++;
+    }
+
+    // Staff aggregation
+    const sid = o.created_by || null;
+    const sKey = sid || '__unassigned__';
+    const sName =
+      o.created_by_name || (sid ? staffMap.get(sid) : '') || 'Unassigned';
+    const curStaff = staffBuckets.get(sKey) || {
+      staff_id: sid,
+      staff_name: sName,
+      total_orders: 0,
+      confirmed_orders: 0,
+      delivered_orders: 0,
+      cancelled_orders: 0,
+      revenue: 0,
+    };
+    if (!excluded) {
+      curStaff.total_orders++;
+      curStaff.revenue += total;
+    }
+    if (
+      st === 'order_confirmed' ||
+      st === 'order_shipped' ||
+      st === 'order_delivered' ||
+      st === 'order_completed'
+    ) {
+      curStaff.confirmed_orders++;
+    }
+    if (st === 'order_delivered' || st === 'order_completed') {
+      curStaff.delivered_orders++;
+    }
+    if (excluded) {
+      curStaff.cancelled_orders++;
+    }
+    staffBuckets.set(sKey, curStaff);
+
+    // Product aggregation (active orders, kind === 'new')
+    if (!excluded) {
+      for (const it of o.items || []) {
+        if (it.kind === 'return') continue;
+        const prodName = (it.name || 'Item').trim();
+        const qty = Math.max(1, Number(it.qty) || 1);
+        const sub = Number(it.subtotal) || (Number(it.unit_price) || 0) * qty;
+        const variant = String(it.variant || '');
+        const size = String(it.size || '');
+
+        let pBucket = productBuckets.get(prodName);
+        if (!pBucket) {
+          pBucket = {
+            name: prodName,
+            total_qty: 0,
+            total_revenue: 0,
+            breakdownMap: new Map(),
+          };
+          productBuckets.set(prodName, pBucket);
+        }
+        pBucket.total_qty += qty;
+        pBucket.total_revenue += sub;
+
+        const bKey = `${variant}::${size}`;
+        const curB = pBucket.breakdownMap.get(bKey) || {
+          variant,
+          size,
+          qty: 0,
+          revenue: 0,
+        };
+        curB.qty += qty;
+        curB.revenue += sub;
+        pBucket.breakdownMap.set(bKey, curB);
+      }
+    }
+
+    // Source aggregation
+    const src = (o.source || 'other') as OrderSource;
+    const curSrc = sourceBuckets.get(src) || {
+      source: src,
+      total_orders: 0,
+      cancelled_orders: 0,
+      revenue: 0,
+    };
+    if (!excluded) {
+      curSrc.total_orders++;
+      curSrc.revenue += total;
+    } else {
+      curSrc.cancelled_orders++;
+    }
+    sourceBuckets.set(src, curSrc);
+
+    // Daily series (Asia/Dhaka)
+    const dayKey = toDhakaDateKey(o.created_at);
+    const curDay = dailyBuckets.get(dayKey) || {
+      day: dayKey,
+      total_orders: 0,
+      cancelled_orders: 0,
+      revenue: 0,
+      inside_count: 0,
+      outside_count: 0,
+    };
+    if (!excluded) {
+      curDay.total_orders++;
+      curDay.revenue += total;
+      if (o.location === 'inside') curDay.inside_count++;
+      else if (o.location === 'outside') curDay.outside_count++;
+    } else {
+      curDay.cancelled_orders++;
+    }
+    dailyBuckets.set(dayKey, curDay);
+  }
+
+  return {
+    team_sales_visible: isOwner ? teamSalesVisible : false,
+    is_owner: isOwner,
+    totals: {
+      total_orders: totalOrders,
+      pending_orders: placedOrders,
+      placed_orders: placedOrders,
+      confirmed_orders: confirmedOrders,
+      shipped_orders: shippedOrders,
+      delivered_orders: deliveredOrders,
+      completed_orders: completedOrders,
+      cancelled_orders: cancelledOrders,
+      returned_orders: returnedOrders,
+      on_hold_orders: onHoldOrders,
+      payment_onprocess_orders: paymentOnprocessOrders,
+      payment_failed_orders: paymentFailedOrders,
+      revenue,
+      advance_collected: advanceCollected,
+      outstanding_due: outstandingDue,
+      inside_count: insideCount,
+      outside_count: outsideCount,
+    },
+    by_staff: Array.from(staffBuckets.values()).sort((a, b) => b.revenue - a.revenue),
+    by_product: Array.from(productBuckets.values())
+      .map((p) => ({
+        name: p.name,
+        total_qty: p.total_qty,
+        total_revenue: p.total_revenue,
+        breakdown: Array.from(p.breakdownMap.values()).sort((a, b) => b.qty - a.qty),
+      }))
+      .sort((a, b) => b.total_qty - a.total_qty),
+    by_source: Array.from(sourceBuckets.values()).sort(
+      (a, b) => b.total_orders - a.total_orders,
+    ),
+    daily_series: Array.from(dailyBuckets.values()).sort((a, b) =>
+      a.day.localeCompare(b.day),
+    ),
+  };
+}
+
+function parseYmd(ymd: string): { y: number; m: number; d: number } {
+  const [y, m, d] = ymd.split('-').map((n) => Number(n) || 1);
+  return { y, m, d };
+}
+
+function diffDaysInclusive(startYmd: string, endYmd: string): number {
+  const s = parseYmd(startYmd);
+  const e = parseYmd(endYmd);
+  const sMs = Date.UTC(s.y, s.m - 1, s.d);
+  const eMs = Date.UTC(e.y, e.m - 1, e.d);
+  return Math.max(1, Math.round((eMs - sMs) / 86_400_000) + 1);
+}
+
+function computeProratedWages(
+  wages: Array<{ monthly: number }>,
+  startYmd: string,
+  endYmd: string,
+): number {
+  const s = parseYmd(startYmd);
+  const e = parseYmd(endYmd);
+  const startUtc = Date.UTC(s.y, s.m - 1, s.d);
+  const endUtc = Date.UTC(e.y, e.m - 1, e.d);
+  let total = 0;
+
+  for (const w of wages) {
+    const monthly = Math.max(0, Number(w.monthly) || 0);
+    if (monthly === 0) continue;
+
+    let cy = s.y;
+    let cm = s.m;
+    while (cy < e.y || (cy === e.y && cm <= e.m)) {
+      const daysInMonth = new Date(Date.UTC(cy, cm, 0)).getUTCDate();
+      const monthStartUtc = Date.UTC(cy, cm - 1, 1);
+      const monthEndUtc = Date.UTC(cy, cm - 1, daysInMonth);
+      const covFrom = Math.max(startUtc, monthStartUtc);
+      const covTo = Math.min(endUtc, monthEndUtc);
+      const covDays = covTo >= covFrom ? Math.round((covTo - covFrom) / 86_400_000) + 1 : 0;
+      total += (monthly * covDays) / daysInMonth;
+
+      cm++;
+      if (cm > 12) {
+        cm = 1;
+        cy++;
+      }
+    }
+  }
+
+  return Math.round(total * 100) / 100;
+}
+
+export function computeLocalProfitSummary(params: {
+  orders: Order[];
+  pendingOrders?: PendingOrderPayload[];
+  pFrom: string | null;
+  pTo: string | null;
+  userId: string;
+  ownerSettings?: OwnerSettings | null;
+  settings?: AppSettings | null;
+  productCosts?: ProductCost[];
+}): ProfitSummary {
+  const {
+    orders,
+    pendingOrders = [],
+    pFrom,
+    pTo,
+    userId,
+    ownerSettings,
+    settings,
+    productCosts = [],
+  } = params;
+
+  const combined = mergeOrdersWithPendingQueue(orders, pendingOrders, userId, true);
+  const ranged = filterOrdersByDateRange(combined, pFrom, pTo);
+
+  const endDate = pTo ? toDhakaDateKey(pTo) : getDhakaTodayStr();
+  let startDate: string;
+  if (pFrom) {
+    startDate = toDhakaDateKey(pFrom);
+  } else {
+    const days = combined
+      .filter((o) => !o.deleted_at)
+      .map((o) => toDhakaDateKey(o.created_at))
+      .sort();
+    startDate = days[0] || endDate;
+  }
+  if (startDate > endDate) startDate = endDate;
+
+  const periodDays = diffDaysInclusive(startDate, endDate);
+  const expenseCfg = ownerSettings?.expense || { adDailyUsd: 10, usdRate: 150, wages: [] };
+  const adDaily =
+    Math.max(0, Number(expenseCfg.adDailyUsd) || 0) *
+    Math.max(0, Number(expenseCfg.usdRate) || 0);
+  const adCost = Math.round(adDaily * periodDays * 100) / 100;
+
+  const wages = Array.isArray(expenseCfg.wages) ? expenseCfg.wages : [];
+  const dailyWage = wages.reduce(
+    (sum, w) => sum + Math.max(0, Number(w.monthly) || 0) / 30,
+    0,
+  );
+  const wageCost = computeProratedWages(wages, startDate, endDate);
+  const operatingCost = Math.round((adCost + wageCost) * 100) / 100;
+
+  const costMap = new Map<string, number>();
+  for (const pc of productCosts) {
+    if (pc.product_id) costMap.set(pc.product_id, Math.max(0, Number(pc.cost) || 0));
+  }
+
+  const insideCost = Math.max(0, Number(settings?.delivery?.inside) || 80);
+  const outsideCost = Math.max(0, Number(settings?.delivery?.outside) || 120);
+
+  let revenue = 0;
+  let cogs = 0;
+  let courierCost = 0;
+
+  const dailyMap = new Map<
+    string,
+    {
+      day: string;
+      revenue: number;
+      cogs: number;
+      courier_cost: number;
+    }
+  >();
+
+  for (const o of ranged) {
+    if (isExcludedFromRevenueStatus(o.status)) continue;
+    const rev = Number(o.total) || 0;
+    const orderCourier = o.location === 'inside' ? insideCost : outsideCost;
+    let orderCogs = 0;
+    for (const it of o.items || []) {
+      if (it.kind === 'return') continue;
+      const unitCost = it.product_id ? costMap.get(it.product_id) || 0 : 0;
+      orderCogs += unitCost * Math.max(1, Number(it.qty) || 1);
+    }
+
+    revenue += rev;
+    cogs += orderCogs;
+    courierCost += orderCourier;
+
+    const dayKey = toDhakaDateKey(o.created_at);
+    const cur = dailyMap.get(dayKey) || {
+      day: dayKey,
+      revenue: 0,
+      cogs: 0,
+      courier_cost: 0,
+    };
+    cur.revenue += rev;
+    cur.cogs += orderCogs;
+    cur.courier_cost += orderCourier;
+    dailyMap.set(dayKey, cur);
+  }
+
+  const totalExpense = Math.round((cogs + courierCost + operatingCost) * 100) / 100;
+  const netIncome = Math.round((revenue - cogs - courierCost) * 100) / 100;
+  const netProfit = Math.round((revenue - totalExpense) * 100) / 100;
+
+  const dailySeries = Array.from(dailyMap.values())
+    .sort((a, b) => a.day.localeCompare(b.day))
+    .map((d) => ({
+      day: d.day,
+      revenue: Math.round(d.revenue * 100) / 100,
+      cogs: Math.round(d.cogs * 100) / 100,
+      courier_cost: Math.round(d.courier_cost * 100) / 100,
+      operating_cost: Math.round((adDaily + dailyWage) * 100) / 100,
+      net_profit:
+        Math.round((d.revenue - d.cogs - d.courier_cost - (adDaily + dailyWage)) * 100) /
+        100,
+    }));
+
+  return {
+    period_days: periodDays,
+    start_date: startDate,
+    end_date: endDate,
+    revenue: Math.round(revenue * 100) / 100,
+    cogs: Math.round(cogs * 100) / 100,
+    courier_cost: Math.round(courierCost * 100) / 100,
+    ad_cost: adCost,
+    wage_cost: wageCost,
+    operating_cost: operatingCost,
+    total_expense: totalExpense,
+    net_income: netIncome,
+    net_profit: netProfit,
+    daily_series: dailySeries,
+  };
+}

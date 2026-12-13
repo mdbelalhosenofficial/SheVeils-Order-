@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { motion } from 'motion/react';
 import {
   Camera,
   Copy,
@@ -143,16 +144,22 @@ export const AboutDeveloperModal: React.FC<AboutDeveloperModalProps> = ({
   };
 
   return createPortal(
-    <div
-      className="fixed inset-0 z-[9999] bg-black/55 backdrop-blur-xs flex items-end sm:items-center justify-center p-3 sm:p-4"
+    <motion.div
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      transition={{ duration: 0.14, ease: 'easeOut' }}
+      className="fixed inset-0 z-[9999] bg-black/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-3 sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-label={isBn ? 'অ্যাপ ও নির্মাতার পরিচিতি' : 'About App & Developer'}
       onClick={onClose}
     >
-      <div
+      <motion.div
+        initial={{ opacity: 0, y: 16 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.17, ease: [0.22, 1, 0.36, 1] }}
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-sm max-h-[90vh] overflow-y-auto rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-2xl p-5 pb-[max(24px,env(safe-area-inset-bottom))] space-y-4"
+        className="w-full max-w-sm max-h-[90vh] overflow-y-auto rounded-3xl glass-modal p-5 pb-[max(24px,env(safe-area-inset-bottom))] space-y-4"
       >
         {/* Header */}
         <div className="flex items-start justify-between gap-3">
@@ -282,8 +289,8 @@ export const AboutDeveloperModal: React.FC<AboutDeveloperModalProps> = ({
         >
           {isBn ? 'বন্ধ করুন' : 'Close'}
         </button>
-      </div>
-    </div>,
+      </motion.div>
+    </motion.div>,
     document.body,
   );
 };

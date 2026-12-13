@@ -97,8 +97,8 @@ export const LoginPage: React.FC = () => {
         </button>
       </div>
 
-      {/* Vertically & Horizontally Centered Translucent Frosted Glass Login Card */}
-      <div className="w-full max-w-sm bg-white/75 dark:bg-slate-900/70 backdrop-blur-2xl border border-white/60 dark:border-white/15 shadow-2xl rounded-3xl p-6 sm:p-7">
+      {/* Clean Google Material Login Card */}
+      <div className="w-full max-w-sm glass-panel rounded-3xl p-6 sm:p-7 shadow-md">
         <div className="flex flex-col items-center text-center mb-6">
           <div className="w-20 h-20 rounded-2xl overflow-hidden bg-black border border-white/25 mb-3 shadow-lg">
             <img

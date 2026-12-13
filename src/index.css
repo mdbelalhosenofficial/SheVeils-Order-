@@ -5,157 +5,133 @@
 
 @custom-variant dark (&:where(.dark, .dark *));
 
+/* Clean Google Material Design System (Default: Google Light) */
 :root {
-  --primary: #0a66ff;
-  --primary-dark: #004ecc;
-  --accent-indigo: #5b46f6;
-  --bg-color: #eef3ff;
-  --mesh-bg:
-    radial-gradient(at 8% 6%, rgba(186, 214, 255, 0.72) 0px, transparent 52%),
-    radial-gradient(at 92% 8%, rgba(221, 214, 254, 0.65) 0px, transparent 48%),
-    radial-gradient(at 82% 86%, rgba(199, 232, 255, 0.58) 0px, transparent 52%),
-    radial-gradient(at 14% 88%, rgba(238, 226, 255, 0.55) 0px, transparent 50%),
-    linear-gradient(160deg, #f7f9ff 0%, #eef3fc 52%, #f4f1fd 100%);
+  --primary: #1a73e8;
+  --primary-dark: #1557b0;
+  --accent-indigo: #1a73e8;
+  --bg-color: #f8f9fa;
+  --mesh-bg: none;
 
-  --surface: rgba(255, 255, 255, 0.72);
-  --surface-strong: rgba(255, 255, 255, 0.88);
-  --surface-2: rgba(241, 245, 255, 0.66);
-  --surface-pill: rgba(235, 241, 255, 0.75);
-  --border: rgba(255, 255, 255, 0.55);
-  --border-subtle: rgba(148, 163, 184, 0.22);
-  --border-strong: rgba(148, 163, 184, 0.36);
+  --surface: #ffffff;
+  --surface-strong: #ffffff;
+  --surface-2: #f1f3f4;
+  --surface-pill: #e8f0fe;
+  --nav-glass: #ffffff;
+  --border: #dadce0;
+  --border-subtle: #e8eaed;
+  --border-strong: #bdc1c6;
 
-  --text: #0f172a;
-  --text-soft: #526077;
-  --text-muted: #64748b;
-  --input-bg: rgba(255, 255, 255, 0.76);
-  --success: #15803d;
-  --danger: #dc2626;
-  --warning: #d97706;
+  --text: #202124;
+  --text-soft: #5f6368;
+  --text-muted: #70757a;
+  --input-bg: #ffffff;
+  --success: #1e8e3e;
+  --danger: #d93025;
+  --warning: #e37400;
 
   --glass-shadow:
-    0 8px 28px -6px rgba(15, 23, 42, 0.08),
-    0 2px 8px -2px rgba(15, 23, 42, 0.04),
-    inset 0 1px 0 rgba(255, 255, 255, 0.75);
+    0 1px 2px 0 rgba(60, 64, 67, 0.14),
+    0 1px 3px 1px rgba(60, 64, 67, 0.08);
   --glass-shadow-sm:
-    0 4px 16px -4px rgba(15, 23, 42, 0.07),
-    inset 0 1px 0 rgba(255, 255, 255, 0.7);
+    0 1px 2px 0 rgba(60, 64, 67, 0.1);
   --glass-modal-shadow:
-    0 24px 60px -12px rgba(15, 23, 42, 0.22),
-    inset 0 1px 0 rgba(255, 255, 255, 0.8);
+    0 8px 28px 2px rgba(60, 64, 67, 0.22),
+    0 2px 6px 0 rgba(60, 64, 67, 0.14);
 
-  --card-navy: #0f172a;
-  --card-muted: #526077;
+  --card-navy: #202124;
+  --card-muted: #5f6368;
 }
 
-.dark {
-  --primary: #60a5fa;
-  --primary-dark: #3b82f6;
-  --accent-indigo: #818cf8;
-  --bg-color: #090d1a;
-  --mesh-bg:
-    radial-gradient(at 10% 8%, rgba(30, 64, 175, 0.34) 0px, transparent 52%),
-    radial-gradient(at 90% 10%, rgba(79, 70, 229, 0.28) 0px, transparent 50%),
-    radial-gradient(at 80% 88%, rgba(14, 116, 144, 0.24) 0px, transparent 52%),
-    radial-gradient(at 15% 88%, rgba(67, 56, 202, 0.24) 0px, transparent 52%),
-    linear-gradient(160deg, #080c17 0%, #0d1324 55%, #0a1020 100%);
+/* Google Dark Theme */
+.dark,
+[data-theme="google-dark"] {
+  --primary: #8ab4f8;
+  --primary-dark: #669df6;
+  --accent-indigo: #8ab4f8;
+  --bg-color: #202124;
+  --mesh-bg: none;
 
-  --surface: rgba(15, 23, 42, 0.65);
-  --surface-strong: rgba(15, 23, 42, 0.84);
-  --surface-2: rgba(30, 41, 59, 0.56);
-  --surface-pill: rgba(30, 41, 59, 0.72);
-  --border: rgba(255, 255, 255, 0.11);
-  --border-subtle: rgba(255, 255, 255, 0.09);
-  --border-strong: rgba(255, 255, 255, 0.18);
+  --surface: #292a2d;
+  --surface-strong: #2d2e31;
+  --surface-2: #35363a;
+  --surface-pill: #3c4043;
+  --nav-glass: #292a2d;
+  --border: #3c4043;
+  --border-subtle: #35363a;
+  --border-strong: #5f6368;
 
-  --text: #f1f5f9;
-  --text-soft: #94a3b8;
-  --text-muted: #94a3b8;
-  --input-bg: rgba(15, 23, 42, 0.65);
-  --success: #4ade80;
-  --danger: #f87171;
-  --warning: #fbbf24;
+  --text: #e8eaed;
+  --text-soft: #9aa0a6;
+  --text-muted: #9aa0a6;
+  --input-bg: #202124;
+  --success: #81c995;
+  --danger: #f28b82;
+  --warning: #fdd663;
 
   --glass-shadow:
-    0 12px 32px -8px rgba(0, 0, 0, 0.5),
-    0 2px 10px -2px rgba(0, 0, 0, 0.3),
-    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    0 1px 3px 0 rgba(0, 0, 0, 0.36),
+    0 2px 6px 2px rgba(0, 0, 0, 0.2);
   --glass-shadow-sm:
-    0 6px 20px -4px rgba(0, 0, 0, 0.42),
-    inset 0 1px 0 rgba(255, 255, 255, 0.06);
+    0 1px 2px 0 rgba(0, 0, 0, 0.28);
   --glass-modal-shadow:
-    0 26px 64px -12px rgba(0, 0, 0, 0.68),
-    inset 0 1px 0 rgba(255, 255, 255, 0.12);
+    0 12px 32px rgba(0, 0, 0, 0.55);
 
-  --card-navy: #f1f5f9;
-  --card-muted: #94a3b8;
+  --card-navy: #e8eaed;
+  --card-muted: #9aa0a6;
 }
 
-/* Rose Velvet (Boutique Signature Light) */
+/* Soft Rose (Clean Material Light) */
 [data-theme="rose"] {
-  --primary: #be185d;
-  --primary-dark: #9d174d;
-  --accent-indigo: #db2777;
-  --bg-color: #fdf2f8;
-  --mesh-bg:
-    radial-gradient(at 8% 6%, rgba(251, 207, 232, 0.72) 0px, transparent 52%),
-    radial-gradient(at 92% 8%, rgba(254, 205, 211, 0.65) 0px, transparent 48%),
-    radial-gradient(at 82% 86%, rgba(245, 208, 254, 0.52) 0px, transparent 52%),
-    radial-gradient(at 14% 88%, rgba(255, 228, 230, 0.58) 0px, transparent 50%),
-    linear-gradient(160deg, #fff7fb 0%, #fdf2f8 52%, #fff1f5 100%);
-  --surface-2: rgba(253, 242, 248, 0.72);
-  --surface-pill: rgba(252, 231, 243, 0.8);
+  --primary: #c5221f;
+  --primary-dark: #a50e0e;
+  --accent-indigo: #d93025;
+  --bg-color: #fef7f6;
+  --surface-2: #fce8e6;
+  --surface-pill: #fad2cf;
+  --border: #f3d6d4;
+  --border-subtle: #f7e4e2;
 }
 
-/* Emerald Sage (Calm Mint Light) */
+/* Google Green (Clean Material Light) */
 [data-theme="emerald"] {
-  --primary: #059669;
-  --primary-dark: #047857;
-  --accent-indigo: #0d9488;
-  --bg-color: #ecfdf5;
-  --mesh-bg:
-    radial-gradient(at 8% 6%, rgba(167, 243, 208, 0.68) 0px, transparent 52%),
-    radial-gradient(at 92% 8%, rgba(153, 246, 228, 0.58) 0px, transparent 48%),
-    radial-gradient(at 82% 86%, rgba(186, 230, 253, 0.52) 0px, transparent 52%),
-    radial-gradient(at 14% 88%, rgba(209, 250, 229, 0.6) 0px, transparent 50%),
-    linear-gradient(160deg, #f4fdf9 0%, #ecfdf5 52%, #f0fdfa 100%);
-  --surface-2: rgba(236, 253, 245, 0.74);
-  --surface-pill: rgba(209, 250, 229, 0.78);
+  --primary: #1e8e3e;
+  --primary-dark: #137333;
+  --accent-indigo: #188038;
+  --bg-color: #f6fbf7;
+  --surface-2: #e6f4ea;
+  --surface-pill: #ceead6;
+  --border: #d2e7d8;
+  --border-subtle: #e3f0e7;
 }
 
-/* Royal Plum (Lavender Silk Light) */
+/* Material Indigo (Clean Material Light) */
 [data-theme="plum"] {
-  --primary: #7c3aed;
-  --primary-dark: #6d28d9;
-  --accent-indigo: #9333ea;
-  --bg-color: #f5f3ff;
-  --mesh-bg:
-    radial-gradient(at 8% 6%, rgba(221, 214, 254, 0.75) 0px, transparent 52%),
-    radial-gradient(at 92% 8%, rgba(245, 208, 254, 0.6) 0px, transparent 48%),
-    radial-gradient(at 82% 86%, rgba(199, 210, 254, 0.55) 0px, transparent 52%),
-    radial-gradient(at 14% 88%, rgba(237, 233, 254, 0.65) 0px, transparent 50%),
-    linear-gradient(160deg, #faf8ff 0%, #f5f3ff 52%, #faf5ff 100%);
-  --surface-2: rgba(245, 243, 255, 0.74);
-  --surface-pill: rgba(237, 233, 254, 0.8);
+  --primary: #6200ee;
+  --primary-dark: #3700b3;
+  --accent-indigo: #6200ee;
+  --bg-color: #f7f5fc;
+  --surface-2: #ede7f6;
+  --surface-pill: #e1d7f5;
+  --border: #ddd6ee;
+  --border-subtle: #ebe6f5;
 }
 
-/* Noir Gold (Luxury Obsidian Dark) */
+/* Dark Amber (Clean Material Dark) */
 [data-theme="noir-gold"] {
-  --primary: #f59e0b;
-  --primary-dark: #d97706;
-  --accent-indigo: #ea580c;
-  --bg-color: #0c0b09;
-  --mesh-bg:
-    radial-gradient(at 10% 8%, rgba(180, 83, 9, 0.24) 0px, transparent 52%),
-    radial-gradient(at 90% 10%, rgba(161, 98, 7, 0.2) 0px, transparent 50%),
-    radial-gradient(at 80% 88%, rgba(120, 53, 15, 0.18) 0px, transparent 52%),
-    radial-gradient(at 15% 88%, rgba(87, 83, 78, 0.22) 0px, transparent 52%),
-    linear-gradient(160deg, #0b0a08 0%, #14120f 55%, #0e0c09 100%);
-  --surface: rgba(24, 21, 18, 0.74);
-  --surface-strong: rgba(24, 21, 18, 0.9);
-  --surface-2: rgba(38, 33, 27, 0.64);
-  --surface-pill: rgba(41, 37, 36, 0.78);
-  --input-bg: rgba(24, 21, 18, 0.72);
+  --primary: #fbbc04;
+  --primary-dark: #f29900;
+  --accent-indigo: #fbbc04;
+  --bg-color: #1e1d1a;
+  --surface: #282622;
+  --surface-strong: #2d2b26;
+  --surface-2: #35322c;
+  --surface-pill: #3e3a33;
+  --nav-glass: #282622;
+  --border: #403c34;
+  --border-subtle: #35322c;
+  --border-strong: #5c564b;
+  --input-bg: #1e1d1a;
 }
 
 * {
@@ -169,36 +145,52 @@ body,
   min-height: 100%;
   margin: 0;
   padding: 0;
+  scroll-behavior: smooth;
 }
 
 body {
-  font-family: 'Noto Sans Bengali', -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', system-ui, sans-serif;
+  font-family: 'Noto Sans Bengali', -apple-system, BlinkMacSystemFont, 'Google Sans', 'Roboto', 'Segoe UI', system-ui, sans-serif;
   background-color: var(--bg-color);
   background-image: var(--mesh-bg);
-  background-repeat: no-repeat;
   color: var(--text);
   font-size: 14.5px;
   line-height: 1.45;
   -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
   touch-action: manipulation;
   overscroll-behavior-y: contain;
+  overscroll-behavior-x: none;
 }
 
-/* Liquid Glass Surface Primitives (Hardware-Composited, Mobile-Fast) */
+@media (prefers-reduced-motion: reduce) {
+  html,
+  body,
+  #root {
+    scroll-behavior: auto;
+  }
+  .tactile {
+    transition: none !important;
+  }
+  .animate-pulse,
+  .animate-sync-pulse,
+  .animate-shake {
+    animation: none !important;
+  }
+}
+
+/* Clean Quiet-Luxury Google Material Surface Primitives (Ultra-Smooth, Zero Lag) */
 @layer components {
   .glass-panel {
     background: var(--surface);
-    backdrop-filter: blur(12px) saturate(145%);
-    -webkit-backdrop-filter: blur(12px) saturate(145%);
     border: 1px solid var(--border);
-    box-shadow: var(--glass-shadow);
-    transform: translateZ(0);
+    box-shadow: var(--glass-shadow-sm);
   }
 
   .glass-card {
     background: var(--surface);
     border: 1px solid var(--border);
     box-shadow: var(--glass-shadow-sm);
+    transition: border-color 140ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 140ms cubic-bezier(0.22, 1, 0.36, 1);
   }
 
   .glass-sub {
@@ -206,44 +198,57 @@ body {
     border: 1px solid var(--border-subtle);
   }
 
+  .dark .glass-sub {
+    background: var(--surface-2);
+    border: 1px solid var(--border-subtle);
+  }
+
+  .glass-nav {
+    background: color-mix(in srgb, var(--nav-glass) 92%, transparent);
+    backdrop-filter: saturate(1.2) blur(12px);
+    -webkit-backdrop-filter: saturate(1.2) blur(12px);
+    border: 1px solid var(--border);
+    box-shadow: var(--glass-shadow);
+  }
+
   .glass-modal {
     background: var(--surface-strong);
-    backdrop-filter: blur(16px) saturate(160%);
-    -webkit-backdrop-filter: blur(16px) saturate(160%);
     border: 1px solid var(--border);
     box-shadow: var(--glass-modal-shadow);
   }
 
   .glass-input {
     background: var(--input-bg);
-    border: 1px solid var(--border-subtle);
-    transition: border-color 110ms ease, box-shadow 110ms ease, background-color 110ms ease;
+    border: 1px solid var(--border);
+    transition: border-color 140ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 140ms cubic-bezier(0.22, 1, 0.36, 1), background-color 140ms ease;
   }
 
   .glass-input:focus {
     outline: none;
     border-color: var(--primary);
-    box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 18%, transparent);
+    box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--primary) 18%, transparent);
   }
 
   .order-card-perf {
+    background: var(--surface);
     content-visibility: auto;
-    contain-intrinsic-size: auto 136px;
+    contain-intrinsic-size: auto 128px;
     contain: layout style;
   }
 
   .tactile {
-    transition: transform 90ms cubic-bezier(0.22, 1, 0.36, 1), opacity 90ms ease, background-color 90ms ease, border-color 90ms ease;
+    transition: transform 110ms cubic-bezier(0.22, 1, 0.36, 1), opacity 110ms ease, background-color 130ms ease, border-color 130ms ease, box-shadow 130ms ease;
+    will-change: transform;
   }
 
   .tactile:active {
-    transform: scale(0.98);
+    transform: scale(0.982);
   }
 }
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
-  font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', system-ui, 'Noto Sans Bengali', sans-serif;
+  font-family: -apple-system, BlinkMacSystemFont, 'Google Sans', 'Roboto', 'Segoe UI', system-ui, 'Noto Sans Bengali', sans-serif;
 }
 
 /* Hide scrollbars on horizontal chip scrollers */

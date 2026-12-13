@@ -19,11 +19,11 @@ export const SuccessModal: React.FC<SuccessModalProps> = ({
 }) => {
   const { lang, t } = useI18n();
   const { showToast } = useToast();
-  const [msgLang, setMsgLang] = useState<Lang>(lang);
+  const [msgLang, setMsgLang] = useState<Lang>('bn');
 
   useEffect(() => {
-    if (order) setMsgLang(lang);
-  }, [order?.id, lang]);
+    if (order) setMsgLang('bn');
+  }, [order?.id]);
 
   if (!order) return null;
 

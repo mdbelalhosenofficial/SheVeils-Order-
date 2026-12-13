@@ -1,17 +1,16 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import {
   AlertTriangle,
   ArrowLeftRight,
+  Calculator,
   Check,
   CheckCircle2,
   Copy,
-  FileText,
   History,
   Minus,
   Plus,
   ShoppingBag,
-  Sparkles,
   Trash2,
   X,
 } from 'lucide-react';
@@ -37,7 +36,6 @@ import {
 } from '@/lib/smartParser';
 import { getOrderStatusLabel } from '@/lib/orderStatus';
 import {
-  buildQuotationText,
   computePaymentStatus,
   fmtBDT,
   formatDateShort,
@@ -53,7 +51,11 @@ import type { Order, OrderLocation, OrderSource, PendingOrderPayload } from '@/t
 
 import { PreSaveSummaryModal } from '@/components/PreSaveSummaryModal';
 import { SuccessModal } from '@/components/SuccessModal';
-import { QuotationModal } from '@/components/QuotationModal';
+import type { QuoteToOrderPrefill } from '@/components/QuotationModal';
+
+const QuotationModal = lazy(() =>
+  import('@/components/QuotationModal').then((m) => ({ default: m.QuotationModal })),
+);
 
 interface DraftItem {
   kind: 'new' | 'return';
@@ -85,6 +87,8 @@ export const NewOrderPage: React.FC = () => {
   const activeProducts = useMemo(() => products.filter((p) => p.active !== false), [products]);
 
   const editOrder = (location.state as { editOrder?: Order } | null)?.editOrder ?? null;
+  const quotePrefill =
+    (location.state as { quotePrefill?: QuoteToOrderPrefill } | null)?.quotePrefill ?? null;
   const isEditMode = Boolean(editOrder);
 
   const [source, setSource] = useState<OrderSource | null>(null);
@@ -126,6 +130,7 @@ export const NewOrderPage: React.FC = () => {
 
   const [autoFilledPhone, setAutoFilledPhone] = useState<string>('');
   const backfilledEditOrderRef = useRef<string | null>(null);
+  const appliedQuotePrefillRef = useRef<QuoteToOrderPrefill | null>(null);
 
   useEffect(() => {
     if (!selectedProductId && activeProducts.length > 0) {
@@ -135,10 +140,36 @@ export const NewOrderPage: React.FC = () => {
   }, [activeProducts, selectedProductId]);
 
   useEffect(() => {
-    if (!isEditMode) {
+    if (!isEditMode && !quotePrefill) {
       setDeliveryCharge(deliveryLoc === 'inside' ? deliveryCfg.inside : deliveryCfg.outside);
     }
-  }, [deliveryCfg.inside, deliveryCfg.outside, deliveryLoc, isEditMode]);
+  }, [deliveryCfg.inside, deliveryCfg.outside, deliveryLoc, isEditMode, quotePrefill]);
+
+  useEffect(() => {
+    if (isEditMode || !quotePrefill) return;
+    if (appliedQuotePrefillRef.current === quotePrefill) return;
+    appliedQuotePrefillRef.current = quotePrefill;
+    setIsExchange(Boolean(quotePrefill.isExchange));
+    setDeliveryLoc(quotePrefill.location || 'inside');
+    setDeliveryCharge(Math.max(0, Number(quotePrefill.deliveryCharge) || 0));
+    setIsFreeDelivery(Boolean(quotePrefill.isFreeDelivery));
+    setDiscount(Math.max(0, Number(quotePrefill.discount) || 0));
+    const adv = Math.max(0, Number(quotePrefill.advance) || 0);
+    setAdvanceAmount(adv);
+    setAdvanceMethod(adv > 0 ? 'bkash' : 'cod');
+    setCart(
+      quotePrefill.items.map((it) => ({
+        kind: it.kind || 'new',
+        product_id: it.product_id ?? null,
+        name: it.name,
+        short: it.short || '',
+        variant: it.variant || '',
+        size: it.size || 'Free',
+        qty: Math.max(1, Number(it.qty) || 1),
+        unit_price: Math.max(0, Number(it.unit_price) || 0),
+      })),
+    );
+  }, [isEditMode, quotePrefill]);
 
   useEffect(() => {
     if (!editOrder) return;
@@ -354,105 +385,38 @@ export const NewOrderPage: React.FC = () => {
   const effectiveAdvance = Math.min(Math.max(0, Number(advanceAmount) || 0), grandTotal);
   const dueAmount = Math.max(0, grandTotal - effectiveAdvance);
 
-  // Real-Time Live Quick Quote data (updates instantly when Qty -/+ changes even before Add to Order)
-  const liveQuote = useMemo(() => {
-    const items: Array<{
-      name: string;
-      qty: number;
-      unitPrice: number;
-      subtotal: number;
-      kind: 'new' | 'return';
-    }> = (isExchange ? cart : cart.filter((c) => c.kind !== 'return')).map((c) => ({
-      name: `${c.name}${c.variant ? ` (${c.variant})` : ''}${c.size ? ` · S${c.size}` : ''}`,
-      qty: c.qty,
-      unitPrice: c.unit_price,
-      subtotal: c.unit_price * c.qty,
-      kind: c.kind,
-    }));
-
-    const pendingKind: 'new' | 'return' = isExchange ? exchangeKind : 'new';
-    const hasPendingSelection =
-      Boolean(selectedProduct) &&
-      (cart.length === 0 || itemQty > 1 || Boolean(selectedSize) || Boolean(selectedVariant));
-
-    if (selectedProduct && hasPendingSelection) {
+  const quoteSeedItems = useMemo(() => {
+    if (cart.length > 0) {
+      return cart.map((c) => ({
+        name: c.name,
+        productId: c.product_id,
+        short: c.short,
+        variant: c.variant,
+        size: c.size,
+        qty: c.qty,
+        unitPrice: c.unit_price,
+        subtotal: c.unit_price * c.qty,
+        kind: c.kind,
+      }));
+    }
+    if (selectedProduct) {
       const unit = Number(selectedProduct.price) || 0;
-      const vr = selectedVariant ? ` (${selectedVariant})` : '';
-      const sz = selectedSize ? ` · S${selectedSize}` : '';
-      items.push({
-        name: `${selectedProduct.name}${vr}${sz}`,
-        qty: itemQty,
-        unitPrice: unit,
-        subtotal: unit * itemQty,
-        kind: pendingKind,
-      });
+      return [
+        {
+          name: selectedProduct.name,
+          productId: selectedProduct.id,
+          short: selectedProduct.short,
+          variant: selectedVariant,
+          size: selectedSize,
+          qty: itemQty,
+          unitPrice: unit,
+          subtotal: unit * itemQty,
+          kind: 'new' as const,
+        },
+      ];
     }
-
-    const totalQty = items.reduce((s, it) => s + it.qty, 0);
-    const sendTotal = items
-      .filter((it) => it.kind !== 'return')
-      .reduce((s, it) => s + it.subtotal, 0);
-    const returnTotal = items
-      .filter((it) => it.kind === 'return')
-      .reduce((s, it) => s + it.subtotal, 0);
-    const exchangeDiff = Math.max(0, sendTotal - returnTotal);
-    const itemsSubtotal = isExchange ? exchangeDiff : sendTotal;
-    const freeApplied = isFreeDelivery;
-    const baseDelivery = Math.max(0, Number(deliveryCharge) || 0);
-    const appliedDelivery = freeApplied ? 0 : baseDelivery;
-    const finalTotal = Math.max(0, itemsSubtotal + appliedDelivery - effectiveDiscount);
-
-    return {
-      items,
-      totalQty,
-      sendTotal,
-      returnTotal,
-      exchangeDiff,
-      itemsSubtotal,
-      baseDelivery,
-      appliedDelivery,
-      freeApplied,
-      finalTotal,
-    };
-  }, [
-    cart,
-    deliveryCharge,
-    effectiveDiscount,
-    exchangeKind,
-    isExchange,
-    isFreeDelivery,
-    itemQty,
-    selectedProduct,
-    selectedSize,
-    selectedVariant,
-  ]);
-
-  const handleCopyLiveQuote = async () => {
-    if (liveQuote.items.length === 0) return;
-    const text = buildQuotationText({
-      items: liveQuote.items.map((it) => ({
-        name: it.name,
-        qty: it.qty,
-        subtotal: it.subtotal,
-        kind: it.kind,
-      })),
-      location: deliveryLoc,
-      deliveryConfig: deliveryCfg,
-      deliveryCharge: liveQuote.appliedDelivery,
-      isFreeDelivery: liveQuote.freeApplied,
-      discount: effectiveDiscount,
-      advance: effectiveAdvance,
-      isExchange,
-      lang,
-    });
-    const ok = await copyTextNativeOrWeb(text);
-    if (ok) {
-      triggerHaptic('success');
-      showToast(
-        lang === 'bn' ? 'কুইক কোটেশন কপি হয়েছে!' : 'Quick quotation copied!',
-      );
-    }
-  };
+    return [];
+  }, [cart, itemQty, selectedProduct, selectedSize, selectedVariant]);
 
   const phoneTrimmed = phone.trim();
   const phoneInvalid = phoneTrimmed.length > 0 && !isValidBdPhone(phoneTrimmed);
@@ -477,15 +441,15 @@ export const NewOrderPage: React.FC = () => {
       missingThana: addrAnalysis.missingThana,
       missingDistrict: addrAnalysis.missingDistrict,
       customerName: name,
-      lang,
+      lang: 'bn',
     });
     const ok = await copyTextNativeOrWeb(msg);
     if (ok) {
       triggerHaptic('success');
       showToast(
         lang === 'bn'
-          ? 'থানা/জেলা চাওয়ার মেসেজ কপি হয়েছে!'
-          : 'Missing address request message copied!',
+          ? 'থানা/জেলা চাওয়ার বাংলা মেসেজ কপি হয়েছে!'
+          : 'Bangla missing address message copied!',
       );
     }
   };
@@ -737,6 +701,26 @@ export const NewOrderPage: React.FC = () => {
           >
             <X className="w-3.5 h-3.5" />
             <span>{t('cancel_edit')}</span>
+          </button>
+        </div>
+      )}
+
+      {/* Compact Top Header Strip with Standalone Quick Quote */}
+      {!isEditMode && (
+        <div className="flex items-center justify-between gap-2 px-0.5">
+          <h1 className="text-sm font-extrabold text-[var(--text)] tracking-tight">
+            {t('nav_new')}
+          </h1>
+          <button
+            type="button"
+            onClick={() => {
+              triggerHaptic('light');
+              setShowQuote(true);
+            }}
+            className="h-9 px-3.5 rounded-2xl glass-panel text-xs font-extrabold text-[var(--primary)] inline-flex items-center gap-1.5 cursor-pointer tactile"
+          >
+            <Calculator className="w-3.5 h-3.5" />
+            <span>{t('quick_quote')}</span>
           </button>
         </div>
       )}
@@ -1256,191 +1240,6 @@ export const NewOrderPage: React.FC = () => {
           </button>
         </div>
 
-        {/* Real-Time Live Quick Quote Box (updates instantaneously on Qty -/+ and supports Exchange Comparison) */}
-        {liveQuote.items.length > 0 && (
-          <div className="rounded-2xl glass-sub border border-[var(--primary)]/20 p-3 space-y-2">
-            <div className="flex items-center justify-between gap-2 flex-wrap">
-              <div className="flex items-center gap-1.5">
-                <Sparkles className="w-3.5 h-3.5 text-[var(--primary)]" />
-                <span className="text-[11px] font-extrabold text-[var(--primary)] uppercase tracking-wider">
-                  {lang === 'bn' ? 'লাইভ কুইক কোট' : 'Live Quick Quote'}
-                </span>
-              </div>
-
-              <div className="flex items-center gap-1 p-0.5 rounded-full bg-white/80 dark:bg-slate-900/70 border border-slate-200/90 dark:border-slate-700/80 text-[10.5px] font-bold">
-                <button
-                  type="button"
-                  onClick={() => {
-                    triggerHaptic('light');
-                    setDeliveryLoc('inside');
-                    setDeliveryCharge(deliveryCfg.inside);
-                  }}
-                  className={`px-2.5 py-0.5 rounded-full cursor-pointer tactile transition-colors ${
-                    deliveryLoc === 'inside'
-                      ? 'bg-[var(--primary)] text-white shadow-xs'
-                      : 'text-[var(--text-soft)] hover:text-[var(--text)]'
-                  }`}
-                >
-                  {t('inside_short')} ৳{deliveryCfg.inside}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    triggerHaptic('light');
-                    setDeliveryLoc('outside');
-                    setDeliveryCharge(deliveryCfg.outside);
-                  }}
-                  className={`px-2.5 py-0.5 rounded-full cursor-pointer tactile transition-colors ${
-                    deliveryLoc === 'outside'
-                      ? 'bg-[var(--primary)] text-white shadow-xs'
-                      : 'text-[var(--text-soft)] hover:text-[var(--text)]'
-                  }`}
-                >
-                  {t('outside_short')} ৳{deliveryCfg.outside}
-                </button>
-              </div>
-            </div>
-
-            <div className="space-y-1 text-xs">
-              {liveQuote.items.map((qItem, idx) => (
-                <div
-                  key={`${qItem.kind}-${qItem.name}-${idx}`}
-                  className="flex items-center justify-between gap-2 text-[var(--text)]"
-                >
-                  <span className="truncate font-medium text-[11.5px]">
-                    {qItem.qty}× {qItem.name}
-                    {qItem.kind === 'return' && (
-                      <span className="ml-1.5 text-amber-600 dark:text-amber-400 font-bold">
-                        [{lang === 'bn' ? 'ফেরত' : 'Return'}]
-                      </span>
-                    )}
-                  </span>
-                  <span
-                    className={`font-bold tabular-nums shrink-0 ${
-                      qItem.kind === 'return' ? 'text-amber-600 dark:text-amber-400' : ''
-                    }`}
-                  >
-                    {qItem.kind === 'return' ? `− ${fmtBDT(qItem.subtotal)}` : fmtBDT(qItem.subtotal)}
-                  </span>
-                </div>
-              ))}
-
-              {isExchange && (
-                <div className="pt-1 border-t border-dashed border-[var(--border-subtle)] space-y-0.5 text-[11px]">
-                  <div className="flex justify-between text-[var(--text-soft)]">
-                    <span>{lang === 'bn' ? 'নতুন পণ্যের মূল্য' : 'New Items Value'}</span>
-                    <span className="font-bold tabular-nums text-[var(--text)]">
-                      {fmtBDT(liveQuote.sendTotal)}
-                    </span>
-                  </div>
-                  <div className="flex justify-between text-amber-700 dark:text-amber-400">
-                    <span>{lang === 'bn' ? 'ফেরত পণ্যের মূল্য' : 'Returned Items Value'}</span>
-                    <span className="font-bold tabular-nums">
-                      − {fmtBDT(liveQuote.returnTotal)}
-                    </span>
-                  </div>
-                  <div className="flex justify-between font-bold text-[var(--primary)]">
-                    <span>{lang === 'bn' ? 'মূল্যের পার্থক্য' : 'Price Difference'}</span>
-                    <span className="tabular-nums">
-                      {liveQuote.exchangeDiff > 0
-                        ? fmtBDT(liveQuote.exchangeDiff)
-                        : lang === 'bn'
-                          ? '৳0 (সমান মূল্য)'
-                          : '৳0 (Equal Price)'}
-                    </span>
-                  </div>
-                </div>
-              )}
-
-              <div className="flex items-center justify-between gap-2 text-[11.5px] text-[var(--text-soft)] pt-1 border-t border-dashed border-[var(--border-subtle)]">
-                <span>
-                  {t('delivery_charge')} (
-                  {deliveryLoc === 'inside' ? t('inside_short') : t('outside_short')})
-                </span>
-                <span className="font-bold tabular-nums">
-                  {liveQuote.freeApplied ? (
-                    <span className="inline-flex items-center gap-1.5">
-                      <span className="line-through opacity-60">{fmtBDT(liveQuote.baseDelivery)}</span>
-                      <span className="text-emerald-600 dark:text-emerald-400 font-extrabold">
-                        {lang === 'bn' ? 'ফ্রি' : 'FREE'}
-                      </span>
-                    </span>
-                  ) : (
-                    fmtBDT(liveQuote.appliedDelivery)
-                  )}
-                </span>
-              </div>
-
-              {/* Manual Optional Controls inside Live Quick Quote (synced with main form) */}
-              <div className="grid grid-cols-2 gap-2 pt-1.5">
-                <label
-                  className={`h-9 px-2.5 rounded-xl border flex items-center gap-2 cursor-pointer select-none transition-colors ${
-                    isFreeDelivery
-                      ? 'bg-emerald-500/14 border-emerald-500/40 text-emerald-700 dark:text-emerald-300'
-                      : 'glass-card border-[var(--border-subtle)] text-[var(--text)]'
-                  }`}
-                >
-                  <input
-                    type="checkbox"
-                    checked={isFreeDelivery}
-                    onChange={(e) => {
-                      triggerHaptic('light');
-                      setIsFreeDelivery(e.target.checked);
-                    }}
-                    className="w-3.5 h-3.5 accent-emerald-600 rounded shrink-0"
-                  />
-                  <span className="text-[11px] font-bold truncate">
-                    {t('free_delivery')}
-                  </span>
-                </label>
-
-                <div className="h-9 px-2.5 rounded-xl glass-input flex items-center gap-1.5">
-                  <span className="text-[10.5px] font-bold text-[var(--text-soft)] shrink-0">
-                    {t('discount')} (৳)
-                  </span>
-                  <input
-                    type="number"
-                    min={0}
-                    inputMode="numeric"
-                    value={discount || ''}
-                    placeholder="0"
-                    onChange={(e) => setDiscount(Math.max(0, Number(e.target.value) || 0))}
-                    aria-label={`${t('discount')} (৳)`}
-                    className="w-full min-w-0 bg-transparent text-right text-xs font-extrabold tabular-nums text-[var(--text)] focus:outline-none"
-                  />
-                </div>
-              </div>
-
-              {effectiveDiscount > 0 && (
-                <div className="flex items-center justify-between text-[11.5px] text-emerald-600 dark:text-emerald-400 font-semibold">
-                  <span>{t('discount')}</span>
-                  <span className="tabular-nums">− {fmtBDT(effectiveDiscount)}</span>
-                </div>
-              )}
-            </div>
-
-            <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-dashed border-[var(--border-strong)]">
-              <div>
-                <div className="text-[10.5px] font-semibold text-[var(--text-soft)]">
-                  {t('grand_total')} ({liveQuote.totalQty} {t('pcs_unit')})
-                </div>
-                <div className="text-base font-extrabold text-[var(--primary)] tabular-nums leading-tight">
-                  {fmtBDT(liveQuote.finalTotal)}
-                </div>
-              </div>
-
-              <button
-                type="button"
-                onClick={handleCopyLiveQuote}
-                className="h-9 px-3.5 rounded-full bg-[var(--primary)]/14 hover:bg-[var(--primary)]/20 border border-[var(--primary)]/30 text-[var(--primary)] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer tactile shrink-0"
-              >
-                <Copy className="w-3.5 h-3.5" />
-                <span>{lang === 'bn' ? 'কোটেশন কপি' : 'Copy Quote'}</span>
-              </button>
-            </div>
-          </div>
-        )}
-
         {/* Cart List */}
         {cart.length > 0 && (
           <div className="pt-2 border-t border-dashed border-[var(--border-subtle)] space-y-1.5">
@@ -1766,30 +1565,20 @@ export const NewOrderPage: React.FC = () => {
           </div>
         </div>
 
-        {/* Action Buttons */}
-        <div className="flex gap-2 pt-1">
-          <button
-            type="button"
-            onClick={() => setShowQuote(true)}
-            className="px-4 py-3 rounded-2xl glass-sub text-[var(--text)] text-xs font-bold flex items-center gap-1.5 cursor-pointer tactile shrink-0"
-          >
-            <FileText className="w-4 h-4 text-[var(--primary)]" />
-            <span>{t('quick_quote')}</span>
-          </button>
-          <button
-            type="submit"
-            className="flex-1 py-3 rounded-2xl bg-[var(--primary)] hover:bg-[var(--primary-dark)] text-white font-bold text-sm flex items-center justify-center gap-2 cursor-pointer tactile shadow-md"
-          >
-            <CheckCircle2 className="w-4 h-4" />
-            <span>
-              {isEditMode
-                ? t('update_order')
-                : isExchange
-                  ? t('confirm_exchange')
-                  : t('confirm_order')}
-            </span>
-          </button>
-        </div>
+        {/* Primary Confirm CTA */}
+        <button
+          type="submit"
+          className="w-full py-3.5 rounded-2xl bg-[var(--primary)] hover:bg-[var(--primary-dark)] text-white font-bold text-sm flex items-center justify-center gap-2 cursor-pointer tactile shadow-md"
+        >
+          <CheckCircle2 className="w-4 h-4" />
+          <span>
+            {isEditMode
+              ? t('update_order')
+              : isExchange
+                ? t('confirm_exchange')
+                : t('confirm_order')}
+          </span>
+        </button>
       </section>
 
       {showReview && (
@@ -1818,23 +1607,21 @@ export const NewOrderPage: React.FC = () => {
       )}
 
       {showQuote && (
-        <QuotationModal
-          open={showQuote}
-          onClose={() => setShowQuote(false)}
-          items={liveQuote.items.map((it) => ({
-            name: it.name,
-            qty: it.qty,
-            subtotal: it.subtotal,
-            kind: it.kind,
-          }))}
-          location={deliveryLoc}
-          deliveryConfig={deliveryCfg}
-          deliveryCharge={liveQuote.appliedDelivery}
-          isFreeDelivery={liveQuote.freeApplied}
-          discount={effectiveDiscount}
-          advance={effectiveAdvance}
-          isExchange={isExchange}
-        />
+        <Suspense fallback={null}>
+          <QuotationModal
+            open={showQuote}
+            onClose={() => setShowQuote(false)}
+            items={quoteSeedItems}
+            location={deliveryLoc}
+            deliveryConfig={deliveryCfg}
+            deliveryCharge={effectiveDelivery}
+            isFreeDelivery={isFreeDelivery}
+            discount={effectiveDiscount}
+            advance={effectiveAdvance}
+            isExchange={isExchange}
+            enableCreateOrder={false}
+          />
+        </Suspense>
       )}
 
       {savedModal && (

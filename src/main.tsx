@@ -2,6 +2,7 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { BrowserRouter } from 'react-router-dom';
 import { PersistQueryClientProvider } from '@tanstack/react-query-persist-client';
+import { MotionConfig } from 'motion/react';
 import { registerSW } from 'virtual:pwa-register';
 import { idbPersister, queryClient } from '@/lib/queryClient';
 import { ThemeProvider } from '@/hooks/useTheme';
@@ -12,8 +13,8 @@ import { isNativeApp } from '@/lib/native';
 import App from './App';
 import './index.css';
 
-if (isNativeApp()) {
-  // Native APK bundles dist/ locally; stale PWA service workers block APK UI updates
+if (isNativeApp() || import.meta.env.DEV) {
+  // Native APK bundles dist/ locally and Vite dev uses unbundled pre-deps; stale SWs cause React module mismatches
   if ('serviceWorker' in navigator) {
     const hadController = Boolean(navigator.serviceWorker.controller);
     navigator.serviceWorker
@@ -22,7 +23,7 @@ if (isNativeApp()) {
         if (regs.length > 0) {
           await Promise.all(regs.map((r) => r.unregister()));
         }
-        if ('caches' in window) {
+        if ('caches' in window && regs.length > 0) {
           const keys = await caches.keys();
           await Promise.all(keys.map((k) => caches.delete(k)));
         }
@@ -35,8 +36,8 @@ if (isNativeApp()) {
         // ignore cleanup errors on restricted webviews
       });
   }
-} else {
-  // Register PWA service worker cleanly for browser/PWA users
+} else if (import.meta.env.PROD) {
+  // Register PWA service worker cleanly for production browser/PWA users
   registerSW({
     immediate: true,
     onOfflineReady() {
@@ -61,9 +62,11 @@ createRoot(document.getElementById('root')!).render(
         <I18nProvider>
           <ToastProvider>
             <AuthProvider>
-              <BrowserRouter>
-                <App />
-              </BrowserRouter>
+              <MotionConfig reducedMotion="user">
+                <BrowserRouter>
+                  <App />
+                </BrowserRouter>
+              </MotionConfig>
             </AuthProvider>
           </ToastProvider>
         </I18nProvider>

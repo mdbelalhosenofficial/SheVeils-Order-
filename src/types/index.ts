@@ -340,6 +340,11 @@ export interface PendingOrderPayload {
   _created_at: string;
   _created_by?: string | null;
   _created_by_name: string;
+  _status?: OrderStatus;
+  _cancel_reason?: string | null;
+  _payment_status?: PaymentStatus;
+  _cod_collected?: number;
+  _original_advance?: number;
   _failed?: boolean;
   _error?: string;
 }
