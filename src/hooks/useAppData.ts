@@ -3241,10 +3241,11 @@ export function useOwnerActivityLogs(limit = 60) {
         }
         if (error) {
           const msg = String(error.message || '');
-          const missingRpc =
+          const fallbackNeeded =
             error.code === '42883' ||
-            /get_owner_activity_logs|Could not find the function|does not exist/i.test(msg);
-          if (!missingRpc) throw new Error(msg);
+            error.code === '42803' ||
+            /get_owner_activity_logs|Could not find the function|does not exist|GROUP BY/i.test(msg);
+          if (!fallbackNeeded) throw new Error(msg);
         }
 
         // Pre-011 fallback from order_events

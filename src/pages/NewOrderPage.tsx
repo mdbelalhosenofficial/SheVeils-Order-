@@ -95,7 +95,6 @@ export const NewOrderPage: React.FC = () => {
     editOrder ? editOrder.source || 'other' : null,
   );
   const [sourceError, setSourceError] = useState(false);
-  const [sourceShake, setSourceShake] = useState(false);
   const sourceSectionRef = useRef<HTMLElement | null>(null);
   const [phone, setPhone] = useState(() => editOrder?.phone || '');
   const [name, setName] = useState(() => editOrder?.name || '');
@@ -117,7 +116,6 @@ export const NewOrderPage: React.FC = () => {
   const [selectedVariant, setSelectedVariant] = useState<string>('');
   const [selectedSize, setSelectedSize] = useState<string>('');
   const [sizeError, setSizeError] = useState(false);
-  const [sizeShake, setSizeShake] = useState(false);
   const sizeSectionRef = useRef<HTMLDivElement | null>(null);
   const [itemQty, setItemQty] = useState<number>(1);
   const [cart, setCart] = useState<DraftItem[]>(() => {
@@ -363,17 +361,13 @@ export const NewOrderPage: React.FC = () => {
     setSelectedVariant('');
     setSelectedSize('');
     setSizeError(false);
-    setSizeShake(false);
     setItemQty(1);
   };
 
   const triggerSizeValidationError = () => {
     setSizeError(true);
-    setSizeShake(false);
-    window.requestAnimationFrame(() => setSizeShake(true));
-    window.setTimeout(() => setSizeShake(false), 650);
     triggerHaptic('warning');
-    sizeSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    sizeSectionRef.current?.scrollIntoView({ behavior: 'auto', block: 'center' });
     showToast(
       lang === 'bn' ? 'দয়া করে সাইজ সিলেক্ট করুন!' : 'Please select a size!',
       { variant: 'error' },
@@ -540,7 +534,6 @@ export const NewOrderPage: React.FC = () => {
   const resetForm = () => {
     setSource(null);
     setSourceError(false);
-    setSourceShake(false);
     setPhone('');
     setName('');
     setAddress('');
@@ -559,7 +552,6 @@ export const NewOrderPage: React.FC = () => {
     setSelectedVariant('');
     setSelectedSize('');
     setSizeError(false);
-    setSizeShake(false);
     setItemQty(1);
   };
 
@@ -568,11 +560,8 @@ export const NewOrderPage: React.FC = () => {
     if (!canSubmitOrder) return;
     if (!source) {
       setSourceError(true);
-      setSourceShake(false);
-      window.requestAnimationFrame(() => setSourceShake(true));
-      window.setTimeout(() => setSourceShake(false), 650);
       triggerHaptic('warning');
-      sourceSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      sourceSectionRef.current?.scrollIntoView({ behavior: 'auto', block: 'center' });
       showToast(
         lang === 'bn'
           ? 'দয়া করে অর্ডার সোর্স সিলেক্ট করুন!'
@@ -887,7 +876,6 @@ export const NewOrderPage: React.FC = () => {
                   triggerHaptic('light');
                   setSource(src.id);
                   setSourceError(false);
-                  setSourceShake(false);
                 }}
                 title={label}
                 aria-label={label}
@@ -1296,7 +1284,6 @@ export const NewOrderPage: React.FC = () => {
                     triggerHaptic('light');
                     setSelectedSize(szName);
                     setSizeError(false);
-                    setSizeShake(false);
                   }}
                   aria-pressed={isSizeActive}
                   className={`min-w-[46px] min-h-[38px] px-3.5 rounded-full text-xs font-bold tabular-nums inline-flex items-center justify-center gap-1 cursor-pointer tactile ${

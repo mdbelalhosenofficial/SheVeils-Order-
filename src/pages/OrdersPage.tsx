@@ -120,7 +120,7 @@ export const OrdersPage: React.FC = () => {
     const targetLeft = el.offsetLeft - container.clientWidth / 2 + el.offsetWidth / 2;
     container.scrollTo({
       left: Math.max(0, targetLeft),
-      behavior: statusChangedRef.current ? 'smooth' : 'auto',
+      behavior: 'auto',
     });
   }, [statusFilter]);
 

@@ -307,6 +307,7 @@ declare
   v_actor_name text;
   v_remove_row record;
   v_keep_row record;
+  v_keep_name text := null;
 begin
   if not public.is_owner() then
     raise exception 'FORBIDDEN: Owner access only';
@@ -336,6 +337,7 @@ begin
     if not found then
       raise exception 'NOT_FOUND: Target account to keep was not found';
     end if;
+    v_keep_name := v_keep_row.name;
 
     update public.orders set created_by = p_keep_id where created_by = p_remove_id;
     update public.orders set updated_by = p_keep_id where updated_by = p_remove_id;
@@ -365,7 +367,7 @@ begin
     p_remove_id,
     v_remove_row.name,
     'staff_merged',
-    jsonb_build_object('kept_name', coalesce(v_keep_row.name, null))
+    jsonb_build_object('kept_name', v_keep_name)
   );
 
   delete from public.staff where id = p_remove_id;
@@ -396,42 +398,45 @@ begin
   end if;
 
   return coalesce((
-    select jsonb_agg(row_to_json(combined) order by combined.created_at desc)
+    select jsonb_agg(row_to_json(top_rows) order by top_rows.created_at desc)
     from (
-      (
-        select
-          'team-' || l.id::text as id,
-          'team' as category,
-          l.action,
-          coalesce(l.actor_name, 'System') as actor_name,
-          l.target_name,
-          null::int as order_no,
-          l.detail,
-          l.created_at
-        from public.team_audit_logs l
-        order by l.created_at desc
-        limit v_limit
-      )
-      union all
-      (
-        select
-          'order-' || e.id::text as id,
-          'order' as category,
-          e.action,
-          coalesce(s.name, 'System') as actor_name,
-          o.name as target_name,
-          o.order_no,
-          e.detail,
-          e.created_at
-        from public.order_events e
-        left join public.staff s on s.id = e.staff_id
-        left join public.orders o on o.id = e.order_id
-        order by e.created_at desc
-        limit v_limit
-      )
-    ) combined
-    order by combined.created_at desc
-    limit v_limit
+      select *
+      from (
+        (
+          select
+            'team-' || l.id::text as id,
+            'team' as category,
+            l.action,
+            coalesce(l.actor_name, 'System') as actor_name,
+            l.target_name,
+            null::int as order_no,
+            l.detail,
+            l.created_at
+          from public.team_audit_logs l
+          order by l.created_at desc
+          limit v_limit
+        )
+        union all
+        (
+          select
+            'order-' || e.id::text as id,
+            'order' as category,
+            e.action,
+            coalesce(s.name, 'System') as actor_name,
+            o.name as target_name,
+            o.order_no,
+            e.detail,
+            e.created_at
+          from public.order_events e
+          left join public.staff s on s.id = e.staff_id
+          left join public.orders o on o.id = e.order_id
+          order by e.created_at desc
+          limit v_limit
+        )
+      ) combined
+      order by combined.created_at desc
+      limit v_limit
+    ) top_rows
   ), '[]'::jsonb);
 end;
 $$;

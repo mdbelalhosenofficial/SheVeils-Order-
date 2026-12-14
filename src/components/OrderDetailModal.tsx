@@ -161,7 +161,7 @@ const OrderDetailSheet: React.FC<{
   useEffect(() => {
     if (settlementTrigger) {
       window.setTimeout(() => {
-        settlementRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        settlementRef.current?.scrollIntoView({ behavior: 'auto', block: 'nearest' });
       }, 40);
     }
   }, [settlementTrigger]);
@@ -169,7 +169,7 @@ const OrderDetailSheet: React.FC<{
   useEffect(() => {
     if (showCancelPicker) {
       window.setTimeout(() => {
-        cancelPickerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        cancelPickerRef.current?.scrollIntoView({ behavior: 'auto', block: 'nearest' });
       }, 40);
     }
   }, [showCancelPicker]);

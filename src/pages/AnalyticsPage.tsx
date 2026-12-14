@@ -111,7 +111,7 @@ export const AnalyticsPage: React.FC = () => {
     const targetLeft = el.offsetLeft - container.clientWidth / 2 + el.offsetWidth / 2;
     container.scrollTo({
       left: Math.max(0, targetLeft),
-      behavior: periodChangedRef.current ? 'smooth' : 'auto',
+      behavior: 'auto',
     });
   }, [period]);
 

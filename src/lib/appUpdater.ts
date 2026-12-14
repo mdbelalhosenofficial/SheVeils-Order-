@@ -236,17 +236,14 @@ async function resolveVerifiedApkAssetFromReleaseHtml(
 ): Promise<{ apkUrl: string; apkName: string } | null> {
   const cleanTag = String(tag || '').trim();
   if (!cleanTag) return null;
+  if (typeof window === 'undefined' || typeof window.AndroidUpdater?.fetchText !== 'function') {
+    return null;
+  }
   const expandedUrl = `https://github.com/${GITHUB_REPO}/releases/expanded_assets/${encodeURIComponent(cleanTag)}`;
 
   let html = '';
   try {
-    if (typeof window !== 'undefined' && typeof window.AndroidUpdater?.fetchText === 'function') {
-      html = await fetchTextNative(expandedUrl);
-    } else {
-      const res = await fetch(expandedUrl, { cache: 'no-store' });
-      if (!res.ok) return null;
-      html = await res.text();
-    }
+    html = await fetchTextNative(expandedUrl);
   } catch {
     return null;
   }
@@ -298,48 +295,11 @@ function fetchTextNative(url: string): Promise<string> {
 }
 
 async function fetchReleasesAtom(currentVersion: string): Promise<AppUpdateInfo> {
-  let info: AppUpdateInfo | null = null;
-  if (typeof window !== 'undefined' && typeof window.AndroidUpdater?.fetchText === 'function') {
-    try {
-      const xml = await fetchTextNative(GITHUB_RELEASES_ATOM);
-      info = parseReleasesAtom(xml, currentVersion);
-    } catch {
-      // fall through to standard browser fetch
-    }
+  if (typeof window === 'undefined' || typeof window.AndroidUpdater?.fetchText !== 'function') {
+    throw new Error('Atom fallback is only available in native Android updater');
   }
-
-  if (!info) {
-    const res = await fetch(GITHUB_RELEASES_ATOM, {
-      headers: {
-        Accept: 'application/atom+xml, application/xml, text/xml',
-      },
-      cache: 'no-store',
-    });
-
-    if (res.status === 404) {
-      return {
-        hasUpdate: false,
-        currentVersion,
-        latestVersion: currentVersion,
-        releaseName: `v${currentVersion}`,
-        releaseNotes: '',
-        releaseUrl: GITHUB_LATEST_RELEASE_PAGE,
-        apkUrl: null,
-        apkName: null,
-        apkSize: null,
-        publishedAt: null,
-        checkedAt: new Date().toISOString(),
-        source: 'atom',
-      };
-    }
-
-    if (!res.ok) {
-      throw new Error(`Atom feed check failed (${res.status})`);
-    }
-
-    const xml = await res.text();
-    info = parseReleasesAtom(xml, currentVersion);
-  }
+  const xml = await fetchTextNative(GITHUB_RELEASES_ATOM);
+  let info = parseReleasesAtom(xml, currentVersion);
 
   if (info.hasUpdate) {
     const tagFromUrl =
