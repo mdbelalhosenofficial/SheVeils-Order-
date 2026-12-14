@@ -138,6 +138,7 @@ const OrderDetailSheet: React.FC<{
 
   const settlementRef = useRef<HTMLDivElement | null>(null);
   const cancelPickerRef = useRef<HTMLDivElement | null>(null);
+  const pointerDownOnBackdropRef = useRef(false);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -477,7 +478,15 @@ const OrderDetailSheet: React.FC<{
   return (
     <div
       className="fixed inset-0 z-[60] bg-black/45 flex items-end sm:items-center justify-center"
-      onClick={onClose}
+      onPointerDown={(e) => {
+        pointerDownOnBackdropRef.current = e.target === e.currentTarget;
+      }}
+      onClick={(e) => {
+        if (pointerDownOnBackdropRef.current && e.target === e.currentTarget) {
+          onClose();
+        }
+        pointerDownOnBackdropRef.current = false;
+      }}
     >
       <div
         role="dialog"

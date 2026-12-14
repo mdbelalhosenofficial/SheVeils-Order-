@@ -826,18 +826,46 @@ export interface OrdersAuthScope {
   isOwner: boolean;
 }
 
+const DHAKA_OFFSET_MS = 6 * 60 * 60 * 1000;
+
+export function getDhakaTodayRange(nowMs = Date.now()): {
+  dateKey: string;
+  startIso: string;
+  endIso: string;
+  startMs: number;
+  endMs: number;
+} {
+  const dhaka = new Date(nowMs + DHAKA_OFFSET_MS);
+  const y = dhaka.getUTCFullYear();
+  const m = dhaka.getUTCMonth();
+  const d = dhaka.getUTCDate();
+  const startMs = Date.UTC(y, m, d, 0, 0, 0, 0) - DHAKA_OFFSET_MS;
+  const endMs = Date.UTC(y, m, d, 23, 59, 59, 999) - DHAKA_OFFSET_MS;
+  const dateKey = `${y}-${String(m + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+  return {
+    dateKey,
+    startIso: new Date(startMs).toISOString(),
+    endIso: new Date(endMs).toISOString(),
+    startMs,
+    endMs,
+  };
+}
+
 export function getDateRangeIso(kind: DateFilterKind): { from?: string; to?: string } {
-  const now = new Date();
+  const dhaka = new Date(Date.now() + DHAKA_OFFSET_MS);
+  const y = dhaka.getUTCFullYear();
+  const m = dhaka.getUTCMonth();
+  const d = dhaka.getUTCDate();
   if (kind === 'today') {
-    const start = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const start = new Date(Date.UTC(y, m, d, 0, 0, 0, 0) - DHAKA_OFFSET_MS);
     return { from: start.toISOString() };
   }
   if (kind === 'week') {
-    const start = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 6);
+    const start = new Date(Date.UTC(y, m, d - 6, 0, 0, 0, 0) - DHAKA_OFFSET_MS);
     return { from: start.toISOString() };
   }
   if (kind === 'month') {
-    const start = new Date(now.getFullYear(), now.getMonth(), 1);
+    const start = new Date(Date.UTC(y, m, 1, 0, 0, 0, 0) - DHAKA_OFFSET_MS);
     return { from: start.toISOString() };
   }
   return {};
@@ -880,8 +908,7 @@ const MIRROR_BATCH_SIZE = 500;
 const MIRROR_MAX_ORDERS = 5000;
 
 export function getStableTodayEndIso(): string {
-  const now = new Date();
-  return new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999).toISOString();
+  return getDhakaTodayRange().endIso;
 }
 
 export function useAllCachedOrders(): Order[] {
@@ -1164,10 +1191,13 @@ export function prefetchCriticalData(
     staffFilter: 'all',
   };
 
-  const now = new Date();
-  const monthStart = new Date(now.getFullYear(), now.getMonth(), 1).toISOString();
-  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).toISOString();
-  const stableEnd = getStableTodayEndIso();
+  const dhakaNow = new Date(Date.now() + DHAKA_OFFSET_MS);
+  const monthStart = new Date(
+    Date.UTC(dhakaNow.getUTCFullYear(), dhakaNow.getUTCMonth(), 1, 0, 0, 0, 0) - DHAKA_OFFSET_MS,
+  ).toISOString();
+  const todayRange = getDhakaTodayRange();
+  const todayStart = todayRange.startIso;
+  const stableEnd = todayRange.endIso;
 
   const tasks: Array<Promise<unknown>> = [
     qc.prefetchQuery({ queryKey: ['products'], queryFn: fetchProductsQuery, staleTime: CATALOG_STALE_MS }),
@@ -1493,7 +1523,7 @@ export function useSalesSummary(pFrom: string | null, pTo: string | null) {
   const localSummary = useMemo(
     () =>
       computeLocalSalesSummary({
-        orders: mirrorOrders,
+        orders: applyPendingActionsToOrders(mirrorOrders, sync.pendingActions),
         pendingOrders: sync.pendingOrders,
         pFrom,
         pTo,
@@ -1512,6 +1542,7 @@ export function useSalesSummary(pFrom: string | null, pTo: string | null) {
       perms.view_team_sales,
       settings?.team_sales_visible,
       staffList,
+      sync.pendingActions,
       sync.pendingOrders,
       userId,
     ],
@@ -1538,21 +1569,63 @@ export function useSalesSummary(pFrom: string | null, pTo: string | null) {
         });
         if (error) throw error;
         const remote = data as SalesSummary;
-        // Blend 10-status breakdown fields if server RPC is pre-007
-        if (remote?.totals && remote.totals.placed_orders === undefined) {
+        const needsStatusBlend =
+          remote?.totals && remote.totals.placed_orders === undefined;
+        const needsCancelAmtBlend =
+          remote?.totals && remote.totals.cancelled_amount === undefined;
+
+        if (remote?.totals && (needsStatusBlend || needsCancelAmtBlend)) {
+          const staffCancelMap = new Map<string, number>();
+          for (const s of localSummary.by_staff || []) {
+            staffCancelMap.set(s.staff_id || s.staff_name || '__unassigned__', s.cancelled_amount || 0);
+          }
+          const srcCancelMap = new Map<string, number>();
+          for (const s of localSummary.by_source || []) {
+            srcCancelMap.set(s.source, s.cancelled_amount || 0);
+          }
+          const dayCancelMap = new Map<string, number>();
+          for (const d of localSummary.daily_series || []) {
+            dayCancelMap.set(d.day, d.cancelled_amount || 0);
+          }
+
           return {
             ...remote,
             totals: {
               ...localSummary.totals,
               ...remote.totals,
-              placed_orders: localSummary.totals.placed_orders,
-              shipped_orders: localSummary.totals.shipped_orders,
-              completed_orders: localSummary.totals.completed_orders,
-              returned_orders: localSummary.totals.returned_orders,
-              on_hold_orders: localSummary.totals.on_hold_orders,
-              payment_onprocess_orders: localSummary.totals.payment_onprocess_orders,
-              payment_failed_orders: localSummary.totals.payment_failed_orders,
+              ...(needsStatusBlend
+                ? {
+                    placed_orders: localSummary.totals.placed_orders,
+                    shipped_orders: localSummary.totals.shipped_orders,
+                    completed_orders: localSummary.totals.completed_orders,
+                    returned_orders: localSummary.totals.returned_orders,
+                    on_hold_orders: localSummary.totals.on_hold_orders,
+                    payment_onprocess_orders: localSummary.totals.payment_onprocess_orders,
+                    payment_failed_orders: localSummary.totals.payment_failed_orders,
+                  }
+                : {}),
+              cancelled_amount:
+                remote.totals.cancelled_amount ?? localSummary.totals.cancelled_amount ?? 0,
+              returned_amount:
+                remote.totals.returned_amount ?? localSummary.totals.returned_amount ?? 0,
             },
+            by_staff: (remote.by_staff || []).map((row) => ({
+              ...row,
+              cancelled_amount:
+                row.cancelled_amount ??
+                staffCancelMap.get(row.staff_id || row.staff_name || '__unassigned__') ??
+                0,
+            })),
+            by_source: (remote.by_source || []).map((row) => ({
+              ...row,
+              cancelled_amount:
+                row.cancelled_amount ?? srcCancelMap.get(row.source) ?? 0,
+            })),
+            daily_series: (remote.daily_series || []).map((row) => ({
+              ...row,
+              cancelled_amount:
+                row.cancelled_amount ?? dayCancelMap.get(row.day) ?? 0,
+            })),
           };
         }
         return remote;
@@ -1642,7 +1715,7 @@ export function useProfitSummary(pFrom: string | null, pTo: string | null) {
   const localProfit = useMemo(
     () =>
       computeLocalProfitSummary({
-        orders: mirrorOrders,
+        orders: applyPendingActionsToOrders(mirrorOrders, sync.pendingActions),
         pendingOrders: sync.pendingOrders,
         pFrom,
         pTo,
@@ -1651,7 +1724,7 @@ export function useProfitSummary(pFrom: string | null, pTo: string | null) {
         settings,
         productCosts,
       }),
-    [mirrorOrders, ownerSettings, pFrom, pTo, productCosts, settings, sync.pendingOrders, userId],
+    [mirrorOrders, ownerSettings, pFrom, pTo, productCosts, settings, sync.pendingActions, sync.pendingOrders, userId],
   );
 
   const hasOfflinePending = sync.pendingOrdersCount > 0 || sync.pendingActionsCount > 0;
@@ -1717,7 +1790,85 @@ function getMirrorScopeFromInfiniteCaches(qc: QueryClient): { userId: string; is
       return { userId: key[1], isOwner: key[2] === 'owner' };
     }
   }
+  const authCtx = getCachedAuthContext();
+  if (authCtx.userId) {
+    return { userId: authCtx.userId, isOwner: authCtx.isOwner };
+  }
   return null;
+}
+
+function recomputeSummaryCachesFromMirror(qc: QueryClient): void {
+  const staffList =
+    qc.getQueryData<StaffMember[]>(['staff_list']) ||
+    readLocalJson<StaffMember[]>('staff') ||
+    [];
+  const settings =
+    qc.getQueryData<AppSettings>(['settings']) ||
+    readLocalJson<AppSettings>('settings') ||
+    undefined;
+  const ownerSettings =
+    qc.getQueryData<OwnerSettings>(['owner_settings']) ||
+    readLocalJson<OwnerSettings>('owner_settings') ||
+    undefined;
+  const productCosts =
+    qc.getQueryData<ProductCost[]>(['product_costs']) ||
+    readLocalJson<ProductCost[]>('product_costs') ||
+    [];
+  const authCtx = getCachedAuthContext();
+
+  const salesQueries = qc.getQueriesData<SalesSummary>({ queryKey: ['sales_summary'] });
+  for (const [key, old] of salesQueries) {
+    if (!Array.isArray(key) || key[0] !== 'sales_summary') continue;
+    const uid = typeof key[1] === 'string' && key[1] ? key[1] : authCtx.userId || '';
+    const isOwnerScope = key[2] === 'owner';
+    const pFrom = (key[3] as string | null | undefined) ?? null;
+    const pTo = (key[4] as string | null | undefined) ?? null;
+    if (!uid) continue;
+
+    const mirror = getOrdersMirrorSnapshot(uid, isOwnerScope);
+    const effectiveOrders = applyPendingActionsToOrders(mirror, syncSnapshot.pendingActions);
+    const nextSummary = computeLocalSalesSummary({
+      orders: effectiveOrders,
+      pendingOrders: syncSnapshot.pendingOrders,
+      pFrom,
+      pTo,
+      userId: uid,
+      isOwner: isOwnerScope,
+      teamSalesVisible: Boolean(settings?.team_sales_visible),
+      canViewTeamSales: Boolean(old?.team_sales_visible || isOwnerScope),
+      staffList,
+    });
+    qc.setQueryData<SalesSummary>(key, nextSummary);
+  }
+
+  const profitQueries = qc.getQueriesData<ProfitSummary>({ queryKey: ['profit_summary'] });
+  for (const [key] of profitQueries) {
+    if (!Array.isArray(key) || key[0] !== 'profit_summary') continue;
+    const pFrom = (key[1] as string | null | undefined) ?? null;
+    const pTo = (key[2] as string | null | undefined) ?? null;
+    const scope = getMirrorScopeFromInfiniteCaches(qc);
+    const uid = scope?.userId || authCtx.userId || '';
+    const isOwnerScope = scope ? scope.isOwner : true;
+    const mirror = getOrdersMirrorSnapshot(uid, isOwnerScope);
+    const effectiveOrders = applyPendingActionsToOrders(mirror, syncSnapshot.pendingActions);
+    const nextProfit = computeLocalProfitSummary({
+      orders: effectiveOrders,
+      pendingOrders: syncSnapshot.pendingOrders,
+      pFrom,
+      pTo,
+      userId: uid,
+      ownerSettings,
+      settings,
+      productCosts,
+    });
+    qc.setQueryData<ProfitSummary>(key, nextProfit);
+  }
+}
+
+function isFollowupEligible(order: Order): boolean {
+  if (order.deleted_at) return false;
+  const st = normalizeOrderStatus(order.status);
+  return st === 'order_placed' || st === 'order_delivered' || st === 'order_completed';
 }
 
 function doesOrderMatchQueryKey(order: Order, key: readonly unknown[]): boolean {
@@ -1792,11 +1943,27 @@ function applyOrderTransformToInfiniteCaches(
     return old.map((o) => (o.id === orderId ? getNextOrder(o) : o));
   });
 
+  if (existing) {
+    const updatedForFollowup = getNextOrder(existing);
+    const keepFollowup = isFollowupEligible(updatedForFollowup);
+    qc.setQueriesData<Order[]>({ queryKey: ['followup_orders'] }, (old) => {
+      if (!old) return old;
+      const hasIt = old.some((o) => o.id === orderId);
+      if (hasIt) {
+        return keepFollowup
+          ? old.map((o) => (o.id === orderId ? updatedForFollowup : o))
+          : old.filter((o) => o.id !== orderId);
+      }
+      return keepFollowup ? [updatedForFollowup, ...old] : old;
+    });
+  }
+
   const scope = getMirrorScopeFromInfiniteCaches(qc);
   if (scope) {
     patchOrderInMirror(scope.userId, scope.isOwner, orderId, getNextOrder);
   }
   syncDefaultOrdersSnapshot(qc);
+  recomputeSummaryCachesFromMirror(qc);
 }
 
 function patchOrderInInfiniteCaches(qc: QueryClient, updated: Order) {
@@ -1805,6 +1972,7 @@ function patchOrderInInfiniteCaches(qc: QueryClient, updated: Order) {
   if (scope) {
     upsertOrderInMirror(scope.userId, scope.isOwner, updated);
   }
+  recomputeSummaryCachesFromMirror(qc);
 }
 
 function patchOrderFieldsInInfiniteCaches(
@@ -1839,38 +2007,102 @@ function removeOrderFromInfiniteCaches(qc: QueryClient, orderId: string) {
     removeOrderFromMirror(scope.userId, scope.isOwner, orderId);
   }
   syncDefaultOrdersSnapshot(qc);
+  recomputeSummaryCachesFromMirror(qc);
 }
 
 function prependOrderToDefaultCache(qc: QueryClient, order: Order) {
-  qc.setQueriesData<OrdersInfinite>({ queryKey: ['orders'] }, (old) => {
-    if (!old || old.pages.length === 0) return old;
-    const exists = old.pages[0].items.some(
-      (o) => o.id === order.id || (order.client_id && o.client_id === order.client_id),
+  const queries = qc.getQueriesData<OrdersInfinite>({ queryKey: ['orders'] });
+  for (const [key, old] of queries) {
+    if (!old || old.pages.length === 0) continue;
+    const matchesFilter = doesOrderMatchQueryKey(order, key);
+    const exists = old.pages.some((page) =>
+      page.items.some(
+        (o) => o.id === order.id || (order.client_id && o.client_id === order.client_id),
+      ),
     );
     if (exists) {
-      return {
+      qc.setQueryData<OrdersInfinite>(key, {
         ...old,
         pages: old.pages.map((page) => ({
           ...page,
-          items: page.items.map((o) =>
-            o.id === order.id || (order.client_id && o.client_id === order.client_id)
-              ? order
-              : o,
-          ),
+          items: matchesFilter
+            ? page.items.map((o) =>
+                o.id === order.id || (order.client_id && o.client_id === order.client_id)
+                  ? order
+                  : o,
+              )
+            : page.items.filter(
+                (o) => !(o.id === order.id || (order.client_id && o.client_id === order.client_id)),
+              ),
         })),
-      };
+      });
+    } else if (matchesFilter) {
+      const [first, ...rest] = old.pages;
+      qc.setQueryData<OrdersInfinite>(key, {
+        ...old,
+        pages: [{ ...first, items: [order, ...first.items] }, ...rest],
+      });
     }
-    const [first, ...rest] = old.pages;
-    return {
-      ...old,
-      pages: [{ ...first, items: [order, ...first.items] }, ...rest],
-    };
-  });
+  }
+
+  const rangeQueries = qc.getQueriesData<Order[]>({ queryKey: ['orders_range'] });
+  for (const [key, old] of rangeQueries) {
+    if (!old || !Array.isArray(key)) continue;
+    const pFrom = (key[3] as string | null | undefined) ?? null;
+    const pTo = (key[4] as string | null | undefined) ?? null;
+    const inRange = filterOrdersByDateRange([order], pFrom, pTo).length > 0;
+    const exists = old.some(
+      (o) => o.id === order.id || (order.client_id && o.client_id === order.client_id),
+    );
+    if (exists) {
+      qc.setQueryData<Order[]>(
+        key,
+        inRange
+          ? old.map((o) =>
+              o.id === order.id || (order.client_id && o.client_id === order.client_id)
+                ? order
+                : o,
+            )
+          : old.filter(
+              (o) => !(o.id === order.id || (order.client_id && o.client_id === order.client_id)),
+            ),
+      );
+    } else if (inRange) {
+      qc.setQueryData<Order[]>(key, [order, ...old]);
+    }
+  }
+
+  const followupQueries = qc.getQueriesData<Order[]>({ queryKey: ['followup_orders'] });
+  const keepFollowup = isFollowupEligible(order);
+  for (const [key, old] of followupQueries) {
+    if (!old) continue;
+    const exists = old.some(
+      (o) => o.id === order.id || (order.client_id && o.client_id === order.client_id),
+    );
+    if (exists) {
+      qc.setQueryData<Order[]>(
+        key,
+        keepFollowup
+          ? old.map((o) =>
+              o.id === order.id || (order.client_id && o.client_id === order.client_id)
+                ? order
+                : o,
+            )
+          : old.filter(
+              (o) => !(o.id === order.id || (order.client_id && o.client_id === order.client_id)),
+            ),
+      );
+    } else if (keepFollowup) {
+      qc.setQueryData<Order[]>(key, [order, ...old]);
+    }
+  }
+
   const scope = getMirrorScopeFromInfiniteCaches(qc);
   if (scope) {
     upsertOrderInMirror(scope.userId, scope.isOwner, order);
   }
   syncDefaultOrdersSnapshot(qc);
+  recomputeSummaryCachesFromMirror(qc);
 }
 
 function rollbackOrdersQueries(
@@ -1881,6 +2113,7 @@ function rollbackOrdersQueries(
     qc.setQueryData(key, data);
   }
   syncDefaultOrdersSnapshot(qc);
+  recomputeSummaryCachesFromMirror(qc);
 }
 
 function findOrderInCaches(qc: QueryClient, orderId: string): Order | undefined {
@@ -3319,6 +3552,7 @@ export function useRealtimeAndOfflineSync() {
     });
     if (ordersRes.syncedCount + actionsRes.syncedCount > 0) {
       await syncFullOrdersMirror(user.id, canViewAllOrders);
+      recomputeSummaryCachesFromMirror(qc);
       qc.invalidateQueries({ queryKey: ['orders'] });
       qc.invalidateQueries({ queryKey: ['followup_orders'] });
       qc.invalidateQueries({ queryKey: ['order_events'] });
@@ -3390,6 +3624,9 @@ export function useRealtimeAndOfflineSync() {
     const scheduleInvalidation = () => {
       if (realtimeTimerRef.current) window.clearTimeout(realtimeTimerRef.current);
       realtimeTimerRef.current = window.setTimeout(() => {
+        void syncFullOrdersMirror(user.id, canViewAllOrders).then(() => {
+          recomputeSummaryCachesFromMirror(qc);
+        });
         qc.invalidateQueries({ queryKey: ['orders'] });
         qc.invalidateQueries({ queryKey: ['followup_orders'] });
         qc.invalidateQueries({ queryKey: ['orders_range'] });

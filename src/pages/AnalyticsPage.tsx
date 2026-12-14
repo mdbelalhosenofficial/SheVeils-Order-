@@ -20,7 +20,7 @@ import { usePermissions } from '@/hooks/usePermissions';
 import { triggerHaptic } from '@/lib/haptics';
 import {
   filterOrdersLocally,
-  getStableTodayEndIso,
+  getDhakaTodayRange,
   useAllCachedOrders,
   useOrdersInRange,
   useOwnerSettings,
@@ -33,7 +33,7 @@ import {
 } from '@/hooks/useAppData';
 import { buildAutoAdGuide } from '@/lib/adGuide';
 import { filterExpensesByRange, fmtBDT, formatDateShort, getDhakaTodayStr } from '@/lib/format';
-import { ORDER_STATUSES, getOrderStatusLabel } from '@/lib/orderStatus';
+import { ORDER_STATUSES, getOrderStatusLabel, normalizeOrderStatus } from '@/lib/orderStatus';
 import { SourceIcon, getSourceLabel } from '@/components/SourceBadge';
 import {
   AnalyticsDrilldownModal,
@@ -48,28 +48,34 @@ const ExpenseManagerPanel = lazy(() =>
 
 type PeriodKind = 'today' | 'week' | 'month' | 'year' | 'all' | 'custom';
 
+const DHAKA_OFFSET_MS = 6 * 60 * 60 * 1000;
+
 function getPeriodRange(kind: PeriodKind, customFrom: string, customTo: string) {
-  const now = new Date();
-  const stableEnd = getStableTodayEndIso();
+  const todayRange = getDhakaTodayRange();
+  const stableEnd = todayRange.endIso;
+  const dhakaNow = new Date(Date.now() + DHAKA_OFFSET_MS);
+  const y = dhakaNow.getUTCFullYear();
+  const m = dhakaNow.getUTCMonth();
+  const d = dhakaNow.getUTCDate();
+
   if (kind === 'today') {
-    const s = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-    return { pFrom: s.toISOString(), pTo: stableEnd };
+    return { pFrom: todayRange.startIso, pTo: stableEnd };
   }
   if (kind === 'week') {
-    const s = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 6);
+    const s = new Date(Date.UTC(y, m, d - 6, 0, 0, 0, 0) - DHAKA_OFFSET_MS);
     return { pFrom: s.toISOString(), pTo: stableEnd };
   }
   if (kind === 'month') {
-    const s = new Date(now.getFullYear(), now.getMonth(), 1);
+    const s = new Date(Date.UTC(y, m, 1, 0, 0, 0, 0) - DHAKA_OFFSET_MS);
     return { pFrom: s.toISOString(), pTo: stableEnd };
   }
   if (kind === 'year') {
-    const s = new Date(now.getFullYear(), 0, 1);
+    const s = new Date(Date.UTC(y, 0, 1, 0, 0, 0, 0) - DHAKA_OFFSET_MS);
     return { pFrom: s.toISOString(), pTo: stableEnd };
   }
   if (kind === 'custom') {
-    const fromIso = customFrom ? new Date(customFrom + 'T00:00:00').toISOString() : null;
-    const toIso = customTo ? new Date(customTo + 'T23:59:59').toISOString() : null;
+    const fromIso = customFrom ? new Date(customFrom + 'T00:00:00+06:00').toISOString() : null;
+    const toIso = customTo ? new Date(customTo + 'T23:59:59.999+06:00').toISOString() : null;
     return { pFrom: fromIso, pTo: toIso };
   }
   return { pFrom: null, pTo: null };
@@ -249,6 +255,22 @@ export const AnalyticsPage: React.FC = () => {
     if (!user?.id) return [];
     return rows.filter((r) => r.staff_id === user.id);
   }, [canSeeTeamSales, sales?.by_staff, user?.id]);
+
+  const cancelledTotals = useMemo(() => {
+    let localCancelAmt = 0;
+    let localReturnAmt = 0;
+    for (const o of rangedOrders) {
+      const st = normalizeOrderStatus(o.status);
+      if (st === 'order_cancelled') localCancelAmt += Number(o.total) || 0;
+      else if (st === 'order_returned') localReturnAmt += Number(o.total) || 0;
+    }
+    return {
+      cancelledCount: sales?.totals.cancelled_orders || 0,
+      cancelledAmount: sales?.totals.cancelled_amount ?? localCancelAmt,
+      returnedCount: sales?.totals.returned_orders || 0,
+      returnedAmount: sales?.totals.returned_amount ?? localReturnAmt,
+    };
+  }, [rangedOrders, sales?.totals.cancelled_amount, sales?.totals.cancelled_orders, sales?.totals.returned_amount, sales?.totals.returned_orders]);
 
   if (!canViewAnalytics) {
     return (
@@ -440,6 +462,81 @@ export const AnalyticsPage: React.FC = () => {
               </button>
             </div>
 
+            {/* Cancelled & Returned Value Strip (Excluded from Active Sales & Profit) */}
+            {(cancelledTotals.cancelledCount > 0 || cancelledTotals.returnedCount > 0) && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {cancelledTotals.cancelledCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      openDrilldown({
+                        kind: 'status',
+                        status: 'order_cancelled',
+                        count: cancelledTotals.cancelledCount,
+                      })
+                    }
+                    className={`px-3 py-2.5 rounded-2xl border border-rose-500/30 bg-rose-500/8 hover:border-rose-500/50 flex items-center justify-between gap-2 text-left cursor-pointer tactile ${
+                      cancelledTotals.returnedCount === 0 ? 'sm:col-span-2' : ''
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <div className="text-[11px] font-bold text-rose-700 dark:text-rose-300">
+                        {lang === 'bn'
+                          ? `ক্যানসেল অর্ডার (${cancelledTotals.cancelledCount}টি)`
+                          : `Cancelled Orders (${cancelledTotals.cancelledCount})`}
+                      </div>
+                      <div className="text-[10px] text-[var(--text-soft)]">
+                        {lang === 'bn'
+                          ? 'মোট বিক্রি ও লাভে যুক্ত হয়নি · বিস্তারিত দেখুন'
+                          : 'Excluded from sales & profit · Tap to view'}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0 tabular-nums">
+                      <span className="text-sm font-extrabold text-rose-600 dark:text-rose-400">
+                        {fmtBDT(cancelledTotals.cancelledAmount)}
+                      </span>
+                      <ChevronRight className="w-3.5 h-3.5 text-rose-500 opacity-70" />
+                    </div>
+                  </button>
+                )}
+
+                {cancelledTotals.returnedCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      openDrilldown({
+                        kind: 'status',
+                        status: 'order_returned',
+                        count: cancelledTotals.returnedCount,
+                      })
+                    }
+                    className={`px-3 py-2.5 rounded-2xl border border-[var(--border-subtle)] glass-sub hover:border-[var(--primary)]/40 flex items-center justify-between gap-2 text-left cursor-pointer tactile ${
+                      cancelledTotals.cancelledCount === 0 ? 'sm:col-span-2' : ''
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <div className="text-[11px] font-bold text-[var(--text)]">
+                        {lang === 'bn'
+                          ? `রিটার্ন অর্ডার (${cancelledTotals.returnedCount}টি)`
+                          : `Returned Orders (${cancelledTotals.returnedCount})`}
+                      </div>
+                      <div className="text-[10px] text-[var(--text-soft)]">
+                        {lang === 'bn'
+                          ? 'মোট বিক্রি ও লাভে যুক্ত হয়নি'
+                          : 'Excluded from sales & profit'}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0 tabular-nums">
+                      <span className="text-sm font-extrabold text-[var(--text)]">
+                        {fmtBDT(cancelledTotals.returnedAmount)}
+                      </span>
+                      <ChevronRight className="w-3.5 h-3.5 opacity-60" />
+                    </div>
+                  </button>
+                )}
+              </div>
+            )}
+
             {/* Organized Status Breakdown & Dhaka Zone Summary */}
             <div className="space-y-2 pt-1">
               <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5 text-[11px] font-bold tabular-nums">
@@ -558,7 +655,12 @@ export const AnalyticsPage: React.FC = () => {
                           {row.delivered_orders}
                         </td>
                         <td className="py-2.5 px-2 text-right text-red-600 dark:text-red-400">
-                          {row.cancelled_orders}
+                          <div>{row.cancelled_orders}</div>
+                          {(row.cancelled_amount || 0) > 0 && (
+                            <div className="text-[10px] opacity-80">
+                              {fmtBDT(row.cancelled_amount)}
+                            </div>
+                          )}
                         </td>
                         <td className="py-2.5 pl-2 text-right font-extrabold text-[var(--primary)]">
                           {fmtBDT(row.revenue)}
@@ -669,11 +771,18 @@ export const AnalyticsPage: React.FC = () => {
                     onClick={() => openDrilldown({ kind: 'source', source: src.source })}
                     className="p-2.5 rounded-2xl glass-sub hover:border-[var(--primary)]/45 flex items-center justify-between gap-2 text-left cursor-pointer tactile"
                   >
-                    <span className="inline-flex items-center gap-2 text-xs font-bold text-[var(--text)]">
-                      <SourceIcon source={src.source} className="w-4 h-4" />
-                      <span>{getSourceLabel(src.source, lang)}</span>
-                    </span>
-                    <div className="text-right text-xs tabular-nums flex items-center gap-1.5">
+                    <div className="min-w-0">
+                      <span className="inline-flex items-center gap-2 text-xs font-bold text-[var(--text)]">
+                        <SourceIcon source={src.source} className="w-4 h-4 shrink-0" />
+                        <span className="truncate">{getSourceLabel(src.source, lang)}</span>
+                      </span>
+                      {(src.cancelled_amount || 0) > 0 && (
+                        <div className="text-[10px] text-rose-600 dark:text-rose-400 tabular-nums pl-6">
+                          {lang === 'bn' ? 'ক্যানসেল' : 'Cancel'}: {src.cancelled_orders} ({fmtBDT(src.cancelled_amount)})
+                        </div>
+                      )}
+                    </div>
+                    <div className="text-right text-xs tabular-nums flex items-center gap-1.5 shrink-0">
                       <span className="font-bold text-[var(--text)]">
                         {src.total_orders}
                       </span>
@@ -814,9 +923,18 @@ export const AnalyticsPage: React.FC = () => {
             </h2>
           </div>
 
-          <p className="text-[11px] font-medium text-[var(--text-soft)] glass-sub px-3 py-1.5 rounded-xl">
-            {t('profit_formula')}
-          </p>
+          <div className="space-y-1.5">
+            <p className="text-[11px] font-medium text-[var(--text-soft)] glass-sub px-3 py-1.5 rounded-xl">
+              {t('profit_formula')}
+            </p>
+            {(cancelledTotals.cancelledCount > 0 || cancelledTotals.returnedCount > 0) && (
+              <p className="text-[10.5px] font-semibold text-rose-700 dark:text-rose-300 bg-rose-500/8 border border-rose-500/20 px-3 py-1.5 rounded-xl tabular-nums">
+                {lang === 'bn'
+                  ? `ক্যানসেল (${cancelledTotals.cancelledCount}টি · ${fmtBDT(cancelledTotals.cancelledAmount)})${cancelledTotals.returnedCount > 0 ? ` ও রিটার্ন (${cancelledTotals.returnedCount}টি · ${fmtBDT(cancelledTotals.returnedAmount)})` : ''} লাভ-ক্ষতির হিসাব থেকে বাদ রাখা হয়েছে।`
+                  : `Cancelled (${cancelledTotals.cancelledCount} · ${fmtBDT(cancelledTotals.cancelledAmount)})${cancelledTotals.returnedCount > 0 ? ` & Returned (${cancelledTotals.returnedCount} · ${fmtBDT(cancelledTotals.returnedAmount)})` : ''} excluded from profit & loss.`}
+              </p>
+            )}
+          </div>
 
           {profitLoading && !profit ? (
             <div className="h-32 rounded-2xl glass-sub" />

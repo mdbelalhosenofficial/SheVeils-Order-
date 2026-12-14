@@ -292,7 +292,9 @@ export interface SalesSummary {
     delivered_orders: number;
     completed_orders?: number;
     cancelled_orders: number;
+    cancelled_amount?: number;
     returned_orders?: number;
+    returned_amount?: number;
     on_hold_orders?: number;
     payment_onprocess_orders?: number;
     payment_failed_orders?: number;
@@ -309,6 +311,7 @@ export interface SalesSummary {
     confirmed_orders: number;
     delivered_orders: number;
     cancelled_orders: number;
+    cancelled_amount?: number;
     revenue: number;
   }>;
   by_product: Array<{
@@ -326,12 +329,14 @@ export interface SalesSummary {
     source: OrderSource;
     total_orders: number;
     cancelled_orders: number;
+    cancelled_amount?: number;
     revenue: number;
   }>;
   daily_series: Array<{
     day: string;
     total_orders: number;
     cancelled_orders: number;
+    cancelled_amount?: number;
     revenue: number;
     inside_count: number;
     outside_count: number;

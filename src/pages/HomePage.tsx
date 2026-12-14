@@ -20,7 +20,7 @@ import { useI18n } from '@/i18n';
 import { useToast } from '@/hooks/useToast';
 import {
   filterOrdersLocally,
-  getStableTodayEndIso,
+  getDhakaTodayRange,
   useAllCachedOrders,
   useOrdersInfinite,
   usePendingQueueOrders,
@@ -80,47 +80,42 @@ const DEFAULT_COMPANY = {
   logo_path: '',
 };
 
-function getTodayRangeStart() {
-  const now = new Date();
-  const start = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  return {
-    startIso: start.toISOString(),
-    startMs: start.getTime(),
-  };
-}
-
 export const HomePage: React.FC = () => {
+  const { user, staff, isOwner } = useAuth();
+  const {
+    perms,
+    canViewAllOrders,
+    positionLabelBn,
+    positionLabelEn,
+    badgeClass: ownBadgeClass,
+  } = usePermissions();
   const { lang, t } = useI18n();
-  const { user, staff } = useAuth();
-  const { perms, isOwner, canViewAllOrders, badgeClass: ownBadgeClass, positionLabelBn, positionLabelEn } = usePermissions();
   const { showToast } = useToast();
   const navigate = useNavigate();
 
   const { data: settings } = useSettings();
   const company = settings?.company || DEFAULT_COMPANY;
 
-  const { queueOrders } = usePendingQueueOrders();
-  const allCachedOrders = useAllCachedOrders();
   const { data } = useOrdersInfinite({
     search: '',
     dateFilter: 'all',
     statusFilter: 'all',
     sourceFilter: 'all',
   });
+  const { queueOrders } = usePendingQueueOrders();
+  const allCachedOrders = useAllCachedOrders();
 
-  // Matches prefetched summary key for instant 0ms hit
-  const todayRange = useMemo(() => {
-    const { startIso, startMs } = getTodayRangeStart();
-    return {
-      startIso,
-      endIso: getStableTodayEndIso(),
-      startMs,
-    };
-  }, []);
+  const clock = useDhakaClock();
+  const dhakaDateKey = useMemo(
+    () => getDhakaTodayRange().dateKey,
+    [clock.dayOfWeek, clock.hour, clock.minute],
+  );
+
+  // Matches prefetched Dhaka-day summary key for instant 0ms hit and midnight rollover
+  const todayRange = useMemo(() => getDhakaTodayRange(), [dhakaDateKey]);
 
   const { data: todaySales } = useSalesSummary(todayRange.startIso, todayRange.endIso);
   const { data: staffList = [] } = useStaffList();
-  const clock = useDhakaClock();
 
   const [detailOrder, setDetailOrder] = useState<Order | null>(null);
   const [nativePrintHtml, setNativePrintHtml] = useState<string | null>(null);
@@ -194,21 +189,38 @@ export const HomePage: React.FC = () => {
     return allOrders.find((o) => o.id === detailOrder.id) || detailOrder;
   }, [allOrders, detailOrder]);
 
-  // Compute 0ms local stats across all orders (including queued offline orders once) + blend server todaySales
+  // Compute 0ms local stats across all orders (excluding cancelled/returned from active revenue & due)
   const stats = useMemo(() => {
     let todayCountLocal = 0;
     let todaySalesLocal = 0;
+    let todayCancelledCountLocal = 0;
+    let todayCancelledAmountLocal = 0;
+    let todayReturnedCountLocal = 0;
+    let todayReturnedAmountLocal = 0;
     let pendingLocal = 0;
     let totalDueLocal = 0;
 
     for (const o of allOrders) {
       if (o.deleted_at) continue;
       const st = normalizeOrderStatus(o.status);
+      const createdMs = new Date(o.created_at).getTime();
+      const isToday = !Number.isNaN(createdMs) && createdMs >= todayRange.startMs;
+
       if (st === 'order_placed') pendingLocal += 1;
-      if (!isExcludedFromRevenueStatus(st)) {
+
+      if (isExcludedFromRevenueStatus(st)) {
+        if (isToday) {
+          if (st === 'order_cancelled') {
+            todayCancelledCountLocal += 1;
+            todayCancelledAmountLocal += Number(o.total) || 0;
+          } else if (st === 'order_returned') {
+            todayReturnedCountLocal += 1;
+            todayReturnedAmountLocal += Number(o.total) || 0;
+          }
+        }
+      } else {
         totalDueLocal += getPaymentBreakdown(o).dueAmount;
-        const createdMs = new Date(o.created_at).getTime();
-        if (createdMs >= todayRange.startMs) {
+        if (isToday) {
           todayCountLocal += 1;
           todaySalesLocal += Number(o.total) || 0;
         }
@@ -220,6 +232,10 @@ export const HomePage: React.FC = () => {
       pendingOrders: pendingLocal,
       todaySalesAmount: todaySales ? todaySales.totals.revenue : todaySalesLocal,
       totalDueAmount: totalDueLocal,
+      todayCancelledCount: todaySales ? todaySales.totals.cancelled_orders : todayCancelledCountLocal,
+      todayCancelledAmount: todaySales?.totals.cancelled_amount ?? todayCancelledAmountLocal,
+      todayReturnedCount: todaySales ? (todaySales.totals.returned_orders || 0) : todayReturnedCountLocal,
+      todayReturnedAmount: todaySales?.totals.returned_amount ?? todayReturnedAmountLocal,
     };
   }, [allOrders, todayRange.startMs, todaySales]);
 
@@ -516,6 +532,13 @@ export const HomePage: React.FC = () => {
           <div className="text-2xl font-extrabold text-[var(--text)] tabular-nums mt-1.5">
             {stats.todayOrders}
           </div>
+          {stats.todayCancelledCount > 0 && (
+            <div className="text-[10px] font-bold text-rose-600 dark:text-rose-400 tabular-nums mt-0.5 truncate">
+              {lang === 'bn'
+                ? `ক্যানসেল: ${stats.todayCancelledCount}টি (${fmtBDT(stats.todayCancelledAmount)})`
+                : `Cancel: ${stats.todayCancelledCount} (${fmtBDT(stats.todayCancelledAmount)})`}
+            </div>
+          )}
         </button>
 
         <button
@@ -670,7 +693,7 @@ export const HomePage: React.FC = () => {
                     triggerHaptic('light');
                     setDetailOrder(ord);
                   }}
-                  className="w-full p-2.5 rounded-2xl glass-sub flex items-center justify-between gap-2 text-left cursor-pointer hover:border-[var(--border-strong)]"
+                  className="w-full p-2.5 rounded-2xl glass-sub flex items-center justify-between gap-2 text-left cursor-pointer hover:border-[var(--border-strong)] touch-manipulation"
                 >
                   <div className="min-w-0 flex-1 space-y-0.5">
                     <div className="flex items-center gap-1.5 flex-wrap">
@@ -703,6 +726,8 @@ export const HomePage: React.FC = () => {
                     {ord.phone && perms.view_customer_phone && (
                       <button
                         type="button"
+                        onPointerDown={(e) => e.stopPropagation()}
+                        onPointerUp={(e) => e.stopPropagation()}
                         onClick={(e) => handleCopyPhone(ord, e)}
                         title={lang === 'bn' ? 'নম্বর কপি করুন' : 'Copy phone number'}
                         aria-label={`${t('copy')} ${ord.phone}`}

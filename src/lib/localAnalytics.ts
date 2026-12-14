@@ -111,6 +111,8 @@ export function computeLocalSalesSummary(params: {
   let revenue = 0;
   let advanceCollected = 0;
   let outstandingDue = 0;
+  let cancelledAmount = 0;
+  let returnedAmount = 0;
   let insideCount = 0;
   let outsideCount = 0;
 
@@ -123,6 +125,7 @@ export function computeLocalSalesSummary(params: {
       confirmed_orders: number;
       delivered_orders: number;
       cancelled_orders: number;
+      cancelled_amount: number;
       revenue: number;
     }
   >();
@@ -139,7 +142,13 @@ export function computeLocalSalesSummary(params: {
 
   const sourceBuckets = new Map<
     OrderSource,
-    { source: OrderSource; total_orders: number; cancelled_orders: number; revenue: number }
+    {
+      source: OrderSource;
+      total_orders: number;
+      cancelled_orders: number;
+      cancelled_amount: number;
+      revenue: number;
+    }
   >();
 
   const dailyBuckets = new Map<
@@ -148,6 +157,7 @@ export function computeLocalSalesSummary(params: {
       day: string;
       total_orders: number;
       cancelled_orders: number;
+      cancelled_amount: number;
       revenue: number;
       inside_count: number;
       outside_count: number;
@@ -165,9 +175,13 @@ export function computeLocalSalesSummary(params: {
     else if (st === 'order_shipped') shippedOrders++;
     else if (st === 'order_delivered') deliveredOrders++;
     else if (st === 'order_completed') completedOrders++;
-    else if (st === 'order_cancelled') cancelledOrders++;
-    else if (st === 'order_returned') returnedOrders++;
-    else if (st === 'on_hold') onHoldOrders++;
+    else if (st === 'order_cancelled') {
+      cancelledOrders++;
+      cancelledAmount += total;
+    } else if (st === 'order_returned') {
+      returnedOrders++;
+      returnedAmount += total;
+    } else if (st === 'on_hold') onHoldOrders++;
     else if (st === 'payment_onprocess') paymentOnprocessOrders++;
     else if (st === 'payment_failed') paymentFailedOrders++;
 
@@ -192,6 +206,7 @@ export function computeLocalSalesSummary(params: {
       confirmed_orders: 0,
       delivered_orders: 0,
       cancelled_orders: 0,
+      cancelled_amount: 0,
       revenue: 0,
     };
     if (!excluded) {
@@ -211,6 +226,7 @@ export function computeLocalSalesSummary(params: {
     }
     if (excluded) {
       curStaff.cancelled_orders++;
+      curStaff.cancelled_amount += total;
     }
     staffBuckets.set(sKey, curStaff);
 
@@ -256,6 +272,7 @@ export function computeLocalSalesSummary(params: {
       source: src,
       total_orders: 0,
       cancelled_orders: 0,
+      cancelled_amount: 0,
       revenue: 0,
     };
     if (!excluded) {
@@ -263,6 +280,7 @@ export function computeLocalSalesSummary(params: {
       curSrc.revenue += total;
     } else {
       curSrc.cancelled_orders++;
+      curSrc.cancelled_amount += total;
     }
     sourceBuckets.set(src, curSrc);
 
@@ -272,6 +290,7 @@ export function computeLocalSalesSummary(params: {
       day: dayKey,
       total_orders: 0,
       cancelled_orders: 0,
+      cancelled_amount: 0,
       revenue: 0,
       inside_count: 0,
       outside_count: 0,
@@ -283,6 +302,7 @@ export function computeLocalSalesSummary(params: {
       else if (o.location === 'outside') curDay.outside_count++;
     } else {
       curDay.cancelled_orders++;
+      curDay.cancelled_amount += total;
     }
     dailyBuckets.set(dayKey, curDay);
   }
@@ -299,7 +319,9 @@ export function computeLocalSalesSummary(params: {
       delivered_orders: deliveredOrders,
       completed_orders: completedOrders,
       cancelled_orders: cancelledOrders,
+      cancelled_amount: cancelledAmount,
       returned_orders: returnedOrders,
+      returned_amount: returnedAmount,
       on_hold_orders: onHoldOrders,
       payment_onprocess_orders: paymentOnprocessOrders,
       payment_failed_orders: paymentFailedOrders,

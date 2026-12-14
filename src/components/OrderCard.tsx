@@ -53,6 +53,22 @@ export const OrderCard = React.memo<OrderCardProps>(({
   const { showToast } = useToast();
   const pressTimerRef = useRef<number | null>(null);
   const longPressedRef = useRef(false);
+  const lastActivatedAtRef = useRef(0);
+  const pointerStateRef = useRef<{
+    active: boolean;
+    pointerId: number | null;
+    startX: number;
+    startY: number;
+    moved: boolean;
+    startedOnAction: boolean;
+  }>({
+    active: false,
+    pointerId: null,
+    startX: 0,
+    startY: 0,
+    moved: false,
+    startedOnAction: false,
+  });
 
   const sendItems = (order.items || []).filter((i) => i.kind !== 'return');
   const displayItems = sendItems.length > 0 ? sendItems : order.items || [];
@@ -79,14 +95,6 @@ export const OrderCard = React.memo<OrderCardProps>(({
     },
   }[order.payment_status || 'unpaid'];
 
-  const handlePointerDown = () => {
-    longPressedRef.current = false;
-    pressTimerRef.current = window.setTimeout(() => {
-      longPressedRef.current = true;
-      onLongPressSelect(order.id);
-    }, 480);
-  };
-
   const cancelLongPress = () => {
     if (pressTimerRef.current) {
       window.clearTimeout(pressTimerRef.current);
@@ -94,16 +102,84 @@ export const OrderCard = React.memo<OrderCardProps>(({
     }
   };
 
-  const handleCardClick = () => {
-    if (longPressedRef.current) {
-      longPressedRef.current = false;
-      return;
-    }
+  const isInteractiveTarget = (target: EventTarget | null): boolean =>
+    target instanceof Element &&
+    Boolean(target.closest('button, a, input, select, textarea, [data-card-action="true"]'));
+
+  const activateCard = () => {
+    const now = Date.now();
+    if (now - lastActivatedAtRef.current < 350) return;
+    lastActivatedAtRef.current = now;
     if (selectionMode) {
       onToggleSelect(order.id);
       return;
     }
     onOpenDetail(order);
+  };
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLElement>) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    const onAction = isInteractiveTarget(e.target);
+    longPressedRef.current = false;
+    pointerStateRef.current = {
+      active: !onAction,
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      moved: false,
+      startedOnAction: onAction,
+    };
+    cancelLongPress();
+    if (onAction) return;
+    pressTimerRef.current = window.setTimeout(() => {
+      if (pointerStateRef.current.active && !pointerStateRef.current.moved) {
+        longPressedRef.current = true;
+        onLongPressSelect(order.id);
+      }
+    }, 480);
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLElement>) => {
+    const st = pointerStateRef.current;
+    if (!st.active || st.pointerId !== e.pointerId) return;
+    const dx = Math.abs(e.clientX - st.startX);
+    const dy = Math.abs(e.clientY - st.startY);
+    if (dx > 10 || dy > 10) {
+      st.moved = true;
+      cancelLongPress();
+    }
+  };
+
+  const handlePointerUp = (e: React.PointerEvent<HTMLElement>) => {
+    cancelLongPress();
+    const st = pointerStateRef.current;
+    const wasCleanTap =
+      st.active &&
+      st.pointerId === e.pointerId &&
+      !st.moved &&
+      !st.startedOnAction &&
+      !longPressedRef.current;
+    st.active = false;
+    st.pointerId = null;
+
+    if (wasCleanTap) {
+      activateCard();
+    }
+  };
+
+  const handlePointerCancel = () => {
+    cancelLongPress();
+    pointerStateRef.current.active = false;
+    pointerStateRef.current.pointerId = null;
+  };
+
+  const handleCardClick = (e: React.MouseEvent<HTMLElement>) => {
+    if (isInteractiveTarget(e.target)) return;
+    if (longPressedRef.current) {
+      longPressedRef.current = false;
+      return;
+    }
+    activateCard();
   };
 
   const handleCopyPhone = async (e: React.MouseEvent) => {
@@ -136,11 +212,11 @@ export const OrderCard = React.memo<OrderCardProps>(({
   return (
     <article
       onPointerDown={handlePointerDown}
-      onPointerUp={cancelLongPress}
-      onPointerCancel={cancelLongPress}
-      onPointerMove={cancelLongPress}
+      onPointerMove={handlePointerMove}
+      onPointerUp={handlePointerUp}
+      onPointerCancel={handlePointerCancel}
       onClick={handleCardClick}
-      className={`relative glass-card order-card-perf rounded-2xl p-2.5 sm:p-3 space-y-1.5 cursor-pointer select-none hover:border-[var(--border-strong)] ${
+      className={`relative glass-card order-card-perf rounded-2xl p-2.5 sm:p-3 space-y-1.5 cursor-pointer select-none touch-manipulation hover:border-[var(--border-strong)] ${
         selected ? 'ring-2 ring-[var(--primary)] border-[var(--primary)]/60' : ''
       }`}
     >
@@ -204,10 +280,7 @@ export const OrderCard = React.memo<OrderCardProps>(({
 
       {/* Offline / Retry Warning Bar */}
       {order._offlinePending && (
-        <div
-          onClick={(e) => e.stopPropagation()}
-          className="px-2.5 py-1 rounded-xl bg-amber-500/15 border border-amber-500/30 text-[11px] font-semibold text-amber-800 dark:text-amber-300 flex items-center justify-between gap-2"
-        >
+        <div className="px-2.5 py-1 rounded-xl bg-amber-500/15 border border-amber-500/30 text-[11px] font-semibold text-amber-800 dark:text-amber-300 flex items-center justify-between gap-2">
           <span>
             {order._syncFailed
               ? lang === 'bn'
@@ -220,7 +293,13 @@ export const OrderCard = React.memo<OrderCardProps>(({
           {onRetryOffline && (
             <button
               type="button"
-              onClick={() => onRetryOffline(order)}
+              data-card-action="true"
+              onPointerDown={(e) => e.stopPropagation()}
+              onPointerUp={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                onRetryOffline(order);
+              }}
               className="px-2 py-0.5 rounded-full bg-amber-600 text-white text-[10.5px] font-bold inline-flex items-center gap-1 cursor-pointer"
             >
               <RefreshCw className="w-2.5 h-2.5" />
@@ -242,10 +321,7 @@ export const OrderCard = React.memo<OrderCardProps>(({
       </div>
 
       {/* Line 3: Phone + Quick Actions (Copy, Call) | Copy Courier Address */}
-      <div
-        className="flex items-center justify-between gap-2 min-w-0"
-        onClick={(e) => e.stopPropagation()}
-      >
+      <div className="flex items-center justify-between gap-2 min-w-0">
         <div className="flex items-center gap-1 min-w-0">
           <span className="text-[12px] font-semibold text-[var(--text-soft)] tabular-nums truncate">
             {maskPhone ? maskPhoneNumber(order.phone) : order.phone}
@@ -254,6 +330,9 @@ export const OrderCard = React.memo<OrderCardProps>(({
             <>
               <button
                 type="button"
+                data-card-action="true"
+                onPointerDown={(e) => e.stopPropagation()}
+                onPointerUp={(e) => e.stopPropagation()}
                 onClick={handleCopyPhone}
                 title={t('copy')}
                 aria-label={`${t('copy')} ${order.phone}`}
@@ -263,6 +342,10 @@ export const OrderCard = React.memo<OrderCardProps>(({
               </button>
               <a
                 href={getTelHref(order.phone)}
+                data-card-action="true"
+                onPointerDown={(e) => e.stopPropagation()}
+                onPointerUp={(e) => e.stopPropagation()}
+                onClick={(e) => e.stopPropagation()}
                 title={t('call')}
                 aria-label={`${t('call')} ${order.phone}`}
                 className="w-7 h-7 rounded-xl bg-emerald-500/14 border border-emerald-500/25 text-emerald-700 dark:text-emerald-400 inline-flex items-center justify-center tactile shrink-0"
@@ -276,6 +359,9 @@ export const OrderCard = React.memo<OrderCardProps>(({
         {!maskPhone && (
           <button
             type="button"
+            data-card-action="true"
+            onPointerDown={(e) => e.stopPropagation()}
+            onPointerUp={(e) => e.stopPropagation()}
             onClick={handleCopyCourier}
             title={lang === 'bn' ? 'কুরিয়ার ঠিকানা কপি করুন' : 'Copy formatted courier address'}
             aria-label={lang === 'bn' ? 'ঠিকানা কপি' : 'Copy Address'}
@@ -294,7 +380,7 @@ export const OrderCard = React.memo<OrderCardProps>(({
         </p>
       )}
 
-      {/* Line 4: Clean Product Summary + Date/Time */}
+      {/* Line 5: Clean Product Summary + Date/Time */}
       <div className="flex items-center justify-between gap-2 pt-0.5 min-w-0 border-t border-[var(--border-subtle)]/60">
         {productSummaryLine ? (
           <span className="text-[11.5px] font-bold text-[var(--card-navy)] truncate max-w-[66%] tabular-nums">

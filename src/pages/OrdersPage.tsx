@@ -38,6 +38,7 @@ import {
   ORDER_STATUSES,
   getOrderStatusLabel,
   getOrderStatusMeta,
+  isExcludedFromRevenueStatus,
   normalizeOrderStatus,
 } from '@/lib/orderStatus';
 import { ORDER_SOURCES, SourceIcon, getSourceLabel } from '@/components/SourceBadge';
@@ -296,18 +297,25 @@ export const OrdersPage: React.FC = () => {
     );
   }, [canViewAllOrders, dateFilter, queueOrders, searchInput, sourceFilter, staffFilter, statusFilter, syncedClientIds, user?.id]);
 
-  // Instant 0ms client-side filtered list (excludes local-* already rendered in filteredQueueOrders)
+  // Instant 0ms client-side filtered list (deduplicated against offline queue items without dropping online optimistic orders)
   const orders = useMemo(() => {
     const userId = user?.id || '';
+    const queueIds = new Set(filteredQueueOrders.map((o) => o.id));
+    const queueClientIds = new Set(
+      filteredQueueOrders.map((o) => o.client_id).filter((c): c is string => Boolean(c)),
+    );
+    const notInQueue = (o: Order) =>
+      !queueIds.has(o.id) && !(o.client_id && queueClientIds.has(o.client_id));
+
     if (data && searchInput === debouncedSearch) {
-      const nonLocal = serverItems.filter((o) => !o.id.startsWith('local-'));
+      const list = serverItems.filter(notInQueue);
       if (!canViewAllOrders) {
-        return userId ? nonLocal.filter((o) => o.created_by === userId) : [];
+        return userId ? list.filter((o) => o.created_by === userId) : [];
       }
       if (staffFilter !== 'all') {
-        return nonLocal.filter((o) => o.created_by === staffFilter);
+        return list.filter((o) => o.created_by === staffFilter);
       }
-      return nonLocal;
+      return list;
     }
 
     const defaultCached = userId
@@ -317,7 +325,7 @@ export const OrdersPage: React.FC = () => {
       allCachedOrders.length > 0
         ? allCachedOrders
         : defaultCached?.pages.flatMap((p) => p.items) || []
-    ).filter((o) => !o.id.startsWith('local-'));
+    ).filter(notInQueue);
 
     return filterOrdersLocally(
       pool,
@@ -330,10 +338,10 @@ export const OrdersPage: React.FC = () => {
       },
       { userId, isOwner: canViewAllOrders },
     );
-  }, [allCachedOrders, canViewAllOrders, data, dateFilter, debouncedSearch, qc, searchInput, serverItems, sourceFilter, staffFilter, statusFilter, user?.id]);
+  }, [allCachedOrders, canViewAllOrders, data, dateFilter, debouncedSearch, filteredQueueOrders, qc, searchInput, serverItems, sourceFilter, staffFilter, statusFilter, user?.id]);
 
-  // Accurate order counts across the ENTIRE dataset per status category
-  const statusCounts = useMemo(() => {
+  // Unified full-dataset counts & financial summary (never limited to infinite scroll page 1; excludes cancelled/returned from active revenue & due)
+  const { statusCounts, filteredSummary } = useMemo(() => {
     const userId = user?.id || '';
     const defaultCached = userId
       ? qc.getQueryData<InfiniteData<{ items: Order[] }>>([...getDefaultOrdersQueryKey(userId, canViewAllOrders)])
@@ -393,7 +401,54 @@ export const OrdersPage: React.FC = () => {
     if (statusFilter === 'all' && activeVisibleCount > counts.all) {
       counts.all = activeVisibleCount;
     }
-    return counts;
+
+    const activeTabOrders =
+      statusFilter === 'all'
+        ? filteredAllStatuses
+        : filteredAllStatuses.filter((o) => normalizeOrderStatus(o.status) === statusFilter);
+
+    let activeCount = 0;
+    let activeAmount = 0;
+    let activeDue = 0;
+    let cancelledCount = 0;
+    let cancelledAmount = 0;
+    let returnedCount = 0;
+    let returnedAmount = 0;
+
+    for (const o of activeTabOrders) {
+      const st = normalizeOrderStatus(o.status);
+      const tot = Number(o.total) || 0;
+      if (st === 'order_cancelled') {
+        cancelledCount += 1;
+        cancelledAmount += tot;
+      } else if (st === 'order_returned') {
+        returnedCount += 1;
+        returnedAmount += tot;
+      } else if (!isExcludedFromRevenueStatus(st)) {
+        activeCount += 1;
+        activeAmount += tot;
+        activeDue += getPaymentBreakdown(o).dueAmount;
+      }
+    }
+
+    const exactTotalCount =
+      statusFilter === 'all'
+        ? counts.all ?? activeTabOrders.length
+        : counts[statusFilter] ?? activeTabOrders.length;
+
+    return {
+      statusCounts: counts,
+      filteredSummary: {
+        totalCount: Math.max(activeVisibleCount, exactTotalCount),
+        activeCount,
+        activeAmount,
+        activeDue,
+        cancelledCount,
+        cancelledAmount,
+        returnedCount,
+        returnedAmount,
+      },
+    };
   }, [allCachedOrders, canViewAllOrders, dateFilter, filteredQueueOrders.length, orders.length, qc, queueOrders, searchInput, serverItems, sourceFilter, staffFilter, statusFilter, user?.id]);
 
   // Keep detail modal synchronized at 0ms even if order moves out of active status-filtered tab or is offline queued
@@ -472,10 +527,16 @@ export const OrdersPage: React.FC = () => {
     [navigate],
   );
 
-  const combinedVisibleOrders = useMemo(
-    () => [...filteredQueueOrders, ...orders],
-    [filteredQueueOrders, orders],
-  );
+  const combinedVisibleOrders = useMemo(() => {
+    const seen = new Set<string>();
+    const out: Order[] = [];
+    for (const o of [...filteredQueueOrders, ...orders]) {
+      if (!o?.id || seen.has(o.id)) continue;
+      seen.add(o.id);
+      out.push(o);
+    }
+    return out;
+  }, [filteredQueueOrders, orders]);
 
   const ordersToPrint = useMemo(() => {
     if (selectedIds.size > 0) {
@@ -490,24 +551,6 @@ export const OrdersPage: React.FC = () => {
     if (dateFilter === 'month') return t('this_month');
     return t('all_orders');
   }, [dateFilter, t]);
-
-  const filteredSummary = useMemo(() => {
-    let totalAmount = 0;
-    let totalDue = 0;
-    const exactTotalCount =
-      statusFilter === 'all'
-        ? statusCounts.all ?? combinedVisibleOrders.length
-        : statusCounts[statusFilter] ?? combinedVisibleOrders.length;
-    for (const o of combinedVisibleOrders) {
-      totalAmount += Number(o.total) || 0;
-      totalDue += getPaymentBreakdown(o).dueAmount;
-    }
-    return {
-      count: Math.max(combinedVisibleOrders.length, exactTotalCount),
-      totalAmount,
-      totalDue,
-    };
-  }, [combinedVisibleOrders, statusCounts, statusFilter]);
 
   const peekStatusTarget = useMemo<OrderStatus | 'all' | null>(() => {
     if (!peekStatus) return null;
@@ -855,25 +898,86 @@ export const OrdersPage: React.FC = () => {
           style={isListSwiping ? { x: listDragX } : undefined}
           className={`space-y-2.5 ${isListSwiping ? 'will-change-transform' : ''}`}
         >
-          {/* Live Filtered Orders Summary Strip */}
+          {/* Live Filtered Orders Summary Strip (Full Dataset & Cancelled Breakdown) */}
           {combinedVisibleOrders.length > 0 && (
             <div className="px-1.5 py-0.5 flex flex-wrap items-center justify-between gap-2 text-[11.5px] font-semibold text-[var(--text-soft)] tabular-nums">
               <div className="flex items-center gap-1.5 flex-wrap">
-                <span className="font-bold text-[var(--text)]">
-                  {lang === 'bn' ? `${filteredSummary.count}টি অর্ডার` : `${filteredSummary.count} orders`}
-                </span>
-                <span>·</span>
-                <span>
-                  {lang === 'bn' ? 'মোট' : 'Total'}{' '}
-                  <strong className="text-[var(--text)]">{fmtBDT(filteredSummary.totalAmount)}</strong>
-                </span>
-                {filteredSummary.totalDue > 0 && (
+                {statusFilter === 'order_cancelled' ? (
                   <>
-                    <span>·</span>
-                    <span className="text-amber-700 dark:text-amber-400">
-                      {lang === 'bn' ? 'বাকি' : 'Due'}{' '}
-                      <strong>{fmtBDT(filteredSummary.totalDue)}</strong>
+                    <span className="font-bold text-rose-600 dark:text-rose-400">
+                      {lang === 'bn'
+                        ? `${filteredSummary.cancelledCount}টি ক্যানসেল অর্ডার`
+                        : `${filteredSummary.cancelledCount} cancelled orders`}
                     </span>
+                    <span>·</span>
+                    <span>
+                      {lang === 'bn' ? 'মোট ক্যানসেল' : 'Cancelled'}{' '}
+                      <strong className="text-rose-600 dark:text-rose-400">
+                        {fmtBDT(filteredSummary.cancelledAmount)}
+                      </strong>
+                    </span>
+                    <span className="text-[10.5px] opacity-80">
+                      ({lang === 'bn' ? 'মোট বিক্রিতে যুক্ত নয়' : 'excluded from sales'})
+                    </span>
+                  </>
+                ) : statusFilter === 'order_returned' ? (
+                  <>
+                    <span className="font-bold text-slate-600 dark:text-slate-300">
+                      {lang === 'bn'
+                        ? `${filteredSummary.returnedCount}টি রিটার্ন অর্ডার`
+                        : `${filteredSummary.returnedCount} returned orders`}
+                    </span>
+                    <span>·</span>
+                    <span>
+                      {lang === 'bn' ? 'মোট রিটার্ন' : 'Returned'}{' '}
+                      <strong className="text-[var(--text)]">
+                        {fmtBDT(filteredSummary.returnedAmount)}
+                      </strong>
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <span className="font-bold text-[var(--text)]">
+                      {lang === 'bn'
+                        ? `${filteredSummary.totalCount}টি অর্ডার`
+                        : `${filteredSummary.totalCount} orders`}
+                    </span>
+                    <span>·</span>
+                    <span>
+                      {lang === 'bn' ? 'বিক্রি' : 'Sales'}{' '}
+                      <strong className="text-[var(--text)]">{fmtBDT(filteredSummary.activeAmount)}</strong>
+                    </span>
+                    {filteredSummary.activeDue > 0 && (
+                      <>
+                        <span>·</span>
+                        <span className="text-amber-700 dark:text-amber-400">
+                          {lang === 'bn' ? 'বাকি' : 'Due'}{' '}
+                          <strong>{fmtBDT(filteredSummary.activeDue)}</strong>
+                        </span>
+                      </>
+                    )}
+                    {filteredSummary.cancelledCount > 0 && (
+                      <>
+                        <span>·</span>
+                        <span className="text-rose-600 dark:text-rose-400">
+                          {lang === 'bn' ? 'ক্যানসেল' : 'Cancel'}{' '}
+                          <strong>
+                            {filteredSummary.cancelledCount} ({fmtBDT(filteredSummary.cancelledAmount)})
+                          </strong>
+                        </span>
+                      </>
+                    )}
+                    {filteredSummary.returnedCount > 0 && (
+                      <>
+                        <span>·</span>
+                        <span className="text-[var(--text-muted)]">
+                          {lang === 'bn' ? 'রিটার্ন' : 'Return'}{' '}
+                          <strong>
+                            {filteredSummary.returnedCount} ({fmtBDT(filteredSummary.returnedAmount)})
+                          </strong>
+                        </span>
+                      </>
+                    )}
                   </>
                 )}
               </div>

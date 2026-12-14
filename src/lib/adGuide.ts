@@ -48,9 +48,10 @@ export function buildAutoAdGuide(params: {
   const { sales, profit, orders = [], pFrom, pTo, lang } = params;
   const isBn = lang === 'bn';
 
-  const totalOrders = Math.max(0, Number(sales.totals.total_orders) || 0);
+  const activeOrders = Math.max(0, Number(sales.totals.total_orders) || 0);
   const cancelledOrders = Math.max(0, Number(sales.totals.cancelled_orders) || 0);
-  const activeOrders = Math.max(0, totalOrders - cancelledOrders);
+  const returnedOrders = Math.max(0, Number(sales.totals.returned_orders) || 0);
+  const totalOrders = activeOrders + cancelledOrders + returnedOrders;
   const revenue = Math.max(0, Number(sales.totals.revenue) || 0);
 
   if (totalOrders === 0) {
@@ -92,20 +93,21 @@ export function buildAutoAdGuide(params: {
 
   // 2. Best Platform / Channel
   const scoredSources = [...sales.by_source]
-    .filter((s) => s.total_orders > 0)
+    .filter((s) => s.total_orders > 0 || s.cancelled_orders > 0)
     .map((s) => {
-      const cancelRate = s.total_orders > 0 ? s.cancelled_orders / s.total_orders : 0;
-      const validOrders = Math.max(0, s.total_orders - s.cancelled_orders);
+      const validOrders = Math.max(0, Number(s.total_orders) || 0);
+      const totalSrc = validOrders + (Number(s.cancelled_orders) || 0);
+      const cancelRate = totalSrc > 0 ? s.cancelled_orders / totalSrc : 0;
       const score = validOrders * (1 - cancelRate * 0.5) + s.revenue / 5000;
-      return { ...s, cancelRate, validOrders, score };
+      return { ...s, cancelRate, validOrders, totalSrc, score };
     })
     .sort((a, b) => b.score - a.score);
 
   const bestSrc = scoredSources[0];
-  const riskySrc = scoredSources.find((s) => s.total_orders >= 3 && s.cancelRate >= 0.25);
+  const riskySrc = scoredSources.find((s) => s.totalSrc >= 3 && s.cancelRate >= 0.25);
 
   if (bestSrc) {
-    const sharePct = (bestSrc.total_orders / totalOrders) * 100;
+    const sharePct = activeOrders > 0 ? (bestSrc.validOrders / activeOrders) * 100 : 0;
     const bestLabel = getSourceLabel(bestSrc.source as OrderSource, lang);
     let platformAdvice = '';
 

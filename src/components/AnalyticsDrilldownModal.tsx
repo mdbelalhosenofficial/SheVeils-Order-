@@ -211,19 +211,24 @@ const DrilldownSheet: React.FC<
       if (target.metric === 'revenue') {
         HeaderIcon = TrendingUp;
         title = isBn ? 'মোট বিক্রির বিস্তারিত' : 'Revenue Breakdown';
-        const adv = sales.totals.advance_collected || 0;
+        const totalCollected = sales.totals.advance_collected || 0;
         const due = sales.totals.outstanding_due || 0;
-        const codCollected = Math.max(0, sales.totals.revenue - adv - due);
+        const rawAdvPaid = activeOrders.reduce((s, o) => s + getPaymentBreakdown(o).advancePaid, 0);
+        const rawCodCol = activeOrders.reduce((s, o) => s + getPaymentBreakdown(o).codCollected, 0);
+        const rawSum = rawAdvPaid + rawCodCol;
+        const codCollected =
+          rawSum > 0 ? Math.round((totalCollected * rawCodCol) / rawSum) : 0;
+        const advPaid = Math.max(0, totalCollected - codCollected);
         const aov = activeOrders.length > 0 ? Math.round(sales.totals.revenue / activeOrders.length) : 0;
         stats.push(
           { label: isBn ? 'মোট বিক্রি' : 'Total Revenue', value: fmtBDT(sales.totals.revenue), tone: 'primary' },
           { label: isBn ? 'গড় অর্ডার (AOV)' : 'Avg Order', value: fmtBDT(aov) },
-          { label: isBn ? 'নগদ / অগ্রিম + COD' : 'Collected', value: fmtBDT(adv + codCollected), tone: 'success' },
+          { label: isBn ? 'মোট আদায় (অগ্রিম + COD)' : 'Total Collected', value: fmtBDT(totalCollected), tone: 'success' },
           { label: isBn ? 'বকেয়া (Due)' : 'Outstanding Due', value: fmtBDT(due), tone: 'warn' },
         );
         const revDenom = Math.max(1, sales.totals.revenue);
         breakdownRows.push(
-          { label: isBn ? 'অগ্রিম আদায়' : 'Advance Paid', value: fmtBDT(adv), pct: Math.round((adv / revDenom) * 100) },
+          { label: isBn ? 'অগ্রিম আদায়' : 'Advance Paid', value: fmtBDT(advPaid), pct: Math.round((advPaid / revDenom) * 100) },
           { label: isBn ? 'ডেলিভারিতে COD আদায়' : 'COD Collected', value: fmtBDT(codCollected), pct: Math.round((codCollected / revDenom) * 100) },
           { label: isBn ? 'বকেয়া পাওনা' : 'Remaining Due', value: fmtBDT(due), pct: Math.round((due / revDenom) * 100) },
         );
@@ -231,43 +236,54 @@ const DrilldownSheet: React.FC<
       } else if (target.metric === 'orders') {
         HeaderIcon = Package;
         title = isBn ? 'মোট অর্ডার বিশ্লেষণ' : 'Orders Breakdown';
+        const activeCnt = sales.totals.total_orders || 0;
         const cancelled = sales.totals.cancelled_orders || 0;
         const returned = sales.totals.returned_orders || 0;
-        const valid = Math.max(0, sales.totals.total_orders - cancelled - returned);
-        const cancelPct = Math.round((cancelled / totalOrdersAll) * 100);
+        const cancelledAmt =
+          sales.totals.cancelled_amount ??
+          orders
+            .filter((o) => normalizeOrderStatus(o.status) === 'order_cancelled')
+            .reduce((s, o) => s + (Number(o.total) || 0), 0);
+        const allPlacedTotal = activeCnt + cancelled + returned;
+        const cancelPct = allPlacedTotal > 0 ? Math.round((cancelled / allPlacedTotal) * 100) : 0;
         stats.push(
-          { label: isBn ? 'মোট অর্ডার' : 'Total Orders', value: String(sales.totals.total_orders) },
-          { label: isBn ? 'সক্রিয় অর্ডার' : 'Active', value: String(valid), tone: 'success' },
-          { label: isBn ? 'ক্যানসেল' : 'Cancelled', value: `${cancelled} (${cancelPct}%)`, tone: 'danger' },
+          { label: isBn ? 'সক্রিয় অর্ডার' : 'Active Orders', value: String(activeCnt), tone: 'success' },
+          { label: isBn ? 'সর্বমোট (ক্যানসেলসহ)' : 'All Incl. Cancel', value: String(allPlacedTotal) },
+          {
+            label: isBn ? 'ক্যানসেল' : 'Cancelled',
+            value: `${cancelled} (${cancelPct}%) · ${fmtBDT(cancelledAmt)}`,
+            tone: 'danger',
+          },
           { label: isBn ? 'এক্সচেঞ্জ' : 'Exchange', value: String(orders.filter((o) => o.is_exchange).length) },
         );
+        const zoneDenom = Math.max(1, (sales.totals.inside_count || 0) + (sales.totals.outside_count || 0));
         breakdownRows.push(
           {
-            label: isBn ? 'ঢাকার ভেতরে' : 'Inside Dhaka',
+            label: isBn ? 'ঢাকার ভেতরে (সক্রিয়)' : 'Inside Dhaka (Active)',
             value: String(sales.totals.inside_count || 0),
-            pct: Math.round(((sales.totals.inside_count || 0) / totalOrdersAll) * 100),
+            pct: Math.round(((sales.totals.inside_count || 0) / zoneDenom) * 100),
           },
           {
-            label: isBn ? 'ঢাকার বাইরে' : 'Outside Dhaka',
+            label: isBn ? 'ঢাকার বাইরে (সক্রিয়)' : 'Outside Dhaka (Active)',
             value: String(sales.totals.outside_count || 0),
-            pct: Math.round(((sales.totals.outside_count || 0) / totalOrdersAll) * 100),
+            pct: Math.round(((sales.totals.outside_count || 0) / zoneDenom) * 100),
           },
         );
         matchingOrders = orders;
       } else if (target.metric === 'advance') {
         HeaderIcon = Wallet;
         title = isBn ? 'অগ্রিম আদায়ের বিস্তারিত' : 'Advance Collected Breakdown';
-        const advOrders = activeOrders.filter((o) => getPaymentBreakdown(o).advancePaid > 0);
+        const advOrders = activeOrders.filter((o) => getPaymentBreakdown(o).totalPaid > 0);
         const byMethod = new Map<string, { amount: number; count: number }>();
         for (const o of advOrders) {
           const bd = getPaymentBreakdown(o);
-          const m = (o.advance_method || 'other').toLowerCase();
+          const m = (o.advance_method || 'cod').toLowerCase();
           const cur = byMethod.get(m) || { amount: 0, count: 0 };
-          byMethod.set(m, { amount: cur.amount + bd.advancePaid, count: cur.count + 1 });
+          byMethod.set(m, { amount: cur.amount + bd.totalPaid, count: cur.count + 1 });
         }
         stats.push(
-          { label: isBn ? 'মোট অগ্রিম' : 'Total Advance', value: fmtBDT(sales.totals.advance_collected), tone: 'success' },
-          { label: isBn ? 'অগ্রিম দেওয়া অর্ডার' : 'Orders with Advance', value: String(advOrders.length) },
+          { label: isBn ? 'মোট আদায়' : 'Total Collected', value: fmtBDT(sales.totals.advance_collected), tone: 'success' },
+          { label: isBn ? 'পরিশোধিত অর্ডার' : 'Paid Orders', value: String(advOrders.length) },
         );
         const denom = Math.max(1, sales.totals.advance_collected);
         for (const [m, val] of Array.from(byMethod.entries()).sort((a, b) => b[1].amount - a[1].amount)) {
@@ -279,7 +295,7 @@ const DrilldownSheet: React.FC<
           });
         }
         matchingOrders = advOrders.sort(
-          (a, b) => getPaymentBreakdown(b).advancePaid - getPaymentBreakdown(a).advancePaid,
+          (a, b) => getPaymentBreakdown(b).totalPaid - getPaymentBreakdown(a).totalPaid,
         );
       } else {
         HeaderIcon = Wallet;
@@ -307,13 +323,43 @@ const DrilldownSheet: React.FC<
       title = isBn ? `স্ট্যাটাস: ${stLabel}` : `Status: ${stLabel}`;
       matchingOrders = orders.filter((o) => normalizeOrderStatus(o.status) === target.status);
       const valSum = matchingOrders.reduce((s, o) => s + (Number(o.total) || 0), 0);
-      const dueSum = matchingOrders.reduce((s, o) => s + getPaymentBreakdown(o).dueAmount, 0);
-      const pct = Math.round(((target.count || matchingOrders.length) / totalOrdersAll) * 100);
-      stats.push(
-        { label: isBn ? 'অর্ডার সংখ্যা' : 'Count', value: `${target.count} (${pct}%)`, tone: 'primary' },
-        { label: isBn ? 'মোট মূল্য' : 'Total Value', value: fmtBDT(valSum) },
-        { label: isBn ? 'বকেয়া' : 'Due', value: fmtBDT(dueSum), tone: dueSum > 0 ? 'warn' : 'success' },
-      );
+      const allCountInclCancel =
+        (sales.totals.total_orders || 0) +
+        (sales.totals.cancelled_orders || 0) +
+        (sales.totals.returned_orders || 0);
+      const pct = Math.round(((target.count || matchingOrders.length) / Math.max(1, allCountInclCancel || orders.length)) * 100);
+      const isCancelledOrReturned = isExcludedFromRevenueStatus(target.status);
+
+      if (isCancelledOrReturned) {
+        const prePaidSum = matchingOrders.reduce((s, o) => s + getPaymentBreakdown(o).totalPaid, 0);
+        stats.push(
+          { label: isBn ? 'অর্ডার সংখ্যা' : 'Count', value: `${matchingOrders.length} (${pct}%)`, tone: 'danger' },
+          {
+            label: target.status === 'order_cancelled'
+              ? (isBn ? 'ক্যানসেল মূল্য' : 'Cancelled Value')
+              : (isBn ? 'রিটার্ন মূল্য' : 'Returned Value'),
+            value: fmtBDT(valSum),
+            tone: 'danger',
+          },
+        );
+        if (prePaidSum > 0) {
+          stats.push({
+            label: isBn ? 'পূর্ব-আদায়কৃত' : 'Pre-Paid Before Cancel',
+            value: fmtBDT(prePaidSum),
+            tone: 'warn',
+          });
+        }
+        note = isBn
+          ? 'এই অর্ডারগুলো মোট বিক্রি, বকেয়া এবং লাভ-ক্ষতির হিসাবে যুক্ত হয়নি।'
+          : 'These orders are excluded from active revenue, due, and profit calculations.';
+      } else {
+        const dueSum = matchingOrders.reduce((s, o) => s + getPaymentBreakdown(o).dueAmount, 0);
+        stats.push(
+          { label: isBn ? 'অর্ডার সংখ্যা' : 'Count', value: `${target.count} (${pct}%)`, tone: 'primary' },
+          { label: isBn ? 'মোট মূল্য' : 'Total Value', value: fmtBDT(valSum) },
+          { label: isBn ? 'বকেয়া' : 'Due', value: fmtBDT(dueSum), tone: dueSum > 0 ? 'warn' : 'success' },
+        );
+      }
 
       if (target.status === 'order_cancelled') {
         const reasonCounts = new Map<string, number>();
@@ -389,19 +435,29 @@ const DrilldownSheet: React.FC<
       matchingOrders = orders.filter((o) =>
         target.staffId ? o.created_by === target.staffId : !o.created_by,
       );
-      const totalOrd = row?.total_orders ?? matchingOrders.length;
+      const totalOrd = row?.total_orders ?? matchingOrders.filter((o) => !isExcludedFromRevenueStatus(o.status)).length;
       const deliveredOrd = row?.delivered_orders ?? 0;
-      const cancelledOrd = row?.cancelled_orders ?? 0;
+      const cancelledOrd = row?.cancelled_orders ?? matchingOrders.filter((o) => isExcludedFromRevenueStatus(o.status)).length;
+      const cancelledAmt =
+        row?.cancelled_amount ??
+        matchingOrders
+          .filter((o) => isExcludedFromRevenueStatus(o.status))
+          .reduce((s, o) => s + (Number(o.total) || 0), 0);
       const rev = row?.revenue ?? matchingOrders.filter((o) => !isExcludedFromRevenueStatus(o.status)).reduce((s, o) => s + Number(o.total || 0), 0);
-      const adv = matchingOrders.filter((o) => !isExcludedFromRevenueStatus(o.status)).reduce((s, o) => s + getPaymentBreakdown(o).advancePaid, 0);
+      const adv = matchingOrders.filter((o) => !isExcludedFromRevenueStatus(o.status)).reduce((s, o) => s + getPaymentBreakdown(o).totalPaid, 0);
       const due = matchingOrders.filter((o) => !isExcludedFromRevenueStatus(o.status)).reduce((s, o) => s + getPaymentBreakdown(o).dueAmount, 0);
-      const cancelRate = totalOrd > 0 ? Math.round((cancelledOrd / totalOrd) * 100) : 0;
+      const staffPlaced = totalOrd + cancelledOrd;
+      const cancelRate = staffPlaced > 0 ? Math.round((cancelledOrd / staffPlaced) * 100) : 0;
 
       stats.push(
         { label: isBn ? 'মোট বিক্রি' : 'Revenue', value: fmtBDT(rev), tone: 'primary' },
-        { label: isBn ? 'অর্ডার / ডেলিভার্ড' : 'Orders / Deliv', value: `${totalOrd} / ${deliveredOrd}`, tone: 'success' },
-        { label: isBn ? 'ক্যানসেল রেট' : 'Cancel Rate', value: `${cancelledOrd} (${cancelRate}%)`, tone: cancelRate >= 20 ? 'danger' : undefined },
-        { label: isBn ? 'অগ্রিম / বকেয়া' : 'Adv / Due', value: `${fmtBDT(adv)} / ${fmtBDT(due)}`, tone: 'warn' },
+        { label: isBn ? 'সক্রিয় / ডেলিভার্ড' : 'Active / Deliv', value: `${totalOrd} / ${deliveredOrd}`, tone: 'success' },
+        {
+          label: isBn ? 'ক্যানসেল' : 'Cancelled',
+          value: cancelledAmt > 0 ? `${cancelledOrd} (${cancelRate}%) · ${fmtBDT(cancelledAmt)}` : `${cancelledOrd} (${cancelRate}%)`,
+          tone: cancelRate >= 20 ? 'danger' : undefined,
+        },
+        { label: isBn ? 'আদায় / বকেয়া' : 'Paid / Due', value: `${fmtBDT(adv)} / ${fmtBDT(due)}`, tone: 'warn' },
       );
 
       // Top products handled by this staff
@@ -455,17 +511,26 @@ const DrilldownSheet: React.FC<
       title = isBn ? `সোর্স: ${srcLabel}` : `Source: ${srcLabel}`;
       const srcRow = sales.by_source.find((s) => s.source === target.source);
       matchingOrders = orders.filter((o) => o.source === target.source);
-      const cnt = srcRow?.total_orders ?? matchingOrders.length;
-      const canc = srcRow?.cancelled_orders ?? matchingOrders.filter((o) => normalizeOrderStatus(o.status) === 'order_cancelled').length;
+      const activeCnt = srcRow?.total_orders ?? matchingOrders.filter((o) => !isExcludedFromRevenueStatus(o.status)).length;
+      const canc = srcRow?.cancelled_orders ?? matchingOrders.filter((o) => isExcludedFromRevenueStatus(o.status)).length;
+      const cancAmt =
+        srcRow?.cancelled_amount ??
+        matchingOrders
+          .filter((o) => isExcludedFromRevenueStatus(o.status))
+          .reduce((s, o) => s + (Number(o.total) || 0), 0);
       const rev = srcRow?.revenue ?? 0;
-      const activeCnt = Math.max(1, cnt - canc);
-      const share = Math.round((cnt / totalOrdersAll) * 100);
-      const cancelRate = cnt > 0 ? Math.round((canc / cnt) * 100) : 0;
+      const srcPlacedTotal = activeCnt + canc;
+      const share = Math.round((activeCnt / totalOrdersAll) * 100);
+      const cancelRate = srcPlacedTotal > 0 ? Math.round((canc / srcPlacedTotal) * 100) : 0;
       stats.push(
-        { label: isBn ? 'অর্ডার' : 'Orders', value: `${cnt} (${share}%)`, tone: 'primary' },
+        { label: isBn ? 'সক্রিয় অর্ডার' : 'Active Orders', value: `${activeCnt} (${share}%)`, tone: 'primary' },
         { label: isBn ? 'মোট বিক্রি' : 'Revenue', value: fmtBDT(rev), tone: 'success' },
-        { label: isBn ? 'গড় অর্ডার' : 'Avg Order', value: fmtBDT(cnt > canc ? Math.round(rev / activeCnt) : 0) },
-        { label: isBn ? 'ক্যানসেল' : 'Cancelled', value: `${canc} (${cancelRate}%)`, tone: cancelRate >= 20 ? 'danger' : undefined },
+        { label: isBn ? 'গড় অর্ডার' : 'Avg Order', value: fmtBDT(activeCnt > 0 ? Math.round(rev / activeCnt) : 0) },
+        {
+          label: isBn ? 'ক্যানসেল' : 'Cancelled',
+          value: cancAmt > 0 ? `${canc} (${cancelRate}%) · ${fmtBDT(cancAmt)}` : `${canc} (${cancelRate}%)`,
+          tone: cancelRate >= 20 ? 'danger' : undefined,
+        },
       );
     } else if (target.kind === 'day') {
       HeaderIcon = Calendar;
@@ -511,8 +576,9 @@ const DrilldownSheet: React.FC<
       } else if (target.cardId === 'platform') {
         title = isBn ? 'প্ল্যাটফর্ম পারফরম্যান্স তুলনা' : 'Channel Comparison for Ads';
         for (const s of [...sales.by_source].sort((a, b) => b.revenue - a.revenue)) {
+          const totalSrc = s.total_orders + s.cancelled_orders;
           const share = Math.round((s.total_orders / totalOrdersAll) * 100);
-          const cancelR = s.total_orders > 0 ? Math.round((s.cancelled_orders / s.total_orders) * 100) : 0;
+          const cancelR = totalSrc > 0 ? Math.round((s.cancelled_orders / totalSrc) * 100) : 0;
           breakdownRows.push({
             label: getSourceLabel(s.source, lang),
             sub: `${s.total_orders} ${isBn ? 'অর্ডার' : 'orders'} · ${isBn ? 'ক্যানসেল' : 'Cancel'} ${cancelR}%`,
@@ -571,11 +637,11 @@ const DrilldownSheet: React.FC<
       } else {
         HeaderIcon = Wallet;
         title = isBn ? 'বাজেট ও CPA হিসাব' : 'Budget & CPA Math';
-        const validCnt = Math.max(1, (sales.totals.total_orders || 0) - (sales.totals.cancelled_orders || 0));
+        const validCnt = Math.max(1, sales.totals.total_orders || activeOrders.length || 1);
         const aov = Math.round((sales.totals.revenue || 0) / validCnt);
         stats.push(
           { label: isBn ? 'গড় অর্ডার ভ্যালু' : 'AOV', value: fmtBDT(aov), tone: 'primary' },
-          { label: isBn ? 'সক্রিয় অর্ডার' : 'Active Orders', value: String(validCnt) },
+          { label: isBn ? 'সক্রিয় অর্ডার' : 'Active Orders', value: String(sales.totals.total_orders || activeOrders.length) },
         );
         if (profit) {
           const gross = profit.revenue - profit.cogs - profit.courier_cost;
