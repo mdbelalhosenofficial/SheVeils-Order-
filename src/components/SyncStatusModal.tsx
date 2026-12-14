@@ -1,5 +1,4 @@
 import React, { useState } from 'react';
-import { motion } from 'motion/react';
 import { RefreshCw, X } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
 import { getSyncStateKind, useSyncStore } from '@/hooks/useAppData';
@@ -55,19 +54,13 @@ export const SyncStatusModal: React.FC<SyncStatusModalProps> = ({ open, onClose,
   };
 
   return (
-    <motion.div
-      initial={{ opacity: 0 }}
-      animate={{ opacity: 1 }}
-      transition={{ duration: 0.14, ease: 'easeOut' }}
-      className="fixed inset-0 z-50 bg-black/45 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+    <div
+      className="fixed inset-0 z-50 bg-black/45 flex items-end sm:items-center justify-center p-0 sm:p-4"
       role="dialog"
       aria-modal="true"
       onClick={onClose}
     >
-      <motion.div
-        initial={{ opacity: 0, y: 16 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.17, ease: [0.22, 1, 0.36, 1] }}
+      <div
         className="w-full max-w-md glass-modal rounded-t-3xl sm:rounded-3xl p-5 pb-[max(20px,env(safe-area-inset-bottom))]"
         onClick={(e) => e.stopPropagation()}
       >
@@ -132,7 +125,7 @@ export const SyncStatusModal: React.FC<SyncStatusModalProps> = ({ open, onClose,
               {lang === 'bn' ? 'অ্যাকাউন্ট' : 'Account'}
             </span>
             <span className="text-xs text-[var(--text)] truncate text-right">
-              {staff ? `${staff.name} (${staff.role})` : user?.email || '—'}
+              {staff ? staff.name : user?.email || '—'}
             </span>
           </div>
           <div className="flex items-center justify-between py-2.5 gap-3">
@@ -146,7 +139,7 @@ export const SyncStatusModal: React.FC<SyncStatusModalProps> = ({ open, onClose,
                   triggerHaptic('light');
                   setLang('bn');
                 }}
-                className={`px-3 py-1 rounded-full text-xs font-bold cursor-pointer tactile transition-colors ${
+                className={`px-3 py-1 rounded-full text-xs font-bold cursor-pointer tactile ${
                   lang === 'bn'
                     ? 'bg-[var(--primary)] text-white shadow-xs'
                     : 'text-[var(--text-soft)] hover:text-[var(--text)]'
@@ -160,7 +153,7 @@ export const SyncStatusModal: React.FC<SyncStatusModalProps> = ({ open, onClose,
                   triggerHaptic('light');
                   setLang('en');
                 }}
-                className={`px-3 py-1 rounded-full text-xs font-bold cursor-pointer tactile transition-colors ${
+                className={`px-3 py-1 rounded-full text-xs font-bold cursor-pointer tactile ${
                   lang === 'en'
                     ? 'bg-[var(--primary)] text-white shadow-xs'
                     : 'text-[var(--text-soft)] hover:text-[var(--text)]'
@@ -192,11 +185,11 @@ export const SyncStatusModal: React.FC<SyncStatusModalProps> = ({ open, onClose,
             onClick={handleSyncAndRefresh}
             className="flex-[1.35] py-2.5 rounded-2xl bg-[var(--primary)] text-white font-semibold text-sm inline-flex items-center justify-center gap-2 cursor-pointer tactile shadow-md disabled:opacity-60"
           >
-            <RefreshCw className={`w-4 h-4 ${refreshing || sync.syncing ? 'animate-spin' : ''}`} />
+            <RefreshCw className="w-4 h-4" />
             <span>{lang === 'bn' ? 'সিঙ্ক ও রিফ্রেশ' : 'Sync & Refresh'}</span>
           </button>
         </div>
-      </motion.div>
-    </motion.div>
+      </div>
+    </div>
   );
 };

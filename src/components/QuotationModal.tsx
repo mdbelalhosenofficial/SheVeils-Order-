@@ -381,7 +381,7 @@ export const QuotationModal: React.FC<QuotationModalProps> = ({
 
   return createPortal(
     <div
-      className="fixed inset-0 z-50 bg-black/45 backdrop-blur-sm flex items-end sm:items-center justify-center"
+      className="fixed inset-0 z-50 bg-black/50 flex items-end sm:items-center justify-center"
       role="dialog"
       aria-modal="true"
       onClick={onClose}
@@ -410,7 +410,7 @@ export const QuotationModal: React.FC<QuotationModalProps> = ({
                 setIsExchangeMode((v) => !v);
                 setItemKind('new');
               }}
-              className={`h-8 px-2.5 rounded-full border text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer tactile transition-colors ${
+              className={`h-8 px-2.5 rounded-full border text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer tactile ${
                 isExchangeMode
                   ? 'bg-indigo-500/15 border-indigo-500/45 text-indigo-700 dark:text-indigo-300'
                   : 'glass-sub border-[var(--border-subtle)] text-[var(--text-soft)] hover:text-[var(--text)]'
@@ -486,7 +486,7 @@ export const QuotationModal: React.FC<QuotationModalProps> = ({
                         triggerHaptic('light');
                       }
                     }}
-                    className={`px-2.5 py-1.5 rounded-2xl border text-left shrink-0 cursor-pointer tactile transition-colors flex items-center gap-2 ${
+                    className={`px-2.5 py-1.5 rounded-2xl border text-left shrink-0 cursor-pointer tactile flex items-center gap-2 ${
                       isSel
                         ? 'bg-[var(--primary)]/14 border-[var(--primary)]/50 text-[var(--primary)]'
                         : 'glass-sub border-[var(--border-subtle)] text-[var(--text)]'

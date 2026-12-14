@@ -62,7 +62,7 @@ createRoot(document.getElementById('root')!).render(
         <I18nProvider>
           <ToastProvider>
             <AuthProvider>
-              <MotionConfig reducedMotion="user">
+              <MotionConfig reducedMotion="always">
                 <BrowserRouter>
                   <App />
                 </BrowserRouter>

@@ -63,6 +63,7 @@ import {
   setPrefetchedScope,
 } from '@/lib/queryClient';
 import { writeLocalDutySchedule } from '@/lib/duty';
+import { resolveCurrentPermissions, writeLocalStaffProfile } from '@/lib/permissions';
 import type {
   AppSettings,
   CustomerLookupResult,
@@ -71,8 +72,10 @@ import type {
   OrderEvent,
   OrderSource,
   OrderStatus,
+  OwnerActivityLog,
   OwnerSettings,
   PendingOrderPayload,
+  PositionPresetId,
   Product,
   ProductCost,
   ProfitSummary,
@@ -80,6 +83,7 @@ import type {
   SavedMessage,
   SizeOption,
   StaffMember,
+  StaffPermissions,
 } from '@/types';
 
 // ============================================================================
@@ -429,31 +433,97 @@ async function fetchSizesQuery(): Promise<SizeOption[]> {
   }
 }
 
+function getCachedAuthContext(): { userId: string | null; isOwner: boolean } {
+  try {
+    const raw = localStorage.getItem('sheveils_staff_profile_v1');
+    if (!raw) return { userId: null, isOwner: false };
+    const parsed = JSON.parse(raw) as { id?: unknown; role?: unknown };
+    return {
+      userId: typeof parsed?.id === 'string' ? parsed.id : null,
+      isOwner: parsed?.role === 'owner',
+    };
+  } catch {
+    return { userId: null, isOwner: false };
+  }
+}
+
+function sanitizeSettingsForViewer(
+  settings: AppSettings,
+  auth: { userId: string | null; isOwner: boolean },
+): AppSettings {
+  if (auth.isOwner || !settings.company?.staff_profiles) return settings;
+  const profiles = settings.company.staff_profiles;
+  const nextCompany = { ...settings.company };
+  if (auth.userId && profiles[auth.userId]) {
+    nextCompany.staff_profiles = { [auth.userId]: profiles[auth.userId] };
+  } else {
+    delete nextCompany.staff_profiles;
+  }
+  return {
+    ...settings,
+    company: nextCompany,
+  };
+}
+
+function sanitizeStaffRowsForViewer(
+  rows: StaffMember[],
+  auth: { userId: string | null; isOwner: boolean },
+): StaffMember[] {
+  if (auth.isOwner) return rows;
+  return rows
+    .map((row): StaffMember => {
+      if (auth.userId && row.id === auth.userId) return row;
+      return {
+        id: row.id,
+        name: row.name,
+        duty_schedule: row.duty_schedule,
+        created_at: row.created_at,
+      };
+    })
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
 async function fetchSettingsQuery(): Promise<AppSettings> {
+  const auth = getCachedAuthContext();
   if (!navigator.onLine) {
     const cached = readLocalJson<AppSettings>('settings');
-    if (cached) return cached;
+    if (cached) return sanitizeSettingsForViewer(cached, auth);
   }
   try {
-    const { data, error } = await supabase
-      .from('settings')
-      .select('id, company, delivery, team_sales_visible')
-      .eq('id', 1)
-      .maybeSingle();
-    if (error) throw error;
-    const result: AppSettings = data
-      ? (data as AppSettings)
-      : {
-          id: 1,
-          company: { name: 'SheVeils', address: 'Dhaka, Bangladesh', phone: '', logo_path: '' },
-          delivery: { inside: 80, outside: 120 },
-          team_sales_visible: false,
-        };
-    writeLocalJson('settings', result);
-    return result;
+    let raw: AppSettings | null = null;
+    const rpcRes = await supabase.rpc('get_app_settings');
+    const rpcErr = rpcRes.error;
+    if (!rpcErr && rpcRes.data && typeof rpcRes.data === 'object') {
+      raw = rpcRes.data as AppSettings;
+    } else {
+      const msg = String(rpcErr?.message || '');
+      const missingRpc =
+        !rpcErr ||
+        rpcErr.code === '42883' ||
+        /get_app_settings|Could not find the function|does not exist/i.test(msg);
+      if (!missingRpc) throw rpcErr;
+
+      const { data, error } = await supabase
+        .from('settings')
+        .select('id, company, delivery, team_sales_visible')
+        .eq('id', 1)
+        .maybeSingle();
+      if (error) throw error;
+      raw = (data as AppSettings | null) || null;
+    }
+
+    const baseResult: AppSettings = raw || {
+      id: 1,
+      company: { name: 'SheVeils', address: 'Dhaka, Bangladesh', phone: '', logo_path: '' },
+      delivery: { inside: 80, outside: 120 },
+      team_sales_visible: false,
+    };
+    const sanitized = sanitizeSettingsForViewer(baseResult, auth);
+    writeLocalJson('settings', sanitized);
+    return sanitized;
   } catch (err) {
     const cached = readLocalJson<AppSettings>('settings');
-    if (cached && isNetworkError(err)) return cached;
+    if (cached && isNetworkError(err)) return sanitizeSettingsForViewer(cached, auth);
     throw err;
   }
 }
@@ -481,34 +551,75 @@ async function fetchSavedMessagesQuery(): Promise<SavedMessage[]> {
 }
 
 let supportsDutyColumn = true;
+let supportsProfileColumns = true;
 
 async function fetchStaffListQuery(): Promise<StaffMember[]> {
+  const auth = getCachedAuthContext();
   if (!navigator.onLine) {
     const cached = readLocalJson<StaffMember[]>('staff');
-    if (cached) return cached;
+    if (cached) return sanitizeStaffRowsForViewer(cached, auth);
   }
   try {
     let rows: StaffMember[] = [];
+    let resolved = false;
 
-    if (supportsDutyColumn) {
-      const first = await supabase
+    const rosterRpc = await supabase.rpc('get_team_roster');
+    if (!rosterRpc.error && Array.isArray(rosterRpc.data)) {
+      rows = rosterRpc.data as StaffMember[];
+      resolved = true;
+    } else if (rosterRpc.error) {
+      const rMsg = String(rosterRpc.error.message || '');
+      const missingRpc =
+        rosterRpc.error.code === '42883' ||
+        /get_team_roster|Could not find the function|does not exist/i.test(rMsg);
+      if (!missingRpc) throw rosterRpc.error;
+    }
+
+    if (!resolved && supportsProfileColumns && supportsDutyColumn) {
+      const full = await supabase
+        .from('staff')
+        .select('id, name, role, position, position_preset, permissions, duty_schedule, created_at')
+        .order('role', { ascending: true })
+        .order('name', { ascending: true });
+
+      if (
+        full.error &&
+        (full.error.code === '42703' ||
+          /position|position_preset|permissions|duty_schedule|42703/i.test(String(full.error.message || '')))
+      ) {
+        if (/position|position_preset|permissions/i.test(String(full.error.message || ''))) {
+          supportsProfileColumns = false;
+        }
+        if (/duty_schedule/i.test(String(full.error.message || ''))) {
+          supportsDutyColumn = false;
+        }
+      } else {
+        if (full.error) throw full.error;
+        rows = (full.data || []) as StaffMember[];
+        resolved = true;
+      }
+    }
+
+    if (!resolved && supportsDutyColumn) {
+      const mid = await supabase
         .from('staff')
         .select('id, name, role, duty_schedule, created_at')
         .order('role', { ascending: true })
         .order('name', { ascending: true });
 
       if (
-        first.error &&
-        (first.error.code === '42703' || /duty_schedule|42703/i.test(String(first.error.message || '')))
+        mid.error &&
+        (mid.error.code === '42703' || /duty_schedule|42703/i.test(String(mid.error.message || '')))
       ) {
         supportsDutyColumn = false;
       } else {
-        if (first.error) throw first.error;
-        rows = (first.data || []) as StaffMember[];
+        if (mid.error) throw mid.error;
+        rows = (mid.data || []) as StaffMember[];
+        resolved = true;
       }
     }
 
-    if (!supportsDutyColumn) {
+    if (!resolved) {
       const fallback = await supabase
         .from('staff')
         .select('id, name, role, created_at')
@@ -518,16 +629,30 @@ async function fetchStaffListQuery(): Promise<StaffMember[]> {
       rows = (fallback.data || []) as StaffMember[];
     }
 
-    for (const row of rows) {
+    const sanitized = sanitizeStaffRowsForViewer(rows, auth);
+    for (const row of sanitized) {
       if (row.duty_schedule && typeof row.duty_schedule === 'object' && Object.keys(row.duty_schedule).length > 0) {
         writeLocalDutySchedule(row.id, row.duty_schedule);
       }
+      const canPersistProfile = auth.isOwner || (auth.userId && row.id === auth.userId);
+      if (
+        canPersistProfile &&
+        (row.position ||
+          row.position_preset ||
+          (row.permissions && typeof row.permissions === 'object' && Object.keys(row.permissions).length > 0))
+      ) {
+        writeLocalStaffProfile(row.id, {
+          position: row.position ?? null,
+          position_preset: row.position_preset ?? null,
+          permissions: row.permissions ?? null,
+        });
+      }
     }
-    writeLocalJson('staff', rows);
-    return rows;
+    writeLocalJson('staff', sanitized);
+    return sanitized;
   } catch (err) {
     const cached = readLocalJson<StaffMember[]>('staff');
-    if (cached && isNetworkError(err)) return cached;
+    if (cached && isNetworkError(err)) return sanitizeStaffRowsForViewer(cached, auth);
     throw err;
   }
 }
@@ -562,7 +687,10 @@ export function useSettings() {
     queryKey: ['settings'],
     enabled: Boolean(user) && isSupabaseConfigured,
     staleTime: CATALOG_STALE_MS,
-    initialData: () => readLocalJson<AppSettings>('settings'),
+    initialData: () => {
+      const cached = readLocalJson<AppSettings>('settings');
+      return cached ? sanitizeSettingsForViewer(cached, getCachedAuthContext()) : undefined;
+    },
     initialDataUpdatedAt: 0,
     queryFn: fetchSettingsQuery,
   });
@@ -586,17 +714,39 @@ export function useStaffList() {
     queryKey: ['staff_list'],
     enabled: Boolean(user) && isSupabaseConfigured,
     staleTime: CATALOG_STALE_MS,
-    initialData: () => readLocalJson<StaffMember[]>('staff'),
+    initialData: () => {
+      const cached = readLocalJson<StaffMember[]>('staff');
+      return cached ? sanitizeStaffRowsForViewer(cached, getCachedAuthContext()) : undefined;
+    },
     initialDataUpdatedAt: 0,
     queryFn: fetchStaffListQuery,
   });
 }
 
+function useResolvedAccess() {
+  const { user, staff, isOwner, refreshProfile } = useAuth();
+  const { data: staffList = [] } = useStaffList();
+  const { data: settings } = useSettings();
+  return useMemo(() => {
+    const resolved = resolveCurrentPermissions(staff, staffList, settings);
+    return {
+      user,
+      staff,
+      refreshProfile,
+      staffList,
+      settings,
+      ...resolved,
+      isOwner: isOwner || resolved.isOwner,
+    };
+  }, [user, staff, isOwner, refreshProfile, staffList, settings]);
+}
+
 export function useProductCosts() {
-  const { isOwner } = useAuth();
+  const { isOwner, perms } = useResolvedAccess();
+  const canReadCosts = isOwner || perms.view_profit_loss || perms.manage_expenses || perms.manage_products;
   return useQuery({
     queryKey: ['product_costs'],
-    enabled: isOwner && isSupabaseConfigured,
+    enabled: canReadCosts && isSupabaseConfigured,
     staleTime: CATALOG_STALE_MS,
     initialData: () => readLocalJson<ProductCost[]>('product_costs'),
     initialDataUpdatedAt: 0,
@@ -621,10 +771,11 @@ export function useProductCosts() {
 }
 
 export function useOwnerSettings() {
-  const { isOwner } = useAuth();
+  const { isOwner, perms } = useResolvedAccess();
+  const canReadExpense = isOwner || perms.view_profit_loss || perms.manage_expenses;
   return useQuery({
     queryKey: ['owner_settings'],
-    enabled: isOwner && isSupabaseConfigured,
+    enabled: canReadExpense && isSupabaseConfigured,
     staleTime: CATALOG_STALE_MS,
     initialData: () => readLocalJson<OwnerSettings>('owner_settings'),
     initialDataUpdatedAt: 0,
@@ -734,8 +885,8 @@ export function getStableTodayEndIso(): string {
 }
 
 export function useAllCachedOrders(): Order[] {
-  const { user, isOwner } = useAuth();
-  return useOrdersMirror(user?.id || null, isOwner);
+  const { user, canViewAllOrders } = useResolvedAccess();
+  return useOrdersMirror(user?.id || null, canViewAllOrders);
 }
 
 const mirrorSyncInFlight = new Set<string>();
@@ -925,23 +1076,23 @@ export function getDefaultOrdersQueryKey(userId: string, isOwner: boolean) {
 }
 
 export function useOrdersInfinite(params: OrdersQueryParams) {
-  const { user, staff, isOwner } = useAuth();
+  const { user, staff, canViewAllOrders } = useResolvedAccess();
   const qc = useQueryClient();
   const userId = user?.id || '';
   const normalizedSearch = params.search.trim().toLowerCase();
-  const effectiveStaffFilter = isOwner ? params.staffFilter || 'all' : userId;
+  const effectiveStaffFilter = canViewAllOrders ? params.staffFilter || 'all' : userId;
   const isDefault =
     !normalizedSearch &&
     params.dateFilter === 'all' &&
     params.statusFilter === 'all' &&
     params.sourceFilter === 'all' &&
-    (!isOwner || effectiveStaffFilter === 'all');
+    (!canViewAllOrders || effectiveStaffFilter === 'all');
 
   return useInfiniteQuery({
     queryKey: [
       'orders',
       userId,
-      isOwner ? 'owner' : 'staff',
+      canViewAllOrders ? 'owner' : 'staff',
       normalizedSearch,
       params.dateFilter,
       params.statusFilter,
@@ -953,8 +1104,8 @@ export function useOrdersInfinite(params: OrdersQueryParams) {
     staleTime: 30_000,
     initialData: () => {
       if (!userId) return undefined;
-      const mirrorPool = getOrdersMirrorSnapshot(userId, isOwner);
-      const defKey = getDefaultOrdersQueryKey(userId, isOwner);
+      const mirrorPool = getOrdersMirrorSnapshot(userId, canViewAllOrders);
+      const defKey = getDefaultOrdersQueryKey(userId, canViewAllOrders);
       const defCached = qc.getQueryData<OrdersInfinite>([...defKey]);
       const basePool =
         mirrorPool.length > 0
@@ -973,7 +1124,7 @@ export function useOrdersInfinite(params: OrdersQueryParams) {
           sourceFilter: params.sourceFilter,
           staffFilter: effectiveStaffFilter,
         },
-        { userId, isOwner },
+        { userId, isOwner: canViewAllOrders },
       );
       if (isDefault && filtered.length === 0) return undefined;
       const pageItems = filtered.slice(0, PAGE_SIZE);
@@ -989,14 +1140,19 @@ export function useOrdersInfinite(params: OrdersQueryParams) {
     },
     initialDataUpdatedAt: 0,
     queryFn: ({ pageParam = 0 }) =>
-      fetchOrdersPage(params, pageParam, { userId, isOwner }),
+      fetchOrdersPage(params, pageParam, { userId, isOwner: canViewAllOrders }),
     getNextPageParam: (lastPage) => lastPage.nextPage,
   });
 }
 
 // Prefetch core catalog, default orders, full mirror, and analytics in parallel immediately on login/app open
-export function prefetchCriticalData(qc: QueryClient, userId: string, isOwner: boolean): void {
-  const scopeKey = `${userId}:${isOwner ? 'owner' : 'staff'}`;
+export function prefetchCriticalData(
+  qc: QueryClient,
+  userId: string,
+  canViewAllOrders: boolean,
+  canReadProfit = canViewAllOrders,
+): void {
+  const scopeKey = `${userId}:${canViewAllOrders ? 'owner' : 'staff'}:${canReadProfit ? 'pl' : 'nopl'}`;
   if (!isSupabaseConfigured || !userId || getPrefetchedScope() === scopeKey) return;
   setPrefetchedScope(scopeKey);
 
@@ -1020,16 +1176,16 @@ export function prefetchCriticalData(qc: QueryClient, userId: string, isOwner: b
     qc.prefetchQuery({ queryKey: ['saved_messages'], queryFn: fetchSavedMessagesQuery, staleTime: CATALOG_STALE_MS }),
     qc.prefetchQuery({ queryKey: ['staff_list'], queryFn: fetchStaffListQuery, staleTime: CATALOG_STALE_MS }),
     qc.prefetchInfiniteQuery({
-      queryKey: [...getDefaultOrdersQueryKey(userId, isOwner)],
+      queryKey: [...getDefaultOrdersQueryKey(userId, canViewAllOrders)],
       initialPageParam: 0,
       queryFn: ({ pageParam = 0 }) =>
-        fetchOrdersPage(defaultParams, Number(pageParam) || 0, { userId, isOwner }),
+        fetchOrdersPage(defaultParams, Number(pageParam) || 0, { userId, isOwner: canViewAllOrders }),
       getNextPageParam: (lastPage: { nextPage?: number }) => lastPage.nextPage,
       staleTime: 30_000,
     }),
-    syncFullOrdersMirror(userId, isOwner),
+    syncFullOrdersMirror(userId, canViewAllOrders),
     qc.prefetchQuery({
-      queryKey: ['sales_summary', userId, isOwner ? 'owner' : 'staff', monthStart, stableEnd],
+      queryKey: ['sales_summary', userId, canViewAllOrders ? 'owner' : 'staff', monthStart, stableEnd],
       queryFn: async () => {
         const { data, error } = await supabase.rpc('sales_summary', {
           p_from: monthStart,
@@ -1041,7 +1197,7 @@ export function prefetchCriticalData(qc: QueryClient, userId: string, isOwner: b
       staleTime: 60_000,
     }),
     qc.prefetchQuery({
-      queryKey: ['sales_summary', userId, isOwner ? 'owner' : 'staff', todayStart, stableEnd],
+      queryKey: ['sales_summary', userId, canViewAllOrders ? 'owner' : 'staff', todayStart, stableEnd],
       queryFn: async () => {
         const { data, error } = await supabase.rpc('sales_summary', {
           p_from: todayStart,
@@ -1054,7 +1210,7 @@ export function prefetchCriticalData(qc: QueryClient, userId: string, isOwner: b
     }),
   ];
 
-  if (isOwner) {
+  if (canReadProfit) {
     tasks.push(
       qc.prefetchQuery({
         queryKey: ['product_costs'],
@@ -1094,10 +1250,10 @@ export function prefetchCriticalData(qc: QueryClient, userId: string, isOwner: b
 
 // Non-looping reader of pending queue orders from syncSnapshot (role-scoped)
 export function usePendingQueueOrders() {
-  const { user, isOwner } = useAuth();
+  const { user, canViewAllOrders } = useResolvedAccess();
   const sync = useSyncStore();
   const all = sync.pendingOrders.map(pendingPayloadToOptimisticOrder);
-  const scoped = isOwner
+  const scoped = canViewAllOrders
     ? all
     : all.filter((o) => !o.created_by || (user?.id ? o.created_by === user.id : false));
   return {
@@ -1106,36 +1262,36 @@ export function usePendingQueueOrders() {
 }
 
 export function useFollowupOrders() {
-  const { user, staff, isOwner } = useAuth();
+  const { user, staff, canViewAllOrders } = useResolvedAccess();
   const userId = user?.id || '';
 
   return useQuery({
-    queryKey: ['followup_orders', userId, isOwner ? 'owner' : 'staff'],
+    queryKey: ['followup_orders', userId, canViewAllOrders ? 'owner' : 'staff'],
     enabled: Boolean(user && staff) && isSupabaseConfigured,
     staleTime: 60_000,
     initialData: () => {
       if (!userId) return undefined;
-      const snap = getOrdersMirrorSnapshot(userId, isOwner);
+      const snap = getOrdersMirrorSnapshot(userId, canViewAllOrders);
       if (!snap || snap.length === 0) return undefined;
       return snap.filter((o) => {
         const st = normalizeOrderStatus(o.status);
         return (
           !o.deleted_at &&
           (st === 'order_placed' || st === 'order_delivered' || st === 'order_completed') &&
-          (isOwner || o.created_by === userId)
+          (canViewAllOrders || o.created_by === userId)
         );
       });
     },
     initialDataUpdatedAt: 0,
     queryFn: async () => {
       const localFollowups = () => {
-        const snap = getOrdersMirrorSnapshot(userId, isOwner);
+        const snap = getOrdersMirrorSnapshot(userId, canViewAllOrders);
         return snap.filter((o) => {
           const st = normalizeOrderStatus(o.status);
           return (
             !o.deleted_at &&
             (st === 'order_placed' || st === 'order_delivered' || st === 'order_completed') &&
-            (isOwner || o.created_by === userId)
+            (canViewAllOrders || o.created_by === userId)
           );
         });
       };
@@ -1151,7 +1307,7 @@ export function useFollowupOrders() {
           .gte('created_at', cutoff)
           .order('created_at', { ascending: false })
           .limit(150);
-        if (!isOwner && userId) {
+        if (!canViewAllOrders && userId) {
           q = q.eq('created_by', userId);
         }
         return q;
@@ -1176,7 +1332,7 @@ export function useFollowupOrders() {
 }
 
 export function useOrderEvents(orderId?: string) {
-  const { user, staff, isOwner } = useAuth();
+  const { user, staff, canViewAllOrders } = useResolvedAccess();
   return useQuery({
     queryKey: ['order_events', orderId],
     enabled: Boolean(user && staff) && Boolean(orderId),
@@ -1204,7 +1360,7 @@ export function useOrderEvents(orderId?: string) {
       } catch (err) {
         if (isNetworkError(err)) {
           const mirrorOrder = user?.id
-            ? getOrdersMirrorSnapshot(user.id, isOwner).find((o) => o.id === orderId)
+            ? getOrdersMirrorSnapshot(user.id, canViewAllOrders).find((o) => o.id === orderId)
             : undefined;
           if (mirrorOrder) {
             return [
@@ -1234,23 +1390,23 @@ export function useOrderEvents(orderId?: string) {
 function buildLocalCustomerLookup(
   phone: string,
   userId?: string | null,
-  isOwner?: boolean,
+  canViewAllOrders?: boolean,
 ): CustomerLookupResult | undefined {
   const norm = normalizeBdPhone(phone);
   if (norm.length < 10 || !userId) return undefined;
 
-  const mirrorOrders = getOrdersMirrorSnapshot(userId, Boolean(isOwner));
+  const mirrorOrders = getOrdersMirrorSnapshot(userId, Boolean(canViewAllOrders));
   const combined = mergeOrdersWithPendingQueue(
     mirrorOrders,
     syncSnapshot.pendingOrders,
     userId,
-    Boolean(isOwner),
+    Boolean(canViewAllOrders),
   );
 
   const matched = combined.filter(
     (o) =>
       !o.deleted_at &&
-      (isOwner || o.created_by === userId) &&
+      (canViewAllOrders || o.created_by === userId) &&
       (o.phone_norm === norm || normalizeBdPhone(o.phone) === norm),
   );
   if (matched.length === 0) return undefined;
@@ -1288,7 +1444,7 @@ function buildLocalCustomerLookup(
 }
 
 export function useCustomerLookup(phone: string) {
-  const { user, staff, isOwner } = useAuth();
+  const { user, staff, canViewAllOrders } = useResolvedAccess();
   const [debouncedPhone, setDebouncedPhone] = useState(phone);
   useEffect(() => {
     const id = window.setTimeout(() => setDebouncedPhone(phone), 160);
@@ -1298,16 +1454,16 @@ export function useCustomerLookup(phone: string) {
   const norm = normalizeBdPhone(debouncedPhone);
   const digits = debouncedPhone.replace(/\D/g, '');
   const enabled = Boolean(user && staff) && (digits.length >= 10 || norm.length >= 10) && isSupabaseConfigured;
-  const localSnap = buildLocalCustomerLookup(phone, user?.id, isOwner);
+  const localSnap = buildLocalCustomerLookup(phone, user?.id, canViewAllOrders);
 
   return useQuery({
-    queryKey: ['customer_lookup', user?.id || '', isOwner ? 'owner' : 'staff', norm || digits],
+    queryKey: ['customer_lookup', user?.id || '', canViewAllOrders ? 'owner' : 'staff', norm || digits],
     enabled,
     staleTime: 30_000,
     placeholderData: localSnap,
     queryFn: async () => {
       const localRes = (): CustomerLookupResult =>
-        buildLocalCustomerLookup(debouncedPhone, user?.id, isOwner) || {
+        buildLocalCustomerLookup(debouncedPhone, user?.id, canViewAllOrders) || {
           found: false,
           phone_norm: norm,
           total_orders: 0,
@@ -1329,12 +1485,10 @@ export function useCustomerLookup(phone: string) {
 }
 
 export function useSalesSummary(pFrom: string | null, pTo: string | null) {
-  const { user, staff, isOwner } = useAuth();
+  const { user, staff, isOwner, canViewAllOrders, perms, staffList, settings } = useResolvedAccess();
   const userId = user?.id || '';
-  const mirrorOrders = useOrdersMirror(userId || null, isOwner);
+  const mirrorOrders = useOrdersMirror(userId || null, canViewAllOrders);
   const sync = useSyncStore();
-  const { data: settings } = useSettings();
-  const { data: staffList = [] } = useStaffList();
 
   const localSummary = useMemo(
     () =>
@@ -1344,18 +1498,30 @@ export function useSalesSummary(pFrom: string | null, pTo: string | null) {
         pFrom,
         pTo,
         userId,
-        isOwner,
+        isOwner: canViewAllOrders,
         teamSalesVisible: Boolean(settings?.team_sales_visible),
+        canViewTeamSales: isOwner || perms.view_team_sales,
         staffList,
       }),
-    [isOwner, mirrorOrders, pFrom, pTo, settings?.team_sales_visible, staffList, sync.pendingOrders, userId],
+    [
+      canViewAllOrders,
+      isOwner,
+      mirrorOrders,
+      pFrom,
+      pTo,
+      perms.view_team_sales,
+      settings?.team_sales_visible,
+      staffList,
+      sync.pendingOrders,
+      userId,
+    ],
   );
 
   const hasOfflinePending = sync.pendingOrdersCount > 0 || sync.pendingActionsCount > 0;
   const hasLocalOrders = mirrorOrders.length > 0 || sync.pendingOrders.length > 0;
 
   return useQuery({
-    queryKey: ['sales_summary', userId, isOwner ? 'owner' : 'staff', pFrom, pTo],
+    queryKey: ['sales_summary', userId, canViewAllOrders ? 'owner' : 'staff', pFrom, pTo],
     enabled: Boolean(user && staff) && isSupabaseConfigured,
     staleTime: 60_000,
     initialData: hasLocalOrders || !sync.online ? localSummary : undefined,
@@ -1399,9 +1565,9 @@ export function useSalesSummary(pFrom: string | null, pTo: string | null) {
 }
 
 export function useOrdersInRange(pFrom: string | null, pTo: string | null) {
-  const { user, staff, isOwner } = useAuth();
+  const { user, staff, canViewAllOrders } = useResolvedAccess();
   const userId = user?.id || '';
-  const mirrorOrders = useOrdersMirror(userId || null, isOwner);
+  const mirrorOrders = useOrdersMirror(userId || null, canViewAllOrders);
   const sync = useSyncStore();
 
   const localRanged = useMemo(() => {
@@ -1409,17 +1575,17 @@ export function useOrdersInRange(pFrom: string | null, pTo: string | null) {
       mirrorOrders,
       sync.pendingOrders,
       userId,
-      isOwner,
+      canViewAllOrders,
     );
     return filterOrdersByDateRange(
       applyPendingActionsToOrders(combined, sync.pendingActions),
       pFrom,
       pTo,
     );
-  }, [isOwner, mirrorOrders, pFrom, pTo, sync.pendingActions, sync.pendingOrders, userId]);
+  }, [canViewAllOrders, mirrorOrders, pFrom, pTo, sync.pendingActions, sync.pendingOrders, userId]);
 
   return useQuery({
-    queryKey: ['orders_range', userId, isOwner ? 'owner' : 'staff', pFrom, pTo],
+    queryKey: ['orders_range', userId, canViewAllOrders ? 'owner' : 'staff', pFrom, pTo],
     enabled: Boolean(user && staff) && isSupabaseConfigured,
     staleTime: 60_000,
     initialData: localRanged.length > 0 || !sync.online ? localRanged : undefined,
@@ -1434,7 +1600,7 @@ export function useOrdersInRange(pFrom: string | null, pTo: string | null) {
           .is('deleted_at', null)
           .order('created_at', { ascending: false })
           .limit(1500);
-        if (!isOwner && userId) {
+        if (!canViewAllOrders && userId) {
           q = q.eq('created_by', userId);
         }
         if (pFrom) q = q.gte('created_at', pFrom);
@@ -1453,7 +1619,7 @@ export function useOrdersInRange(pFrom: string | null, pTo: string | null) {
         if (error) throw error;
         const mapped = applyPendingActionsToOrders(mapOrderRows(data), syncSnapshot.pendingActions);
         if (userId && mapped.length > 0) {
-          mergePageIntoOrdersMirror(userId, isOwner, mapped);
+          mergePageIntoOrdersMirror(userId, canViewAllOrders, mapped);
         }
         return mapped;
       } catch (err) {
@@ -1465,12 +1631,12 @@ export function useOrdersInRange(pFrom: string | null, pTo: string | null) {
 }
 
 export function useProfitSummary(pFrom: string | null, pTo: string | null) {
-  const { user, isOwner } = useAuth();
+  const { user, isOwner, perms, canViewAllOrders, settings } = useResolvedAccess();
   const userId = user?.id || '';
-  const mirrorOrders = useOrdersMirror(userId || null, isOwner);
+  const canViewProfit = isOwner || perms.view_profit_loss;
+  const mirrorOrders = useOrdersMirror(userId || null, canViewAllOrders);
   const sync = useSyncStore();
   const { data: ownerSettings } = useOwnerSettings();
-  const { data: settings } = useSettings();
   const { data: productCosts = [] } = useProductCosts();
 
   const localProfit = useMemo(
@@ -1493,7 +1659,7 @@ export function useProfitSummary(pFrom: string | null, pTo: string | null) {
 
   return useQuery({
     queryKey: ['profit_summary', pFrom, pTo],
-    enabled: isOwner && isSupabaseConfigured,
+    enabled: canViewProfit && isSupabaseConfigured,
     staleTime: 60_000,
     initialData: hasLocalData || !sync.online ? localProfit : undefined,
     initialDataUpdatedAt: 0,
@@ -1990,6 +2156,7 @@ export function useUpdateOrder() {
         qc.invalidateQueries({ queryKey: ['orders_range'] });
         qc.invalidateQueries({ queryKey: ['sales_summary'] });
         qc.invalidateQueries({ queryKey: ['profit_summary'] });
+        qc.invalidateQueries({ queryKey: ['owner_activity_logs'] });
       }
     },
   });
@@ -2212,8 +2379,9 @@ export function useUpdateOrderStatus() {
         qc.invalidateQueries({ queryKey: ['followup_orders'] });
         qc.invalidateQueries({ queryKey: ['order_events', vars.orderId] });
         qc.invalidateQueries({ queryKey: ['orders_range'] });
-      qc.invalidateQueries({ queryKey: ['sales_summary'] });
+        qc.invalidateQueries({ queryKey: ['sales_summary'] });
         qc.invalidateQueries({ queryKey: ['profit_summary'] });
+        qc.invalidateQueries({ queryKey: ['owner_activity_logs'] });
       }
     },
   });
@@ -2658,7 +2826,8 @@ export function useUpdateOrderPayment() {
 
 export function useUpdateStaffDutySchedule() {
   const qc = useQueryClient();
-  const { user, isOwner, refreshProfile } = useAuth();
+  const { user, isOwner, perms, refreshProfile } = useResolvedAccess();
+  const canManageTeamDuty = isOwner || perms.manage_team_duty;
 
   return useMutation({
     onMutate: async (params: { staffId?: string; schedule: DutySchedule }) => {
@@ -2698,6 +2867,9 @@ export function useUpdateStaffDutySchedule() {
     mutationFn: async (params: { staffId?: string; schedule: DutySchedule }) => {
       const targetId = params.staffId || user?.id || '';
       if (!targetId) throw new Error('Staff ID is missing');
+      if (targetId !== user?.id && !canManageTeamDuty) {
+        throw new Error('আপনার সহকর্মীর ডিউটি শিফট পরিবর্তনের অনুমতি নেই');
+      }
       const stamped: DutySchedule = {
         ...params.schedule,
         updatedAt: new Date().toISOString(),
@@ -2779,8 +2951,174 @@ export function useUpdateStaffDutySchedule() {
     onSuccess: (_res, vars) => {
       if (navigator.onLine) {
         qc.invalidateQueries({ queryKey: ['staff_list'] });
+        qc.invalidateQueries({ queryKey: ['owner_activity_logs'] });
         if (isOwner) qc.invalidateQueries({ queryKey: ['settings'] });
         if (!vars.staffId || vars.staffId === user?.id) {
+          void refreshProfile();
+        }
+      }
+    },
+  });
+}
+
+export function useUpdateStaffAccess() {
+  const qc = useQueryClient();
+  const { user, isOwner, refreshProfile } = useAuth();
+
+  return useMutation({
+    onMutate: async (params: {
+      staffId: string;
+      position: string | null;
+      positionPreset: PositionPresetId;
+      permissions: Partial<StaffPermissions>;
+    }) => {
+      const nowIso = new Date().toISOString();
+      writeLocalStaffProfile(params.staffId, {
+        position: params.position,
+        position_preset: params.positionPreset,
+        permissions: params.permissions,
+        updatedAt: nowIso,
+      });
+
+      qc.setQueryData<StaffMember[]>(['staff_list'], (old) => {
+        if (!old) return old;
+        const next = old.map((s) =>
+          s.id === params.staffId
+            ? {
+                ...s,
+                position: params.position,
+                position_preset: params.positionPreset,
+                permissions: params.permissions,
+              }
+            : s,
+        );
+        writeLocalJson('staff', next);
+        return next;
+      });
+
+      qc.setQueryData<StaffMember[] | null>(['team_admin_list'], (old) => {
+        if (!old) return old;
+        return old.map((s) =>
+          s.id === params.staffId
+            ? {
+                ...s,
+                position: params.position,
+                position_preset: params.positionPreset,
+                permissions: params.permissions,
+              }
+            : s,
+        );
+      });
+
+      qc.setQueryData<AppSettings>(['settings'], (old) => {
+        if (!old) return old;
+        const next: AppSettings = {
+          ...old,
+          company: {
+            ...old.company,
+            staff_profiles: {
+              ...(old.company?.staff_profiles || {}),
+              [params.staffId]: {
+                position: params.position,
+                position_preset: params.positionPreset,
+                permissions: params.permissions,
+                updatedAt: nowIso,
+              },
+            },
+          },
+        };
+        writeLocalJson('settings', next);
+        return next;
+      });
+
+      return { nowIso };
+    },
+    mutationFn: async (params: {
+      staffId: string;
+      position: string | null;
+      positionPreset: PositionPresetId;
+      permissions: Partial<StaffPermissions>;
+    }) => {
+      if (!isOwner) throw new Error('Only owner can manage staff positions and permissions');
+      const nowIso = new Date().toISOString();
+      const curSettings = qc.getQueryData<AppSettings>(['settings']);
+      const baseCompany = curSettings?.company || {
+        name: 'SheVeils',
+        address: 'Dhaka, Bangladesh',
+        phone: '',
+      };
+
+      const queueOfflineAccess = async () => {
+        await enqueuePendingAppAction({
+          id: `app-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          type: 'update_staff_access',
+          staffId: params.staffId,
+          position: params.position,
+          positionPreset: params.positionPreset,
+          permissions: params.permissions,
+          baseCompany,
+          createdAt: nowIso,
+        });
+        await refreshPendingQueueStats();
+        return { ...params, syncedToDb: false };
+      };
+
+      if (!isSupabaseConfigured || !navigator.onLine) {
+        return queueOfflineAccess();
+      }
+
+      try {
+        const { error: rpcErr } = await supabase.rpc('update_staff_access', {
+          p_staff_id: params.staffId,
+          p_position: params.position,
+          p_position_preset: params.positionPreset,
+          p_permissions: params.permissions,
+        });
+        let synced = !rpcErr;
+
+        // Dual-sync via settings.company.staff_profiles for live sync even before SQL 010 is executed
+        const { error: settingsErr } = await supabase
+          .from('settings')
+          .update({
+            company: {
+              ...baseCompany,
+              staff_profiles: {
+                ...(baseCompany.staff_profiles || {}),
+                [params.staffId]: {
+                  position: params.position,
+                  position_preset: params.positionPreset,
+                  permissions: params.permissions,
+                  updatedAt: nowIso,
+                },
+              },
+            },
+          })
+          .eq('id', 1);
+        if (!settingsErr) synced = true;
+
+        if (rpcErr && !synced) {
+          if (isNetworkError(rpcErr)) return queueOfflineAccess();
+          const msg = String(rpcErr.message || '');
+          const isMissingMig =
+            rpcErr.code === '42883' ||
+            rpcErr.code === '42703' ||
+            /update_staff_access|position|permissions|does not exist|Could not find/i.test(msg);
+          if (!isMissingMig) throw new Error(msg);
+        }
+
+        return { ...params, syncedToDb: synced };
+      } catch (err) {
+        if (isNetworkError(err)) return queueOfflineAccess();
+        throw err;
+      }
+    },
+    onSuccess: (_res, vars) => {
+      if (navigator.onLine) {
+        qc.invalidateQueries({ queryKey: ['staff_list'] });
+        qc.invalidateQueries({ queryKey: ['team_admin_list'] });
+        qc.invalidateQueries({ queryKey: ['settings'] });
+        qc.invalidateQueries({ queryKey: ['owner_activity_logs'] });
+        if (vars.staffId === user?.id) {
           void refreshProfile();
         }
       }
@@ -2876,6 +3214,70 @@ export function useMergeAndRemoveStaff() {
       qc.invalidateQueries({ queryKey: ['orders'] });
       qc.invalidateQueries({ queryKey: ['orders_range'] });
       qc.invalidateQueries({ queryKey: ['sales_summary'] });
+      qc.invalidateQueries({ queryKey: ['owner_activity_logs'] });
+    },
+  });
+}
+
+export function useOwnerActivityLogs(limit = 60) {
+  const { user, isOwner } = useAuth();
+  return useQuery<OwnerActivityLog[]>({
+    queryKey: ['owner_activity_logs', limit],
+    enabled: Boolean(user) && isOwner && isSupabaseConfigured,
+    staleTime: 30_000,
+    queryFn: async () => {
+      if (!navigator.onLine) {
+        const cached = readLocalJson<OwnerActivityLog[]>('owner_activity_logs');
+        if (cached) return cached;
+      }
+      try {
+        const { data, error } = await supabase.rpc('get_owner_activity_logs', {
+          p_limit: limit,
+        });
+        if (!error && Array.isArray(data)) {
+          const rows = data as OwnerActivityLog[];
+          writeLocalJson('owner_activity_logs', rows);
+          return rows;
+        }
+        if (error) {
+          const msg = String(error.message || '');
+          const missingRpc =
+            error.code === '42883' ||
+            /get_owner_activity_logs|Could not find the function|does not exist/i.test(msg);
+          if (!missingRpc) throw new Error(msg);
+        }
+
+        // Pre-011 fallback from order_events
+        const { data: evRows, error: evErr } = await supabase
+          .from('order_events')
+          .select('id, order_id, staff_id, action, detail, created_at, orders(order_no, name)')
+          .order('created_at', { ascending: false })
+          .limit(limit);
+        if (evErr) throw evErr;
+
+        const staffMap = getCachedStaffMap();
+        const mapped: OwnerActivityLog[] = (evRows || []).map((row) => {
+          const r = row as Record<string, unknown>;
+          const ord = (r.orders as { order_no?: number; name?: string } | null) || null;
+          const sid = typeof r.staff_id === 'string' ? r.staff_id : null;
+          return {
+            id: `order-${String(r.id)}`,
+            category: 'order',
+            action: String(r.action || 'updated'),
+            actor_name: (sid && staffMap.get(sid)) || 'System',
+            target_name: ord?.name || null,
+            order_no: ord?.order_no ?? null,
+            detail: (r.detail as Record<string, unknown> | null) || {},
+            created_at: String(r.created_at || ''),
+          };
+        });
+        writeLocalJson('owner_activity_logs', mapped);
+        return mapped;
+      } catch (err) {
+        const cached = readLocalJson<OwnerActivityLog[]>('owner_activity_logs');
+        if (cached && isNetworkError(err)) return cached;
+        throw err;
+      }
     },
   });
 }
@@ -2893,7 +3295,9 @@ export async function triggerSyncNow(): Promise<void> {
 }
 
 export function useRealtimeAndOfflineSync() {
-  const { user, staff, isOwner, refreshProfile } = useAuth();
+  const { user, staff, isOwner, canViewAllOrders, perms } = useResolvedAccess();
+  const { refreshProfile } = useAuth();
+  const canReadProfit = isOwner || perms.view_profit_loss || perms.manage_expenses;
   const qc = useQueryClient();
   const { showToast } = useToast();
   const { t } = useI18n();
@@ -2913,7 +3317,7 @@ export function useRealtimeAndOfflineSync() {
       lastError: totalFailed > 0 ? `${totalFailed} pending failed` : null,
     });
     if (ordersRes.syncedCount + actionsRes.syncedCount > 0) {
-      await syncFullOrdersMirror(user.id, isOwner);
+      await syncFullOrdersMirror(user.id, canViewAllOrders);
       qc.invalidateQueries({ queryKey: ['orders'] });
       qc.invalidateQueries({ queryKey: ['followup_orders'] });
       qc.invalidateQueries({ queryKey: ['order_events'] });
@@ -2933,11 +3337,12 @@ export function useRealtimeAndOfflineSync() {
     }
     if (appRes.touchedDomains.has('staff')) {
       qc.invalidateQueries({ queryKey: ['staff_list'] });
+      qc.invalidateQueries({ queryKey: ['team_admin_list'] });
     }
     if (totalSynced > 0 && appRes.touchedDomains.size === 0) {
       qc.invalidateQueries({ queryKey: ['orders'] });
     }
-  }, [isOwner, qc, staff, user]);
+  }, [canViewAllOrders, qc, staff, user]);
 
   useEffect(() => {
     activeSyncFn = syncNow;
@@ -2948,9 +3353,9 @@ export function useRealtimeAndOfflineSync() {
 
   useEffect(() => {
     if (user && staff && isSupabaseConfigured) {
-      prefetchCriticalData(qc, user.id, isOwner);
+      prefetchCriticalData(qc, user.id, canViewAllOrders, canReadProfit);
     }
-  }, [isOwner, qc, staff, user]);
+  }, [canReadProfit, canViewAllOrders, qc, staff, user]);
 
   useEffect(() => {
     refreshPendingQueueStats();
@@ -2987,7 +3392,7 @@ export function useRealtimeAndOfflineSync() {
         qc.invalidateQueries({ queryKey: ['orders'] });
         qc.invalidateQueries({ queryKey: ['followup_orders'] });
         qc.invalidateQueries({ queryKey: ['orders_range'] });
-      qc.invalidateQueries({ queryKey: ['sales_summary'] });
+        qc.invalidateQueries({ queryKey: ['sales_summary'] });
         qc.invalidateQueries({ queryKey: ['profit_summary'] });
       }, 180);
     };
@@ -3004,15 +3409,14 @@ export function useRealtimeAndOfflineSync() {
           const actorId = (newRow?.updated_by || newRow?.created_by) as string | undefined;
           const orderNo = (newRow?.order_no as number | undefined) || 0;
 
-          // Staff members only react to their own orders
-          if (!isOwner && createdBy && createdBy !== user.id) {
+          if (!canViewAllOrders && createdBy && createdBy !== user.id) {
             return;
           }
 
           scheduleInvalidation();
           updateSyncSnapshot({ lastSyncedAt: new Date().toISOString() });
 
-          if (isOwner && actorId && actorId !== user.id && orderNo > 0) {
+          if (canViewAllOrders && actorId && actorId !== user.id && orderNo > 0) {
             const staffMap = getCachedStaffMap();
             const staffName = staffMap.get(actorId) || 'Teammate';
             if (payload.eventType === 'INSERT') {
@@ -3055,7 +3459,7 @@ export function useRealtimeAndOfflineSync() {
       }
       supabase.removeChannel(channel);
     };
-  }, [isOwner, qc, refreshProfile, showToast, staff, t, user]);
+  }, [canViewAllOrders, qc, refreshProfile, showToast, staff, t, user]);
 
   return { syncNow };
 }

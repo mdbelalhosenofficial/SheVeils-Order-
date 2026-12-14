@@ -7,6 +7,7 @@ import {
 } from './format';
 import { saveTextFileNativeOrWeb } from './native';
 import { getOrderStatusLabel, normalizeOrderStatus } from './orderStatus';
+import { maskPhoneNumber } from './permissions';
 import type { Order } from '@/types';
 
 /**
@@ -22,6 +23,7 @@ export function formatCsvPhoneFormula(phone: string | null | undefined): string 
 export async function exportOrdersCSV(
   orders: Order[],
   filename = `sheveils_orders_${Date.now()}.csv`,
+  maskPhone = false,
 ): Promise<'shared' | 'downloaded'> {
   const headers = [
     'Order ID',
@@ -59,7 +61,7 @@ export async function exportOrdersCSV(
       o.order_no > 0 ? `#${o.order_no}` : 'Queued',
       formatDateTime(o.created_at, 'en'),
       o.name,
-      formatCsvPhoneFormula(o.phone),
+      maskPhone ? maskPhoneNumber(o.phone) : formatCsvPhoneFormula(o.phone),
       o.address,
       zone,
       productCodes,
@@ -94,6 +96,7 @@ export async function exportOrdersCSV(
 export async function exportFullBackup(
   isOwner: boolean,
   format: 'json' | 'csv',
+  maskPhone = false,
 ): Promise<'shared' | 'downloaded'> {
   const allOrders: Order[] = [];
   let from = 0;
@@ -138,6 +141,8 @@ export async function exportFullBackup(
 
       allOrders.push({
         ...(row as Order),
+        phone: maskPhone ? maskPhoneNumber(String(r.phone || '')) : String(r.phone || ''),
+        phone_norm: maskPhone ? undefined : (r.phone_norm as string | undefined),
         status: normalizeOrderStatus(r.status),
         advance_amount: advAmount,
         original_advance: originalAdvance,
@@ -155,6 +160,7 @@ export async function exportFullBackup(
     return exportOrdersCSV(
       allOrders.filter((o) => !o.deleted_at),
       `sheveils_orders_${new Date().toISOString().slice(0, 10)}.csv`,
+      maskPhone,
     );
   }
 
@@ -166,12 +172,24 @@ export async function exportFullBackup(
       supabase.from('saved_messages').select('*').order('sort'),
     ]);
 
+  let safeSettings: unknown = settings || null;
+  if (!isOwner && settings && typeof settings === 'object') {
+    const comp = (settings as { company?: Record<string, unknown> }).company;
+    if (comp && typeof comp === 'object') {
+      const { staff_profiles: _omittedProfiles, ...restComp } = comp;
+      safeSettings = {
+        ...(settings as Record<string, unknown>),
+        company: restComp,
+      };
+    }
+  }
+
   const backup: Record<string, unknown> = {
     exported_at: new Date().toISOString(),
     orders: allOrders,
     products: products || [],
     sizes: sizes || [],
-    settings: settings || null,
+    settings: safeSettings,
     saved_messages: savedMessages || [],
   };
 

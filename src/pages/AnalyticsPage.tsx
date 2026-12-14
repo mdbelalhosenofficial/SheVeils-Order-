@@ -1,9 +1,7 @@
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { motion } from 'motion/react';
 import {
   ChevronDown,
-  ChevronLeft,
   ChevronRight,
   ChevronUp,
   Clock,
@@ -18,6 +16,7 @@ import {
 } from 'lucide-react';
 import { useI18n } from '@/i18n';
 import { useAuth } from '@/hooks/useAuth';
+import { usePermissions } from '@/hooks/usePermissions';
 import { triggerHaptic } from '@/lib/haptics';
 import {
   filterOrdersLocally,
@@ -48,7 +47,6 @@ const ExpenseManagerPanel = lazy(() =>
 );
 
 type PeriodKind = 'today' | 'week' | 'month' | 'year' | 'all' | 'custom';
-const PERIOD_ORDER: PeriodKind[] = ['today', 'week', 'month', 'year', 'all', 'custom'];
 
 function getPeriodRange(kind: PeriodKind, customFrom: string, customTo: string) {
   const now = new Date();
@@ -79,31 +77,42 @@ function getPeriodRange(kind: PeriodKind, customFrom: string, customTo: string) 
 
 export const AnalyticsPage: React.FC = () => {
   const { lang, t } = useI18n();
-  const { user, staff, isOwner } = useAuth();
+  const { user, staff } = useAuth();
+  const { perms, canViewAllOrders, isOwner } = usePermissions();
+  const canViewAnalytics = isOwner || perms.view_analytics;
+  const canSeeTeamSales = isOwner || perms.view_team_sales;
+  const canViewProfit = isOwner || perms.view_profit_loss;
+  const canManageExpenses = isOwner || perms.manage_expenses;
   const navigate = useNavigate();
 
   const [period, setPeriod] = useState<PeriodKind>('month');
-  const [periodDir, setPeriodDir] = useState<1 | -1>(1);
   const [customFrom, setCustomFrom] = useState(() => getDhakaTodayStr());
   const [customTo, setCustomTo] = useState(() => getDhakaTodayStr());
   const [expandedProduct, setExpandedProduct] = useState<string | null>(null);
   const [drilldown, setDrilldown] = useState<AnalyticsDrilldownTarget | null>(null);
   const [detailOrder, setDetailOrder] = useState<Order | null>(null);
   const periodChipRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const periodScrollRef = useRef<HTMLDivElement | null>(null);
+  const periodChangedRef = useRef(false);
 
   const selectPeriod = useCallback(
-    (next: PeriodKind, explicitDir?: 1 | -1) => {
-      const curIdx = PERIOD_ORDER.indexOf(period);
-      const nextIdx = PERIOD_ORDER.indexOf(next);
-      setPeriodDir(explicitDir ?? (nextIdx >= curIdx ? 1 : -1));
+    (next: PeriodKind) => {
+      if (next === period) return;
+      periodChangedRef.current = true;
       setPeriod(next);
     },
     [period],
   );
 
   useEffect(() => {
+    const container = periodScrollRef.current;
     const el = periodChipRefs.current[period];
-    el?.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+    if (!container || !el) return;
+    const targetLeft = el.offsetLeft - container.clientWidth / 2 + el.offsetWidth / 2;
+    container.scrollTo({
+      left: Math.max(0, targetLeft),
+      behavior: periodChangedRef.current ? 'smooth' : 'auto',
+    });
   }, [period]);
 
   const { pFrom, pTo } = useMemo(
@@ -176,14 +185,14 @@ export const AnalyticsPage: React.FC = () => {
     const scoped = filterOrdersLocally(
       Array.from(byId.values()),
       { search: '', dateFilter: 'all', statusFilter: 'all', sourceFilter: 'all' },
-      { userId, isOwner },
+      { userId, isOwner: canViewAllOrders },
     );
     return scoped.map((o) =>
       o.created_by_name || !o.created_by
         ? o
         : { ...o, created_by_name: staffNameMap.get(o.created_by) || o.created_by_name },
     );
-  }, [allCachedOrders, isOwner, queueOrders, rangeOrdersData, staffNameMap, user?.id]);
+  }, [allCachedOrders, canViewAllOrders, queueOrders, rangeOrdersData, staffNameMap, user?.id]);
 
   const rangedOrders = useMemo(() => {
     const fromMs = pFrom ? new Date(pFrom).getTime() : null;
@@ -212,19 +221,19 @@ export const AnalyticsPage: React.FC = () => {
     if (!sales) return null;
     return buildAutoAdGuide({
       sales,
-      profit: isOwner ? profit : null,
+      profit: canViewProfit ? profit : null,
       orders: ordersPool,
       pFrom,
       pTo,
       lang,
     });
-  }, [isOwner, lang, ordersPool, pFrom, pTo, profit, sales]);
+  }, [canViewProfit, lang, ordersPool, pFrom, pTo, profit, sales]);
 
   const trackedExpensesTotal = useMemo(() => {
-    if (!isOwner) return 0;
+    if (!canViewProfit) return 0;
     const filtered = filterExpensesByRange(ownerSettings?.expense?.entries, pFrom, pTo);
     return filtered.reduce((sum, item) => sum + (Number(item.amount) || 0), 0);
-  }, [isOwner, ownerSettings, pFrom, pTo]);
+  }, [canViewProfit, ownerSettings, pFrom, pTo]);
 
   const adjustedTotalExpense = (profit?.total_expense || 0) + trackedExpensesTotal;
   const adjustedNetProfit = (profit?.net_profit || 0) - trackedExpensesTotal;
@@ -234,9 +243,41 @@ export const AnalyticsPage: React.FC = () => {
     return Math.max(1, ...arr.map((d) => Number(d.revenue) || 0));
   }, [sales]);
 
+  const visibleStaffSales = useMemo(() => {
+    const rows = sales?.by_staff || [];
+    if (canSeeTeamSales) return rows;
+    if (!user?.id) return [];
+    return rows.filter((r) => r.staff_id === user.id);
+  }, [canSeeTeamSales, sales?.by_staff, user?.id]);
+
+  if (!canViewAnalytics) {
+    return (
+      <div className="glass-panel rounded-3xl p-7 text-center space-y-3 my-4">
+        <div className="w-12 h-12 rounded-2xl bg-[var(--primary)]/12 text-[var(--primary)] flex items-center justify-center mx-auto">
+          <Lock className="w-6 h-6" />
+        </div>
+        <h2 className="text-base font-extrabold text-[var(--text)]">
+          {lang === 'bn' ? 'অ্যানালিটিক্স দেখার অনুমতি নেই' : 'Analytics Access Restricted'}
+        </h2>
+        <p className="text-xs text-[var(--text-soft)] max-w-sm mx-auto">
+          {lang === 'bn'
+            ? 'এই অ্যাকাউন্টের জন্য অ্যানালিটিক্স ও সেলস রিপোর্ট সীমিত রাখা হয়েছে।'
+            : 'Analytics and sales reports are restricted for this account.'}
+        </p>
+        <button
+          type="button"
+          onClick={() => navigate('/')}
+          className="px-5 py-2.5 rounded-full bg-[var(--primary)] text-white text-xs font-bold cursor-pointer tactile"
+        >
+          {lang === 'bn' ? 'হোমে ফিরে যান' : 'Back to Home'}
+        </button>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-3 pb-4">
-      {!isOwner && (
+      {!canViewAllOrders && (
         <div className="glass-panel rounded-2xl px-3.5 py-2.5 flex items-center gap-2 text-xs font-semibold text-[var(--text-soft)]">
           <Lock className="w-3.5 h-3.5 text-[var(--primary)] shrink-0" />
           <span>
@@ -247,72 +288,41 @@ export const AnalyticsPage: React.FC = () => {
         </div>
       )}
 
-      {/* Smart Period Selector */}
-      <div data-no-swipe="true" className="glass-panel rounded-3xl p-2.5 space-y-2.5">
-        <div className="flex items-center gap-1">
-          <button
-            type="button"
-            disabled={PERIOD_ORDER.indexOf(period) <= 0}
-            onClick={() => {
-              const idx = PERIOD_ORDER.indexOf(period);
-              if (idx > 0) {
+      {/* Smart Period Selector (Direct Horizontal Touch-Scroll) */}
+      <div data-no-swipe="true" className="glass-panel rounded-3xl p-2 space-y-2.5">
+        <div
+          ref={periodScrollRef}
+          className="flex items-center gap-1.5 overflow-x-auto no-scrollbar touch-pan-x py-0.5 px-0.5"
+        >
+          {(
+            [
+              ['today', t('today')],
+              ['week', t('last_7_days')],
+              ['month', t('this_month')],
+              ['year', t('this_year')],
+              ['all', t('all_orders')],
+              ['custom', t('custom_range')],
+            ] as Array<[PeriodKind, string]>
+          ).map(([k, label]) => (
+            <button
+              key={k}
+              ref={(el) => {
+                periodChipRefs.current[k] = el;
+              }}
+              type="button"
+              onClick={() => {
                 triggerHaptic('light');
-                selectPeriod(PERIOD_ORDER[idx - 1], -1);
-              }
-            }}
-            aria-label={lang === 'bn' ? 'আগের সময়কাল' : 'Previous period'}
-            className="w-8 h-8 rounded-xl glass-sub flex items-center justify-center text-[var(--text-soft)] hover:text-[var(--text)] cursor-pointer tactile shrink-0 disabled:opacity-30 disabled:pointer-events-none"
-          >
-            <ChevronLeft className="w-4 h-4" />
-          </button>
-
-          <div className="flex-1 flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5 px-0.5">
-            {(
-              [
-                ['today', t('today')],
-                ['week', t('last_7_days')],
-                ['month', t('this_month')],
-                ['year', t('this_year')],
-                ['all', t('all_orders')],
-                ['custom', t('custom_range')],
-              ] as Array<[PeriodKind, string]>
-            ).map(([k, label]) => (
-              <button
-                key={k}
-                ref={(el) => {
-                  periodChipRefs.current[k] = el;
-                }}
-                type="button"
-                onClick={() => {
-                  triggerHaptic('light');
-                  selectPeriod(k);
-                }}
-                className={`px-3 py-1.5 rounded-full border text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer tactile transition-all ${
-                  period === k
-                    ? 'bg-[var(--primary)] text-white border-[var(--primary)] shadow-sm ring-2 ring-[var(--primary)]/20'
-                    : 'bg-white/85 dark:bg-slate-800/75 border-slate-200/90 dark:border-slate-700/80 text-[var(--text-soft)] hover:text-[var(--text)]'
-                }`}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-
-          <button
-            type="button"
-            disabled={PERIOD_ORDER.indexOf(period) >= PERIOD_ORDER.length - 1}
-            onClick={() => {
-              const idx = PERIOD_ORDER.indexOf(period);
-              if (idx < PERIOD_ORDER.length - 1) {
-                triggerHaptic('light');
-                selectPeriod(PERIOD_ORDER[idx + 1], 1);
-              }
-            }}
-            aria-label={lang === 'bn' ? 'পরের সময়কাল' : 'Next period'}
-            className="w-8 h-8 rounded-xl glass-sub flex items-center justify-center text-[var(--text-soft)] hover:text-[var(--text)] cursor-pointer tactile shrink-0 disabled:opacity-30 disabled:pointer-events-none"
-          >
-            <ChevronRight className="w-4 h-4" />
-          </button>
+                selectPeriod(k);
+              }}
+              className={`px-3.5 py-1.5 rounded-full border text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer ${
+                period === k
+                  ? 'bg-[var(--primary)] text-white border-[var(--primary)] shadow-sm ring-2 ring-[var(--primary)]/20'
+                  : 'bg-white/85 dark:bg-slate-800/75 border-slate-200/90 dark:border-slate-700/80 text-[var(--text-soft)] hover:text-[var(--text)]'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
         </div>
 
         {period === 'custom' && (
@@ -333,16 +343,10 @@ export const AnalyticsPage: React.FC = () => {
         )}
       </div>
 
-      {/* Staff & Owner Sales Analytics (Directional Slide on Period Change) */}
-      <motion.div
-        key={period}
-        initial={{ x: periodDir * 14, opacity: 0.92 }}
-        animate={{ x: 0, opacity: 1 }}
-        transition={{ duration: 0.12, ease: [0.22, 1, 0.36, 1] }}
-        className="space-y-3"
-      >
+      {/* Staff & Owner Sales Analytics (0ms Instant Update) */}
+      <div className="space-y-3">
       {salesLoading && !sales ? (
-        <div className="h-44 rounded-3xl glass-card animate-pulse" />
+        <div className="h-44 rounded-3xl glass-card" />
       ) : salesError && !sales ? (
         <div className="glass-panel border-red-500/30 rounded-3xl p-6 text-center space-y-2.5">
           <div className="text-sm font-bold text-[var(--danger)]">
@@ -501,15 +505,18 @@ export const AnalyticsPage: React.FC = () => {
               {t('staff_sales')}
             </h2>
 
-            {!isOwner && (
-              <div className="text-[11px] text-[var(--text-soft)] glass-sub rounded-xl px-3 py-1.5">
-                {lang === 'bn'
-                  ? 'শুধু আপনার নিজের বিক্রির হিসাব দেখানো হচ্ছে'
-                  : 'Showing your own sales only'}
+            {!canSeeTeamSales && (
+              <div className="text-[11px] text-[var(--text-soft)] glass-sub rounded-xl px-3 py-1.5 flex items-center gap-1.5">
+                <Lock className="w-3 h-3 text-[var(--primary)] shrink-0" />
+                <span>
+                  {lang === 'bn'
+                    ? 'শুধু আপনার নিজের বিক্রির হিসাব দেখানো হচ্ছে'
+                    : 'Showing your own sales only'}
+                </span>
               </div>
             )}
 
-            {sales.by_staff.length === 0 ? (
+            {visibleStaffSales.length === 0 ? (
               <div className="text-xs text-[var(--text-soft)] py-2">{t('no_orders')}</div>
             ) : (
               <div className="overflow-x-auto">
@@ -528,7 +535,7 @@ export const AnalyticsPage: React.FC = () => {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[var(--border-subtle)] tabular-nums">
-                    {sales.by_staff.map((row, idx) => (
+                    {visibleStaffSales.map((row, idx) => (
                       <tr
                         key={row.staff_id || idx}
                         onClick={() =>
@@ -538,7 +545,7 @@ export const AnalyticsPage: React.FC = () => {
                             staffName: row.staff_name || 'System',
                           })
                         }
-                        className="cursor-pointer hover:bg-[var(--surface-2)]/70 transition-colors"
+                        className="cursor-pointer hover:bg-[var(--surface-2)]/70"
                       >
                         <td className="py-2.5 pr-2 font-bold text-[var(--text)]">
                           <span className="inline-flex items-center gap-1">
@@ -698,7 +705,7 @@ export const AnalyticsPage: React.FC = () => {
                       key={dayRow.day}
                       type="button"
                       onClick={() => openDrilldown({ kind: 'day', day: dayRow.day })}
-                      className="w-full p-1.5 rounded-xl hover:bg-[var(--surface-2)] space-y-1 text-[11px] tabular-nums text-left cursor-pointer transition-colors"
+                      className="w-full p-1.5 rounded-xl hover:bg-[var(--surface-2)] space-y-1 text-[11px] tabular-nums text-left cursor-pointer"
                     >
                       <div className="flex justify-between font-semibold">
                         <span className="text-[var(--text-soft)]">
@@ -797,8 +804,8 @@ export const AnalyticsPage: React.FC = () => {
         </>
       )}
 
-      {/* OWNER-ONLY Profit & Loss Section */}
-      {isOwner && (
+      {/* Authorized Profit & Loss Section */}
+      {canViewProfit && (
         <section className="glass-panel border-2 border-[var(--primary)]/25 rounded-3xl p-3.5 space-y-3">
           <div className="flex items-center justify-between gap-2">
             <h2 className="text-xs font-extrabold text-[var(--primary)] flex items-center gap-1.5">
@@ -812,7 +819,7 @@ export const AnalyticsPage: React.FC = () => {
           </p>
 
           {profitLoading && !profit ? (
-            <div className="h-32 rounded-2xl glass-sub animate-pulse" />
+            <div className="h-32 rounded-2xl glass-sub" />
           ) : !profit ? null : (
             <>
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs">
@@ -951,16 +958,27 @@ export const AnalyticsPage: React.FC = () => {
                 </button>
               </div>
 
-              <div className="pt-3 border-t border-[var(--border-subtle)]">
-                <Suspense fallback={null}>
-                  <ExpenseManagerPanel pFrom={pFrom} pTo={pTo} compact />
-                </Suspense>
-              </div>
+              {canManageExpenses ? (
+                <div className="pt-3 border-t border-[var(--border-subtle)]">
+                  <Suspense fallback={null}>
+                    <ExpenseManagerPanel pFrom={pFrom} pTo={pTo} compact />
+                  </Suspense>
+                </div>
+              ) : (
+                <div className="pt-2 border-t border-[var(--border-subtle)] flex items-center gap-1.5 text-[11px] font-semibold text-[var(--text-soft)]">
+                  <Lock className="w-3 h-3 text-[var(--primary)] shrink-0" />
+                  <span>
+                    {lang === 'bn'
+                      ? 'খরচ যোগ বা এডিট করার অনুমতি নেই'
+                      : 'Adding or editing expenses is restricted'}
+                  </span>
+                </div>
+              )}
             </>
           )}
         </section>
       )}
-      </motion.div>
+      </div>
 
       {sales && (
         <AnalyticsDrilldownModal
@@ -972,12 +990,12 @@ export const AnalyticsPage: React.FC = () => {
           pFrom={pFrom}
           pTo={pTo}
           sales={sales}
-          profit={isOwner ? profit : null}
+          profit={canViewProfit ? profit : null}
           orders={rangedOrders}
           ownerSettings={ownerSettings}
           settings={settings}
           productCosts={productCosts}
-          isOwner={isOwner}
+          isOwner={canViewProfit}
         />
       )}
 

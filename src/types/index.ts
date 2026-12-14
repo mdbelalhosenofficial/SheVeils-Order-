@@ -1,4 +1,4 @@
-export type UserRole = 'owner' | 'staff';
+export type UserRole = 'owner' | 'staff' | 'member';
 
 export type OrderSource =
   | 'messenger'
@@ -44,13 +44,64 @@ export interface DutySchedule {
   updatedAt?: string;
 }
 
+export type PositionPresetId =
+  | 'owner'
+  | 'manager'
+  | 'moderator'
+  | 'confirmer'
+  | 'dispatch'
+  | 'accounts'
+  | 'custom';
+
+export interface StaffPermissions {
+  // View capabilities (কে কী দেখতে পারবে)
+  view_all_orders: boolean;
+  view_analytics: boolean;
+  view_team_sales: boolean;
+  view_profit_loss: boolean;
+  view_customer_phone: boolean;
+  export_print_orders: boolean;
+  // Edit & control capabilities (কে কী তৈরি/এডিট/নিয়ন্ত্রণ করতে পারবে)
+  create_orders: boolean;
+  edit_own_orders: boolean;
+  edit_all_orders: boolean;
+  change_order_status: boolean;
+  edit_order_payment: boolean;
+  delete_orders: boolean;
+  manage_messages: boolean;
+  manage_products: boolean;
+  manage_expenses: boolean;
+  manage_team_duty: boolean;
+}
+
+export interface StaffAccessProfile {
+  position?: string | null;
+  position_preset?: PositionPresetId | null;
+  permissions?: Partial<StaffPermissions> | null;
+  updatedAt?: string;
+}
+
 export interface StaffMember {
   id: string;
   name: string;
-  role: UserRole;
+  role?: UserRole;
   email?: string | null;
+  position?: string | null;
+  position_preset?: PositionPresetId | null;
+  permissions?: Partial<StaffPermissions> | null;
   duty_schedule?: DutySchedule | null;
   created_at?: string;
+}
+
+export interface OwnerActivityLog {
+  id: string;
+  category: 'team' | 'order';
+  action: string;
+  actor_name: string;
+  target_name?: string | null;
+  order_no?: number | null;
+  detail?: Record<string, unknown> | null;
+  created_at: string;
 }
 
 export interface Product {
@@ -159,6 +210,7 @@ export interface CompanySettings {
   developer_photo_path?: string;
   product_sizes?: Record<string, string[]>;
   duty_schedules?: Record<string, DutySchedule>;
+  staff_profiles?: Record<string, StaffAccessProfile>;
 }
 
 export interface DeliverySettings {

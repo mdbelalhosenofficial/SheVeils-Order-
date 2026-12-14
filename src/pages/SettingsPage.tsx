@@ -1,7 +1,9 @@
 import React, { Suspense, lazy, useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
+  Activity,
   AlertTriangle,
+  BadgeCheck,
   Building2,
   Check,
   ChevronDown,
@@ -9,14 +11,13 @@ import {
   Clock,
   Download,
   ExternalLink,
+  Eye,
   GitMerge,
   HardDrive,
   ImagePlus,
   Loader2,
   Lock,
   LogOut,
-  Moon,
-  Palette,
   Pencil,
   Plus,
   RefreshCw,
@@ -25,23 +26,27 @@ import {
   ShieldCheck,
   ShoppingBag,
   Smartphone,
-  Sun,
   Trash2,
   Truck,
   Users,
   Vibrate,
   Wallet,
   X,
+  Palette,
+  Moon,
+  Sun,
 } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useI18n } from '@/i18n';
 import { APP_THEMES, useTheme } from '@/hooks/useTheme';
 import { useAuth } from '@/hooks/useAuth';
+import { usePermissions } from '@/hooks/usePermissions';
 import { useToast } from '@/hooks/useToast';
 import {
   isNetworkError,
   refreshPendingQueueStats,
   useMergeAndRemoveStaff,
+  useOwnerActivityLogs,
   useOwnerSettings,
   useProductCosts,
   useProducts,
@@ -49,6 +54,7 @@ import {
   useSizes,
   useStaffList,
   useTeamMembersWithEmail,
+  useUpdateStaffAccess,
   useUpdateStaffDutySchedule,
 } from '@/hooks/useAppData';
 import { writeLocalJson } from '@/lib/localCache';
@@ -66,8 +72,17 @@ import {
   getTotalDutyMinutes,
   normalizeDutySchedule,
   resolveStaffDutySchedule,
+  sortTeamEvaluationsSmart,
   useDhakaClock,
 } from '@/lib/duty';
+import {
+  ASSIGNABLE_PRESET_IDS,
+  PERMISSION_DEFINITIONS,
+  POSITION_PRESETS,
+  getDefaultPermissionsForPreset,
+  normalizePermissions,
+  resolveStaffProfile,
+} from '@/lib/permissions';
 import { getMediaUrl, supabase } from '@/lib/supabase';
 import {
   removeMediaPath,
@@ -76,7 +91,7 @@ import {
 } from '@/lib/image';
 import { exportFullBackup } from '@/lib/exportData';
 import { triggerHaptic, useHapticSetting } from '@/lib/haptics';
-import { fmtBDT, formatDateShort, getProductSizes } from '@/lib/format';
+import { fmtBDT, formatDateShort, formatDateTime, getProductSizes } from '@/lib/format';
 import {
   APP_VERSION,
   GITHUB_LATEST_RELEASE_PAGE,
@@ -97,7 +112,9 @@ import type {
   DutySchedule,
   DutySlot,
   OwnerSettings,
+  PositionPresetId,
   Product,
+  StaffPermissions,
   WageItem,
 } from '@/types';
 
@@ -126,6 +143,10 @@ export const SettingsPage: React.FC = () => {
   const { theme, themeId, setThemeId, toggleTheme } = useTheme();
   const { hapticEnabled, toggleHaptic } = useHapticSetting();
   const { user, staff, isOwner, signOut } = useAuth();
+  const ownAccess = usePermissions();
+  const canManageDuty = isOwner || ownAccess.perms.manage_team_duty;
+  const canManageExpenses = isOwner || ownAccess.perms.manage_expenses;
+  const canManageProducts = isOwner || ownAccess.perms.manage_products;
   const { showToast } = useToast();
   const qc = useQueryClient();
 
@@ -136,7 +157,13 @@ export const SettingsPage: React.FC = () => {
   const { data: ownerSettings } = useOwnerSettings();
   const { data: staffList = [] } = useStaffList();
   const { data: teamAdminList } = useTeamMembersWithEmail();
+  const {
+    data: auditLogs = [],
+    isFetching: auditFetching,
+    refetch: refetchAuditLogs,
+  } = useOwnerActivityLogs(60);
   const updateDuty = useUpdateStaffDutySchedule();
+  const updateStaffAccess = useUpdateStaffAccess();
   const mergeRemoveStaff = useMergeAndRemoveStaff();
   const clock = useDhakaClock();
 
@@ -188,17 +215,24 @@ export const SettingsPage: React.FC = () => {
   const [aboutModalOpen, setAboutModalOpen] = useState(false);
   const [dutyModalOpen, setDutyModalOpen] = useState(false);
   const [editingStaffDutyId, setEditingStaffDutyId] = useState<string | null>(null);
+  const [memberEditorTab, setMemberEditorTab] = useState<'duty' | 'access'>('access');
   const [staffDutyDraft, setStaffDutyDraft] = useState<DutySchedule>(() =>
     normalizeDutySchedule(null),
   );
+  const [accessPresetDraft, setAccessPresetDraft] = useState<PositionPresetId>('moderator');
+  const [accessTitleDraft, setAccessTitleDraft] = useState<string>('');
+  const [accessPermsDraft, setAccessPermsDraft] = useState<StaffPermissions>(() =>
+    getDefaultPermissionsForPreset('moderator'),
+  );
+  const [showMyPerms, setShowMyPerms] = useState(false);
   const [removingStaffId, setRemovingStaffId] = useState<string | null>(null);
   const [mergeTargetStaffId, setMergeTargetStaffId] = useState<string>('');
   const [openSection, setOpenSection] = useState<
-    'duty' | 'appearance' | 'company' | 'delivery' | 'expenses' | 'products' | 'sizes' | 'backup' | null
+    'duty' | 'appearance' | 'company' | 'delivery' | 'expenses' | 'products' | 'sizes' | 'backup' | 'audit' | null
   >(null);
 
   const toggleSection = (
-    id: 'duty' | 'appearance' | 'company' | 'delivery' | 'expenses' | 'products' | 'sizes' | 'backup',
+    id: 'duty' | 'appearance' | 'company' | 'delivery' | 'expenses' | 'products' | 'sizes' | 'backup' | 'audit',
   ) => {
     triggerHaptic('light');
     setOpenSection((prev) => (prev === id ? null : id));
@@ -590,7 +624,7 @@ export const SettingsPage: React.FC = () => {
   };
 
   const handleSaveExpenses = async () => {
-    if (!isOwner) return;
+    if (!canManageExpenses) return;
     setBusy(true);
     const nextExpense = {
       ...(ownerSettings?.expense || {}),
@@ -669,7 +703,7 @@ export const SettingsPage: React.FC = () => {
 
   const handleAddProduct = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!isOwner || !newProdName.trim() || !newProdShort.trim()) return;
+    if (!canManageProducts || !newProdName.trim() || !newProdShort.trim()) return;
     if (!requireOnlineForCatalog()) return;
     setBusy(true);
     try {
@@ -733,7 +767,7 @@ export const SettingsPage: React.FC = () => {
 
   const handleSaveEditProduct = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!isOwner || !editingProdId || !editProdName.trim() || !editProdShort.trim()) return;
+    if (!canManageProducts || !editingProdId || !editProdName.trim() || !editProdShort.trim()) return;
     if (!requireOnlineForCatalog()) return;
     setBusy(true);
     try {
@@ -778,7 +812,7 @@ export const SettingsPage: React.FC = () => {
   };
 
   const handleDeleteProduct = async (prod: Product) => {
-    if (!isOwner) return;
+    if (!canManageProducts) return;
     if (!requireOnlineForCatalog()) return;
     triggerHaptic('warning');
     setBusy(true);
@@ -809,7 +843,7 @@ export const SettingsPage: React.FC = () => {
   };
 
   const handleProductImageUpload = async (prod: Product, file: File) => {
-    if (!isOwner) return;
+    if (!canManageProducts) return;
     if (!requireOnlineForCatalog()) return;
     setBusy(true);
     try {
@@ -831,7 +865,7 @@ export const SettingsPage: React.FC = () => {
   };
 
   const handleToggleProductActive = async (prod: Product) => {
-    if (!isOwner) return;
+    if (!canManageProducts) return;
     if (!requireOnlineForCatalog()) return;
     try {
       const { error } = await supabase
@@ -847,7 +881,7 @@ export const SettingsPage: React.FC = () => {
 
   const handleAddSize = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!isOwner || !newSizeName.trim()) return;
+    if (!canManageProducts || !newSizeName.trim()) return;
     if (!requireOnlineForCatalog()) return;
     try {
       const nextSort = sizes.length > 0 ? Math.max(...sizes.map((s) => s.sort)) + 1 : 0;
@@ -865,7 +899,7 @@ export const SettingsPage: React.FC = () => {
   };
 
   const handleDeleteSize = async (sizeName: string) => {
-    if (!isOwner) return;
+    if (!canManageProducts) return;
     if (!requireOnlineForCatalog()) return;
     triggerHaptic('warning');
     try {
@@ -883,23 +917,108 @@ export const SettingsPage: React.FC = () => {
 
   return (
     <div className="space-y-2.5 pb-4">
-      {/* Staff Profile Card */}
-      <section className="glass-panel rounded-3xl p-3.5 flex items-center justify-between gap-3">
-        <div className="min-w-0">
-          <div className="text-sm font-extrabold text-[var(--text)] truncate">
-            {staff?.name || user?.email}
+      {/* Staff Profile & My Permissions Card */}
+      <section className="glass-panel rounded-3xl p-3.5 space-y-2.5">
+        <div className="flex items-center justify-between gap-3">
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <span className="text-sm font-extrabold text-[var(--text)] truncate">
+                {staff?.name || user?.email}
+              </span>
+              {isOwner && (
+                <span
+                  className={`px-2.5 py-0.5 rounded-full border text-[10.5px] font-bold shrink-0 ${ownAccess.badgeClass}`}
+                >
+                  {lang === 'bn' ? ownAccess.positionLabelBn : ownAccess.positionLabelEn}
+                </span>
+              )}
+            </div>
+            <div className="text-xs text-[var(--text-soft)] truncate mt-0.5">{user?.email}</div>
           </div>
-          <div className="text-xs text-[var(--text-soft)] truncate">{user?.email}</div>
+
+          <button
+            type="button"
+            onClick={() => {
+              triggerHaptic('light');
+              setShowMyPerms((prev) => !prev);
+            }}
+            className="px-2.5 py-1.5 rounded-2xl glass-sub border border-[var(--border-subtle)] text-[11px] font-bold text-[var(--primary)] inline-flex items-center gap-1 shrink-0 cursor-pointer tactile"
+          >
+            <BadgeCheck className="w-3.5 h-3.5" />
+            <span>{lang === 'bn' ? 'আমার অনুমতি' : 'My Access'}</span>
+            <ChevronDown
+              className={`w-3 h-3 ${showMyPerms ? 'rotate-180' : ''}`}
+            />
+          </button>
         </div>
-        <span
-          className={`px-3 py-1 rounded-full text-xs font-bold shrink-0 ${
-            isOwner
-              ? 'bg-[var(--primary)]/15 text-[var(--primary)]'
-              : 'glass-sub text-[var(--text-soft)]'
-          }`}
-        >
-          {isOwner ? 'Owner' : 'Staff'}
-        </span>
+
+        {showMyPerms && (() => {
+          const allowedView = PERMISSION_DEFINITIONS.filter(
+            (d) => d.group === 'view' && ownAccess.perms[d.key],
+          );
+          const allowedEdit = PERMISSION_DEFINITIONS.filter(
+            (d) => d.group === 'edit' && ownAccess.perms[d.key],
+          );
+          return (
+            <div className="p-2.5 rounded-2xl glass-sub space-y-2 border border-[var(--border-subtle)]">
+              <div>
+                <div className="text-[10.5px] font-bold text-[var(--text-soft)] flex items-center gap-1 mb-1">
+                  <Eye className="w-3 h-3 text-[var(--primary)]" />
+                  <span>
+                    {lang === 'bn'
+                      ? `দেখার অনুমতি (${allowedView.length}/6)`
+                      : `View Access (${allowedView.length}/6)`}
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-1">
+                  {PERMISSION_DEFINITIONS.filter((d) => d.group === 'view').map((d) => {
+                    const ok = ownAccess.perms[d.key];
+                    return (
+                      <span
+                        key={d.key}
+                        className={`px-2 py-0.5 rounded-full border text-[10px] font-bold ${
+                          ok
+                            ? 'bg-emerald-500/12 border-emerald-500/30 text-emerald-700 dark:text-emerald-300'
+                            : 'bg-slate-500/8 border-slate-300/60 dark:border-slate-700 text-slate-400 line-through'
+                        }`}
+                      >
+                        {lang === 'bn' ? d.labelBn : d.labelEn}
+                      </span>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div>
+                <div className="text-[10.5px] font-bold text-[var(--text-soft)] flex items-center gap-1 mb-1">
+                  <Pencil className="w-3 h-3 text-[var(--primary)]" />
+                  <span>
+                    {lang === 'bn'
+                      ? `এডিট ও কন্ট্রোল অনুমতি (${allowedEdit.length}/10)`
+                      : `Edit & Control Access (${allowedEdit.length}/10)`}
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-1">
+                  {PERMISSION_DEFINITIONS.filter((d) => d.group === 'edit').map((d) => {
+                    const ok = ownAccess.perms[d.key];
+                    return (
+                      <span
+                        key={d.key}
+                        className={`px-2 py-0.5 rounded-full border text-[10px] font-bold ${
+                          ok
+                            ? 'bg-[var(--primary)]/12 border-[var(--primary)]/30 text-[var(--primary)]'
+                            : 'bg-slate-500/8 border-slate-300/60 dark:border-slate-700 text-slate-400 line-through'
+                        }`}
+                      >
+                        {lang === 'bn' ? d.labelBn : d.labelEn}
+                      </span>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          );
+        })()}
       </section>
 
       {/* Smart App Updater Card (Compact 1-row, auto-expands when update available) */}
@@ -921,7 +1040,7 @@ export const SettingsPage: React.FC = () => {
               }`}
             >
               {checkingUpdate ? (
-                <Loader2 className="w-4.5 h-4.5 animate-spin" />
+                <Loader2 className="w-4.5 h-4.5" />
               ) : updateInfo && !updateInfo.hasUpdate ? (
                 <ShieldCheck className="w-4.5 h-4.5" />
               ) : (
@@ -1004,7 +1123,7 @@ export const SettingsPage: React.FC = () => {
                 </div>
                 <div className="h-2 rounded-full glass-card overflow-hidden">
                   <div
-                    className="h-full rounded-full bg-[var(--primary)] transition-all duration-200"
+                    className="h-full rounded-full bg-[var(--primary)]"
                     style={{ width: `${Math.max(8, downloadProgress)}%` }}
                   />
                 </div>
@@ -1037,7 +1156,7 @@ export const SettingsPage: React.FC = () => {
                 className="w-full py-2.5 rounded-2xl bg-[var(--primary)] hover:bg-[var(--primary-dark)] text-white text-xs font-bold flex items-center justify-center gap-2 cursor-pointer tactile shadow-sm disabled:opacity-60"
               >
                 {downloadingUpdate ? (
-                  <Loader2 className="w-4 h-4 animate-spin" />
+                  <Loader2 className="w-4 h-4" />
                 ) : isNativeApp() ? (
                   <Download className="w-4 h-4" />
                 ) : (
@@ -1088,7 +1207,7 @@ export const SettingsPage: React.FC = () => {
                   <span
                     className={`w-3 h-3 rounded-full ${
                       selfEval.isOnDuty
-                        ? 'bg-emerald-500 shadow-[0_0_8px_2px_rgba(16,185,129,0.55)] animate-pulse'
+                        ? 'bg-emerald-500 shadow-[0_0_8px_2px_rgba(16,185,129,0.55)]'
                         : 'bg-slate-400 dark:bg-slate-500'
                     }`}
                   />
@@ -1105,7 +1224,7 @@ export const SettingsPage: React.FC = () => {
               </span>
 
               <ChevronDown
-                className={`w-4 h-4 text-[var(--text-soft)] shrink-0 transition-transform duration-150 ${
+                className={`w-4 h-4 text-[var(--text-soft)] shrink-0 ${
                   isOpen ? 'rotate-180 text-[var(--primary)]' : ''
                 }`}
               />
@@ -1135,15 +1254,25 @@ export const SettingsPage: React.FC = () => {
                   </button>
                 </div>
 
-            {isOwner && staffList.length > 0 && (() => {
+            {canManageDuty && staffList.length > 0 && (() => {
               const adminEmailMap = new Map(
                 (teamAdminList || []).map((m) => [m.id, m]),
               );
-              const mergedTeam = staffList.map((m) => ({
+              const rawMerged = staffList.map((m) => ({
                 ...m,
                 email: adminEmailMap.get(m.id)?.email || m.email || null,
                 created_at: adminEmailMap.get(m.id)?.created_at || m.created_at,
               }));
+              const sortedEvals = sortTeamEvaluationsSmart(
+                rawMerged.map((member) => {
+                  const sched = resolveStaffDutySchedule(member, settings);
+                  const ev = evaluateDutyStatus(sched, clock);
+                  return { member, sched, ev };
+                }),
+                settings,
+                isOwner,
+              );
+              const mergedTeam = sortedEvals.map((x) => x.member);
               const nameCounts = new Map<string, number>();
               for (const m of mergedTeam) {
                 const key = (m.name || '').trim().toLowerCase();
@@ -1156,14 +1285,22 @@ export const SettingsPage: React.FC = () => {
                 <div className="flex items-center justify-between text-[11.5px] font-bold text-[var(--text-soft)]">
                   <span className="inline-flex items-center gap-1.5">
                     <Users className="w-3.5 h-3.5 text-[var(--primary)]" />
-                    <span>{lang === 'bn' ? 'টিম শিডিউল ও সদস্য (Owner)' : 'Team Duty & Members'}</span>
+                    <span>
+                      {isOwner
+                        ? lang === 'bn'
+                          ? 'টিম পদবী, অনুমতি ও ডিউটি'
+                          : 'Team Positions, Access & Duty'
+                        : lang === 'bn'
+                          ? 'টিম ডিউটি শিডিউল'
+                          : 'Team Duty Schedule'}
+                    </span>
                   </span>
                   <span className="tabular-nums text-[10.5px]">
                     {mergedTeam.length} {lang === 'bn' ? 'জন' : 'members'}
                   </span>
                 </div>
 
-                {hasDuplicateNames && (
+                {isOwner && hasDuplicateNames && (
                   <div className="p-2.5 rounded-2xl bg-amber-500/12 border border-amber-500/35 text-[11px] text-amber-900 dark:text-amber-200 flex items-start gap-2">
                     <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
                     <span>
@@ -1175,14 +1312,28 @@ export const SettingsPage: React.FC = () => {
                 )}
 
                 <div className="space-y-1.5">
-                  {mergedTeam.map((member) => {
-                    const sched = resolveStaffDutySchedule(member, settings);
-                    const ev = evaluateDutyStatus(sched, clock);
+                  {sortedEvals.map(({ member, sched, ev }) => {
+                    const memberProf = resolveStaffProfile(member, settings);
                     const isEditingMember = editingStaffDutyId === member.id;
                     const isRemovingMember = removingStaffId === member.id;
                     const isSelf = member.id === user?.id;
                     const isDuplicateName = (nameCounts.get((member.name || '').trim().toLowerCase()) || 0) > 1;
                     const otherMembers = mergedTeam.filter((x) => x.id !== member.id);
+
+                    const openMemberEditor = (tab: 'access' | 'duty') => {
+                      triggerHaptic('light');
+                      setRemovingStaffId(null);
+                      if (isEditingMember && (!isOwner || memberEditorTab === tab)) {
+                        setEditingStaffDutyId(null);
+                      } else {
+                        setEditingStaffDutyId(member.id);
+                        setMemberEditorTab(isOwner ? tab : 'duty');
+                        setStaffDutyDraft(normalizeDutySchedule(sched));
+                        setAccessPresetDraft(memberProf.presetId);
+                        setAccessTitleDraft(member.position || '');
+                        setAccessPermsDraft(memberProf.permissions);
+                      }
+                    };
 
                     return (
                       <div key={member.id} className="rounded-2xl glass-sub p-2.5 space-y-2">
@@ -1191,16 +1342,20 @@ export const SettingsPage: React.FC = () => {
                             <span
                               className={`w-2.5 h-2.5 rounded-full shrink-0 ${
                                 ev.isOnDuty
-                                  ? 'bg-emerald-500 shadow-[0_0_8px_2px_rgba(16,185,129,0.6)] animate-pulse'
+                                  ? 'bg-emerald-500 shadow-[0_0_8px_2px_rgba(16,185,129,0.6)]'
                                   : 'bg-slate-400 dark:bg-slate-500'
                               }`}
                             />
                             <div className="min-w-0">
-                              <div className="text-xs font-bold text-[var(--text)] truncate flex items-center gap-1.5">
+                              <div className="text-xs font-bold text-[var(--text)] flex items-center gap-1.5 flex-wrap">
                                 <span className="truncate">{member.name}</span>
-                                <span className="text-[10px] font-semibold text-[var(--text-soft)] shrink-0">
-                                  ({member.role === 'owner' ? 'Owner' : 'Staff'})
-                                </span>
+                                {isOwner && (
+                                  <span
+                                    className={`px-1.5 py-0.2 rounded-full border text-[9.5px] font-bold shrink-0 ${memberProf.badgeClass}`}
+                                  >
+                                    {lang === 'bn' ? memberProf.positionLabelBn : memberProf.positionLabelEn}
+                                  </span>
+                                )}
                                 {isSelf && (
                                   <span className="text-[10px] font-extrabold text-[var(--primary)] shrink-0">
                                     · {lang === 'bn' ? 'আপনি' : 'You'}
@@ -1230,28 +1385,37 @@ export const SettingsPage: React.FC = () => {
                           </div>
 
                           <div className="flex items-center gap-1 shrink-0">
+                            {isOwner && member.role !== 'owner' && (
+                              <button
+                                type="button"
+                                onClick={() => openMemberEditor('access')}
+                                className={`px-2 py-1 rounded-xl text-[10.5px] font-bold cursor-pointer tactile shrink-0 ${
+                                  isEditingMember && memberEditorTab === 'access'
+                                    ? 'bg-[var(--primary)] text-white'
+                                    : 'glass-card text-[var(--primary)]'
+                                }`}
+                              >
+                                {lang === 'bn' ? 'পদবী ও অনুমতি' : 'Access'}
+                              </button>
+                            )}
+
                             <button
                               type="button"
-                              onClick={() => {
-                                triggerHaptic('light');
-                                setRemovingStaffId(null);
-                                if (isEditingMember) {
-                                  setEditingStaffDutyId(null);
-                                } else {
-                                  setEditingStaffDutyId(member.id);
-                                  setStaffDutyDraft(normalizeDutySchedule(sched));
-                                }
-                              }}
-                              className="px-2.5 py-1 rounded-xl glass-card text-[11px] font-bold text-[var(--primary)] cursor-pointer tactile shrink-0"
+                              onClick={() => openMemberEditor('duty')}
+                              className={`px-2 py-1 rounded-xl text-[10.5px] font-bold cursor-pointer tactile shrink-0 ${
+                                isEditingMember && memberEditorTab === 'duty'
+                                  ? 'bg-[var(--primary)] text-white'
+                                  : 'glass-card text-[var(--text)]'
+                              }`}
                             >
-                              {isEditingMember
+                              {isEditingMember && memberEditorTab === 'duty'
                                 ? t('cancel')
                                 : lang === 'bn'
-                                  ? 'সময় দিন'
-                                  : 'Edit'}
+                                  ? 'শিফট'
+                                  : 'Shift'}
                             </button>
 
-                            {!isSelf && (
+                            {isOwner && !isSelf && (
                               <button
                                 type="button"
                                 onClick={() => {
@@ -1285,7 +1449,7 @@ export const SettingsPage: React.FC = () => {
                           </div>
                         </div>
 
-                        {isRemovingMember && !isSelf && (
+                        {isOwner && isRemovingMember && !isSelf && (
                           <div className="p-2.5 rounded-xl bg-red-500/8 border border-red-500/30 space-y-2">
                             <div className="text-[11px] font-bold text-[var(--danger)] flex items-center gap-1.5">
                               <GitMerge className="w-3.5 h-3.5 shrink-0" />
@@ -1363,7 +1527,219 @@ export const SettingsPage: React.FC = () => {
                           </div>
                         )}
 
-                        {isEditingMember && (() => {
+                        {isEditingMember && isOwner && memberEditorTab === 'access' && (
+                          <div className="p-2.5 rounded-xl glass-card border border-[var(--primary)]/25 space-y-3">
+                            {member.role === 'owner' ? (
+                              <div className="p-2.5 rounded-xl bg-indigo-500/10 border border-indigo-500/30 text-xs font-bold text-indigo-700 dark:text-indigo-300">
+                                {lang === 'bn'
+                                  ? 'ওনার অ্যাকাউন্টে সবকিছু দেখা ও এডিট করার পূর্ণ অনুমতি সবসময় সক্রিয় থাকে।'
+                                  : 'Owner account always has full view & edit access across the app.'}
+                              </div>
+                            ) : (
+                              <>
+                                {/* Position Presets */}
+                                <div className="space-y-1.5">
+                                  <div className="text-[10.5px] font-bold text-[var(--text-soft)]">
+                                    {lang === 'bn'
+                                      ? 'পদবী ও রোল প্রিসেট বেছে নিন:'
+                                      : 'Choose Position Preset:'}
+                                  </div>
+                                  <div className="flex flex-wrap gap-1.5">
+                                    {ASSIGNABLE_PRESET_IDS.map((pid) => {
+                                      const def = POSITION_PRESETS[pid];
+                                      const active = accessPresetDraft === pid;
+                                      return (
+                                        <button
+                                          key={pid}
+                                          type="button"
+                                          onClick={() => {
+                                            triggerHaptic('light');
+                                            setAccessPresetDraft(pid);
+                                            setAccessPermsDraft(getDefaultPermissionsForPreset(pid));
+                                          }}
+                                          className={`px-2.5 py-1 rounded-xl border text-[11px] font-bold cursor-pointer tactile ${
+                                            active
+                                              ? 'bg-[var(--primary)] text-white border-[var(--primary)] shadow-xs'
+                                              : 'glass-sub border-[var(--border-subtle)] text-[var(--text)]'
+                                          }`}
+                                        >
+                                          {lang === 'bn' ? def.labelBn : def.labelEn}
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+                                </div>
+
+                                {/* Custom Position Title */}
+                                <div className="space-y-1">
+                                  <label className="block text-[10.5px] font-bold text-[var(--text-soft)]">
+                                    {lang === 'bn'
+                                      ? 'কাস্টম পদবীর নাম (ঐচ্ছিক)'
+                                      : 'Custom Position Title (Optional)'}
+                                  </label>
+                                  <input
+                                    type="text"
+                                    value={accessTitleDraft}
+                                    onChange={(e) => setAccessTitleDraft(e.target.value)}
+                                    placeholder={
+                                      lang === 'bn'
+                                        ? POSITION_PRESETS[accessPresetDraft]?.labelBn
+                                        : POSITION_PRESETS[accessPresetDraft]?.labelEn
+                                    }
+                                    className="w-full px-3 py-1.5 rounded-xl glass-input text-xs font-bold text-[var(--text)]"
+                                  />
+                                </div>
+
+                                {/* View Permissions */}
+                                <div className="space-y-1.5">
+                                  <div className="text-[11px] font-extrabold text-[var(--text)] flex items-center gap-1.5">
+                                    <Eye className="w-3.5 h-3.5 text-[var(--primary)]" />
+                                    <span>
+                                      {lang === 'bn'
+                                        ? 'কে কী দেখতে পারবে (View)'
+                                        : 'What They Can View'}
+                                    </span>
+                                  </div>
+                                  <div className="space-y-1">
+                                    {PERMISSION_DEFINITIONS.filter((d) => d.group === 'view').map((def) => {
+                                      const enabled = Boolean(accessPermsDraft[def.key]);
+                                      return (
+                                        <label
+                                          key={def.key}
+                                          className={`flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl border cursor-pointer ${
+                                            enabled
+                                              ? 'bg-emerald-500/8 border-emerald-500/30'
+                                              : 'glass-sub border-[var(--border-subtle)] opacity-85'
+                                          }`}
+                                        >
+                                          <span className="min-w-0">
+                                            <span className="block text-[11.5px] font-bold text-[var(--text)]">
+                                              {lang === 'bn' ? def.labelBn : def.labelEn}
+                                            </span>
+                                            <span className="block text-[10px] text-[var(--text-soft)] leading-tight">
+                                              {lang === 'bn' ? def.hintBn : def.hintEn}
+                                            </span>
+                                          </span>
+                                          <input
+                                            type="checkbox"
+                                            checked={enabled}
+                                            onChange={(e) => {
+                                              triggerHaptic('light');
+                                              const checked = e.target.checked;
+                                              setAccessPermsDraft((prev) =>
+                                                normalizePermissions(accessPresetDraft, {
+                                                  ...prev,
+                                                  [def.key]: checked,
+                                                }),
+                                              );
+                                            }}
+                                            className="w-4 h-4 accent-emerald-600 shrink-0"
+                                          />
+                                        </label>
+                                      );
+                                    })}
+                                  </div>
+                                </div>
+
+                                {/* Edit & Action Permissions */}
+                                <div className="space-y-1.5">
+                                  <div className="text-[11px] font-extrabold text-[var(--text)] flex items-center gap-1.5">
+                                    <Pencil className="w-3.5 h-3.5 text-[var(--primary)]" />
+                                    <span>
+                                      {lang === 'bn'
+                                        ? 'কে কী এডিট ও নিয়ন্ত্রণ করতে পারবে (Edit)'
+                                        : 'What They Can Edit & Control'}
+                                    </span>
+                                  </div>
+                                  <div className="space-y-1">
+                                    {PERMISSION_DEFINITIONS.filter((d) => d.group === 'edit').map((def) => {
+                                      const enabled = Boolean(accessPermsDraft[def.key]);
+                                      return (
+                                        <label
+                                          key={def.key}
+                                          className={`flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl border cursor-pointer ${
+                                            enabled
+                                              ? 'bg-[var(--primary)]/8 border-[var(--primary)]/30'
+                                              : 'glass-sub border-[var(--border-subtle)] opacity-85'
+                                          }`}
+                                        >
+                                          <span className="min-w-0">
+                                            <span className="block text-[11.5px] font-bold text-[var(--text)]">
+                                              {lang === 'bn' ? def.labelBn : def.labelEn}
+                                            </span>
+                                            <span className="block text-[10px] text-[var(--text-soft)] leading-tight">
+                                              {lang === 'bn' ? def.hintBn : def.hintEn}
+                                            </span>
+                                          </span>
+                                          <input
+                                            type="checkbox"
+                                            checked={enabled}
+                                            onChange={(e) => {
+                                              triggerHaptic('light');
+                                              const checked = e.target.checked;
+                                              setAccessPermsDraft((prev) =>
+                                                normalizePermissions(accessPresetDraft, {
+                                                  ...prev,
+                                                  [def.key]: checked,
+                                                }),
+                                              );
+                                            }}
+                                            className="w-4 h-4 accent-[var(--primary)] shrink-0"
+                                          />
+                                        </label>
+                                      );
+                                    })}
+                                  </div>
+                                </div>
+
+                                <div className="flex items-center gap-2 pt-1">
+                                  <button
+                                    type="button"
+                                    disabled={updateStaffAccess.isPending}
+                                    onClick={() => {
+                                      triggerHaptic('success');
+                                      updateStaffAccess.mutate(
+                                        {
+                                          staffId: member.id,
+                                          position: accessTitleDraft.trim() || null,
+                                          positionPreset: accessPresetDraft,
+                                          permissions: accessPermsDraft,
+                                        },
+                                        {
+                                          onSuccess: () => {
+                                            setEditingStaffDutyId(null);
+                                            showToast(
+                                              lang === 'bn'
+                                                ? `${member.name}-এর পদবী ও অনুমতি সেভ হয়েছে`
+                                                : `Updated position & access for ${member.name}`,
+                                            );
+                                          },
+                                          onError: (err) =>
+                                            showToast((err as Error).message, { variant: 'error' }),
+                                        },
+                                      );
+                                    }}
+                                    className="flex-1 py-2 rounded-xl bg-[var(--primary)] text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer tactile disabled:opacity-60"
+                                  >
+                                    <Save className="w-3.5 h-3.5" />
+                                    <span>
+                                      {lang === 'bn' ? 'পদবী ও অনুমতি সেভ করুন' : 'Save Access'}
+                                    </span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setEditingStaffDutyId(null)}
+                                    className="px-3 py-2 rounded-xl glass-sub text-xs font-bold text-[var(--text-soft)] cursor-pointer"
+                                  >
+                                    {t('cancel')}
+                                  </button>
+                                </div>
+                              </>
+                            )}
+                          </div>
+                        )}
+
+                        {isEditingMember && memberEditorTab === 'duty' && (() => {
                           const memberDraftSlots = getDutySlots(staffDutyDraft);
                           const memberTotalMins = getTotalDutyMinutes(memberDraftSlots);
                           const applyMemberSlots = (nextSlots: DutySlot[]) => {
@@ -1679,20 +2055,35 @@ export const SettingsPage: React.FC = () => {
               </span>
             </span>
           </span>
-          <ChevronDown
-            className={`w-4 h-4 text-[var(--text-soft)] shrink-0 transition-transform duration-150 ${
-              openSection === 'appearance' ? 'rotate-180 text-[var(--primary)]' : ''
-            }`}
-          />
+          <span className="flex items-center gap-2 shrink-0">
+            <span
+              aria-hidden="true"
+              className="w-5 h-5 rounded-full border border-white/80 shadow-xs"
+              style={{
+                background:
+                  activeThemeObj.id === 'crystal-glass'
+                    ? 'linear-gradient(135deg, #7dd3fc 0%, #c4b5fd 52%, #a7f3d0 100%)'
+                    : activeThemeObj.id === 'crystal-dark'
+                      ? 'linear-gradient(135deg, #0f172a 0%, #0284c7 55%, #7c3aed 100%)'
+                      : `linear-gradient(135deg, ${activeThemeObj.primary}, ${activeThemeObj.accent})`,
+              }}
+            />
+            <ChevronDown
+              className={`w-4 h-4 text-[var(--text-soft)] shrink-0 ${
+                openSection === 'appearance' ? 'rotate-180 text-[var(--primary)]' : ''
+              }`}
+            />
+          </span>
         </button>
 
         {openSection === 'appearance' && (
           <div className="px-3.5 pb-3.5 pt-2.5 border-t border-[var(--border-subtle)] space-y-3">
 
-        {/* 6 Curated Color Themes Grid */}
-        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+        {/* 8 Curated Color & Crystal Glass Themes Grid */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
           {APP_THEMES.map((opt) => {
             const active = themeId === opt.id;
+            const isCrystal = opt.id === 'crystal-glass' || opt.id === 'crystal-dark';
             return (
               <button
                 key={opt.id}
@@ -1702,7 +2093,7 @@ export const SettingsPage: React.FC = () => {
                   setThemeId(opt.id);
                 }}
                 aria-pressed={active}
-                className={`px-2.5 py-2 rounded-2xl border flex items-center justify-between gap-2 text-left cursor-pointer tactile transition-all ${
+                className={`px-2.5 py-2 rounded-2xl border flex items-center justify-between gap-2 text-left cursor-pointer tactile ${
                   active
                     ? 'bg-[var(--primary)]/12 border-[var(--primary)] ring-1 ring-[var(--primary)]/35 shadow-xs'
                     : 'glass-sub border-[var(--border-subtle)] hover:border-[var(--primary)]/40'
@@ -1710,9 +2101,16 @@ export const SettingsPage: React.FC = () => {
               >
                 <span className="flex items-center gap-2 min-w-0">
                   <span
-                    className="w-5 h-5 rounded-full shrink-0 border border-white/60 shadow-xs"
+                    className={`w-5 h-5 rounded-full shrink-0 border border-white/70 shadow-xs ${
+                      isCrystal ? 'ring-1 ring-sky-400/50' : ''
+                    }`}
                     style={{
-                      background: `linear-gradient(135deg, ${opt.primary}, ${opt.accent})`,
+                      background:
+                        opt.id === 'crystal-glass'
+                          ? 'linear-gradient(135deg, #7dd3fc 0%, #c4b5fd 52%, #a7f3d0 100%)'
+                          : opt.id === 'crystal-dark'
+                            ? 'linear-gradient(135deg, #0f172a 0%, #0284c7 55%, #7c3aed 100%)'
+                            : `linear-gradient(135deg, ${opt.primary}, ${opt.accent})`,
                     }}
                   />
                   <span className="min-w-0">
@@ -1833,7 +2231,7 @@ export const SettingsPage: React.FC = () => {
                   : 'OFF'}
             </span>
             <span
-              className={`w-10 h-5.5 rounded-full p-0.5 transition-colors flex items-center ${
+              className={`w-10 h-5.5 rounded-full p-0.5 flex items-center ${
                 hapticEnabled ? 'bg-[var(--primary)] justify-end' : 'bg-slate-400/40 dark:bg-slate-600/60 justify-start'
               }`}
             >
@@ -1870,7 +2268,7 @@ export const SettingsPage: React.FC = () => {
             </span>
           </span>
           <ChevronDown
-            className={`w-4 h-4 text-[var(--text-soft)] shrink-0 transition-transform duration-150 ${
+            className={`w-4 h-4 text-[var(--text-soft)] shrink-0 ${
               openSection === 'company' ? 'rotate-180 text-[var(--primary)]' : ''
             }`}
           />
@@ -1941,7 +2339,7 @@ export const SettingsPage: React.FC = () => {
         )}
       </section>
 
-      {/* OWNER-ONLY CONTROLS */}
+      {/* OWNER-ONLY DELIVERY & VISIBILITY */}
       {isOwner && (
         <>
           {/* 4. Team Visibility + Delivery Charges (Collapsible) */}
@@ -1969,7 +2367,7 @@ export const SettingsPage: React.FC = () => {
                 </span>
               </span>
               <ChevronDown
-                className={`w-4 h-4 text-[var(--text-soft)] shrink-0 transition-transform duration-150 ${
+                className={`w-4 h-4 text-[var(--text-soft)] shrink-0 ${
                   openSection === 'delivery' ? 'rotate-180 text-[var(--primary)]' : ''
                 }`}
               />
@@ -1979,7 +2377,7 @@ export const SettingsPage: React.FC = () => {
               <div className="px-3.5 pb-3.5 pt-2.5 border-t border-[var(--border-subtle)] space-y-3">
 
             <label
-              className={`flex items-center justify-between gap-2 p-2.5 rounded-2xl border cursor-pointer transition-colors ${
+              className={`flex items-center justify-between gap-2 p-2.5 rounded-2xl border cursor-pointer ${
                 teamVisible
                   ? 'bg-blue-500/12 border-[var(--primary)]/40 text-[var(--text)]'
                   : 'glass-sub border-[var(--border-subtle)] text-[var(--text)]'
@@ -2033,9 +2431,12 @@ export const SettingsPage: React.FC = () => {
               </div>
             )}
           </section>
+        </>
+      )}
 
-          {/* 5. Expense Settings (Collapsible) */}
-          <section className="glass-panel rounded-3xl overflow-hidden">
+      {/* 5. Expense Settings (Owner or manage_expenses) */}
+      {canManageExpenses && (
+        <section className="glass-panel rounded-3xl overflow-hidden">
             <button
               type="button"
               aria-expanded={openSection === 'expenses'}
@@ -2059,7 +2460,7 @@ export const SettingsPage: React.FC = () => {
                 </span>
               </span>
               <ChevronDown
-                className={`w-4 h-4 text-[var(--text-soft)] shrink-0 transition-transform duration-150 ${
+                className={`w-4 h-4 text-[var(--text-soft)] shrink-0 ${
                   openSection === 'expenses' ? 'rotate-180 text-[var(--primary)]' : ''
                 }`}
               />
@@ -2159,7 +2560,11 @@ export const SettingsPage: React.FC = () => {
               </div>
             )}
           </section>
+      )}
 
+      {/* 6 & 7. Product & Size Management (Owner or manage_products) */}
+      {canManageProducts && (
+        <>
           {/* 6. Product, Variant & Size Management (Collapsible) */}
           <section className="glass-panel rounded-3xl overflow-hidden">
             <button
@@ -2183,7 +2588,7 @@ export const SettingsPage: React.FC = () => {
                 </span>
               </span>
               <ChevronDown
-                className={`w-4 h-4 text-[var(--text-soft)] shrink-0 transition-transform duration-150 ${
+                className={`w-4 h-4 text-[var(--text-soft)] shrink-0 ${
                   openSection === 'products' ? 'rotate-180 text-[var(--primary)]' : ''
                 }`}
               />
@@ -2550,7 +2955,7 @@ export const SettingsPage: React.FC = () => {
                 </span>
               </span>
               <ChevronDown
-                className={`w-4 h-4 text-[var(--text-soft)] shrink-0 transition-transform duration-150 ${
+                className={`w-4 h-4 text-[var(--text-soft)] shrink-0 ${
                   openSection === 'sizes' ? 'rotate-180 text-[var(--primary)]' : ''
                 }`}
               />
@@ -2597,7 +3002,8 @@ export const SettingsPage: React.FC = () => {
         </>
       )}
 
-      {/* 8. Data Export & Backup (Collapsible) */}
+      {/* 8. Data Export & Backup (Collapsible, requires export_print_orders) */}
+      {(isOwner || ownAccess.perms.export_print_orders) && (
       <section className="glass-panel rounded-3xl overflow-hidden">
         <button
           type="button"
@@ -2619,7 +3025,7 @@ export const SettingsPage: React.FC = () => {
             </span>
           </span>
           <ChevronDown
-            className={`w-4 h-4 text-[var(--text-soft)] shrink-0 transition-transform duration-150 ${
+            className={`w-4 h-4 text-[var(--text-soft)] shrink-0 ${
               openSection === 'backup' ? 'rotate-180 text-[var(--primary)]' : ''
             }`}
           />
@@ -2632,7 +3038,11 @@ export const SettingsPage: React.FC = () => {
             type="button"
             onClick={async () => {
               try {
-                const res = await exportFullBackup(isOwner, 'csv');
+                const res = await exportFullBackup(
+                  isOwner,
+                  'csv',
+                  !ownAccess.perms.view_customer_phone,
+                );
                 showToast(
                   res === 'shared'
                     ? lang === 'bn'
@@ -2655,7 +3065,11 @@ export const SettingsPage: React.FC = () => {
             type="button"
             onClick={async () => {
               try {
-                const res = await exportFullBackup(isOwner, 'json');
+                const res = await exportFullBackup(
+                  isOwner,
+                  'json',
+                  !ownAccess.perms.view_customer_phone,
+                );
                 showToast(
                   res === 'shared'
                     ? lang === 'bn'
@@ -2678,6 +3092,129 @@ export const SettingsPage: React.FC = () => {
           </div>
         )}
       </section>
+      )}
+
+      {/* 9. Owner-Only Team Activity & Audit Log */}
+      {isOwner && (
+        <section className="glass-panel rounded-3xl overflow-hidden">
+          <button
+            type="button"
+            aria-expanded={openSection === 'audit'}
+            onClick={() => toggleSection('audit')}
+            className="w-full min-h-[56px] px-3.5 py-2.5 flex items-center justify-between gap-3 cursor-pointer text-left tactile"
+          >
+            <span className="flex items-center gap-3 min-w-0">
+              <span className="w-9 h-9 rounded-2xl bg-[var(--primary)]/12 text-[var(--primary)] flex items-center justify-center shrink-0">
+                <Activity className="w-4.5 h-4.5" />
+              </span>
+              <span className="min-w-0">
+                <span className="flex items-center gap-1.5 text-[13.5px] font-bold text-[var(--text)] truncate">
+                  <span className="truncate">
+                    {lang === 'bn' ? 'টিম অ্যাক্টিভিটি ও অডিট লগ' : 'Team Activity & Audit Log'}
+                  </span>
+                  <Lock className="w-3 h-3 text-[var(--primary)] shrink-0" />
+                </span>
+                <span className="block text-[11px] text-[var(--text-soft)] truncate">
+                  {lang === 'bn'
+                    ? 'কে কখন অর্ডার, স্ট্যাটাস, পেমেন্ট বা রুলস পরিবর্তন করেছে'
+                    : 'Track orders, status updates, duty & permission changes'}
+                </span>
+              </span>
+            </span>
+            <ChevronDown
+              className={`w-4 h-4 text-[var(--text-soft)] shrink-0 ${
+                openSection === 'audit' ? 'rotate-180 text-[var(--primary)]' : ''
+              }`}
+            />
+          </button>
+
+          {openSection === 'audit' && (
+            <div className="px-3.5 pb-3.5 pt-2.5 border-t border-[var(--border-subtle)] space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-semibold text-[var(--text-soft)]">
+                  {lang === 'bn'
+                    ? `সর্বশেষ ${auditLogs.length}টি কার্যক্রম`
+                    : `Latest ${auditLogs.length} activities`}
+                </span>
+                <button
+                  type="button"
+                  disabled={auditFetching}
+                  onClick={() => {
+                    triggerHaptic('light');
+                    void refetchAuditLogs();
+                  }}
+                  className="px-2.5 py-1 rounded-full glass-sub text-[11px] font-bold text-[var(--primary)] inline-flex items-center gap-1 cursor-pointer tactile disabled:opacity-60"
+                >
+                  <RefreshCw className="w-3 h-3" />
+                  <span>{lang === 'bn' ? 'রিফ্রেশ' : 'Refresh'}</span>
+                </button>
+              </div>
+
+              {auditLogs.length === 0 ? (
+                <div className="p-4 rounded-2xl glass-sub text-center text-xs text-[var(--text-soft)]">
+                  {auditFetching
+                    ? lang === 'bn'
+                      ? 'লোড হচ্ছে...'
+                      : 'Loading...'
+                    : lang === 'bn'
+                      ? 'এখনো কোনো অ্যাক্টিভিটি লগ পাওয়া যায়নি'
+                      : 'No activity logs recorded yet'}
+                </div>
+              ) : (
+                <div className="space-y-1.5 max-h-80 overflow-y-auto pr-0.5">
+                  {auditLogs.map((log) => {
+                    const actionLabels: Record<string, [string, string]> = {
+                      created: ['নতুন অর্ডার', 'New Order'],
+                      updated: ['অর্ডার এডিট', 'Order Edited'],
+                      status_changed: ['স্ট্যাটাস পরিবর্তন', 'Status Changed'],
+                      payment_settled: ['পেমেন্ট আপডেট', 'Payment Updated'],
+                      deleted: ['অর্ডার ডিলিট', 'Order Deleted'],
+                      access_changed: ['অ্যাক্সেস পরিবর্তন', 'Access Updated'],
+                      duty_changed: ['ডিউটি শিফট', 'Duty Updated'],
+                      staff_merged: ['টিম মার্জ/রিমুভ', 'Member Merged'],
+                    };
+                    const [bnLbl, enLbl] = actionLabels[log.action] || [log.action, log.action];
+                    return (
+                      <div
+                        key={log.id}
+                        className="p-2.5 rounded-2xl glass-sub flex items-start justify-between gap-2 text-xs"
+                      >
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="font-bold text-[var(--text)]">{log.actor_name}</span>
+                            <span
+                              className={`px-1.5 py-0.5 rounded-full text-[9.5px] font-bold border ${
+                                log.category === 'team'
+                                  ? 'bg-violet-500/12 border-violet-500/25 text-violet-700 dark:text-violet-300'
+                                  : 'bg-[var(--primary)]/10 border-[var(--primary)]/25 text-[var(--primary)]'
+                              }`}
+                            >
+                              {lang === 'bn' ? bnLbl : enLbl}
+                            </span>
+                            {log.order_no ? (
+                              <span className="text-[11px] font-extrabold text-[var(--text)] tabular-nums">
+                                #{log.order_no}
+                              </span>
+                            ) : null}
+                          </div>
+                          {log.target_name && (
+                            <div className="text-[11px] text-[var(--text-soft)] truncate">
+                              {log.target_name}
+                            </div>
+                          )}
+                        </div>
+                        <span className="text-[10px] font-medium text-[var(--text-muted)] tabular-nums shrink-0 whitespace-nowrap">
+                          {formatDateTime(log.created_at, lang)}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+        </section>
+      )}
 
       {/* About App & Developer Card */}
       <section className="glass-panel rounded-3xl p-2.5">
@@ -2750,7 +3287,7 @@ export const SettingsPage: React.FC = () => {
         typeof document !== 'undefined' &&
         createPortal(
           <div
-            className="fixed inset-0 z-[9999] bg-black/50 backdrop-blur-xs flex items-center justify-center p-4"
+            className="fixed inset-0 z-[9999] bg-black/50 flex items-center justify-center p-4"
             role="dialog"
             aria-modal="true"
             onClick={() => setUpdateFallbackModalOpen(false)}

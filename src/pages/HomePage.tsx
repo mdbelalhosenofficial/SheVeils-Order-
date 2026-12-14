@@ -15,6 +15,7 @@ import {
   Wallet,
 } from 'lucide-react';
 import { useAuth } from '@/hooks/useAuth';
+import { usePermissions } from '@/hooks/usePermissions';
 import { useI18n } from '@/i18n';
 import { useToast } from '@/hooks/useToast';
 import {
@@ -42,13 +43,16 @@ import {
 } from '@/lib/format';
 import {
   evaluateDutyStatus,
+  formatDurationShort,
   formatDutyWindow,
   formatSlotWindow,
   getDutySlots,
   getDutySummaryText,
   resolveStaffDutySchedule,
+  sortTeamEvaluationsSmart,
   useDhakaClock,
 } from '@/lib/duty';
+import { resolveStaffProfile } from '@/lib/permissions';
 import { exportOrdersCSV } from '@/lib/exportData';
 import { copyTextNativeOrWeb, isNativeApp } from '@/lib/native';
 import {
@@ -62,13 +66,11 @@ import { SourceIcon } from '@/components/SourceBadge';
 import type { Order } from '@/types';
 
 import { OrderDetailModal } from '@/components/OrderDetailModal';
+import { QuotationModal } from '@/components/QuotationModal';
 
 const NativePrintPreviewModal = lazy(() => import('@/components/NativePrintPreviewModal'));
 const DutyStatusModal = lazy(() =>
   import('@/components/DutyStatusModal').then((m) => ({ default: m.DutyStatusModal })),
-);
-const QuotationModal = lazy(() =>
-  import('@/components/QuotationModal').then((m) => ({ default: m.QuotationModal })),
 );
 
 const DEFAULT_COMPANY = {
@@ -89,7 +91,8 @@ function getTodayRangeStart() {
 
 export const HomePage: React.FC = () => {
   const { lang, t } = useI18n();
-  const { user, staff, isOwner } = useAuth();
+  const { user, staff } = useAuth();
+  const { perms, isOwner, canViewAllOrders, badgeClass: ownBadgeClass, positionLabelBn, positionLabelEn } = usePermissions();
   const { showToast } = useToast();
   const navigate = useNavigate();
 
@@ -135,12 +138,13 @@ export const HomePage: React.FC = () => {
 
   const teamDutyRows = useMemo(() => {
     const list = staffList.length > 0 ? staffList : staff ? [staff] : [];
-    return list.map((member) => {
+    const evals = list.map((member) => {
       const sched = resolveStaffDutySchedule(member, settings);
       const ev = evaluateDutyStatus(sched, clock);
       return { member, sched, ev };
     });
-  }, [clock, settings, staff, staffList]);
+    return sortTeamEvaluationsSmart(evals, settings, isOwner);
+  }, [clock, isOwner, settings, staff, staffList]);
 
   const activeDutyCount = teamDutyRows.filter((x) => x.ev.isOnDuty).length;
   const ownDutyRow = teamDutyRows.find((x) => x.member.id === (user?.id || staff?.id)) || null;
@@ -181,9 +185,9 @@ export const HomePage: React.FC = () => {
         statusFilter: 'all',
         sourceFilter: 'all',
       },
-      { userId, isOwner },
+      { userId, isOwner: canViewAllOrders },
     ).sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')));
-  }, [allCachedOrders, data, isOwner, queueOrders, user?.id]);
+  }, [allCachedOrders, canViewAllOrders, data, queueOrders, user?.id]);
 
   const activeDetailOrder = useMemo(() => {
     if (!detailOrder) return null;
@@ -245,6 +249,7 @@ export const HomePage: React.FC = () => {
           company,
           dateFilterLabel: label,
           lang,
+          maskPhone: !perms.view_customer_phone,
         }),
       );
       return;
@@ -255,6 +260,7 @@ export const HomePage: React.FC = () => {
       company,
       dateFilterLabel: label,
       lang,
+      maskPhone: !perms.view_customer_phone,
     });
   };
 
@@ -266,7 +272,11 @@ export const HomePage: React.FC = () => {
     }
     try {
       const stamp = new Date().toISOString().slice(0, 10);
-      const res = await exportOrdersCSV(todayOrdersForActions, `sheveils_orders_${stamp}.csv`);
+      const res = await exportOrdersCSV(
+        todayOrdersForActions,
+        `sheveils_orders_${stamp}.csv`,
+        !perms.view_customer_phone,
+      );
       triggerHaptic('success');
       showToast(
         res === 'shared'
@@ -300,12 +310,12 @@ export const HomePage: React.FC = () => {
 
   return (
     <div className="space-y-3 pb-4">
-      {/* Greeting Banner */}
-      <section className="glass-panel rounded-3xl p-4 flex items-center justify-between gap-3">
+      {/* Greeting Banner (Compact & Balanced) */}
+      <section className="glass-panel rounded-2xl p-3 flex items-center justify-between gap-2.5">
         <div className="min-w-0">
-          <div className="flex items-center gap-2 flex-wrap">
-            <span className="inline-flex items-center gap-1.5 text-[11.5px] font-semibold text-[var(--primary)]">
-              <Calendar className="w-3.5 h-3.5" />
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[var(--primary)]">
+              <Calendar className="w-3 h-3" />
               <span>{formatDateShort(new Date().toISOString(), lang)}</span>
             </span>
             {ownDutyRow && (
@@ -315,16 +325,16 @@ export const HomePage: React.FC = () => {
                   triggerHaptic('light');
                   setDutyModalOpen(true);
                 }}
-                className={`h-6 px-2 rounded-full border text-[10.5px] font-extrabold inline-flex items-center gap-1.5 cursor-pointer tactile ${
+                className={`h-5.5 px-2 rounded-full border text-[10px] font-extrabold inline-flex items-center gap-1 cursor-pointer tactile ${
                   ownDutyRow.ev.isOnDuty
                     ? 'border-emerald-500/35 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
                     : 'glass-sub border-[var(--border-subtle)] text-[var(--text-soft)]'
                 }`}
               >
                 <span
-                  className={`w-2 h-2 rounded-full shrink-0 ${
+                  className={`w-1.5 h-1.5 rounded-full shrink-0 ${
                     ownDutyRow.ev.isOnDuty
-                      ? 'bg-emerald-500 animate-pulse'
+                      ? 'bg-emerald-500'
                       : 'bg-slate-400 dark:bg-slate-500'
                   }`}
                 />
@@ -339,11 +349,16 @@ export const HomePage: React.FC = () => {
                 </span>
               </button>
             )}
+            {isOwner && (
+              <span className={`h-5.5 px-2 rounded-full border text-[10px] font-bold inline-flex items-center ${ownBadgeClass}`}>
+                {lang === 'bn' ? positionLabelBn : positionLabelEn}
+              </span>
+            )}
           </div>
-          <h1 className="text-lg sm:text-xl font-extrabold text-[var(--text)] tracking-tight truncate mt-1">
+          <h1 className="text-base sm:text-lg font-extrabold text-[var(--text)] tracking-tight truncate mt-0.5">
             {lang === 'bn' ? `স্বাগতম, ${firstName}` : `Welcome, ${firstName}`}
           </h1>
-          <p className="text-xs text-[var(--text-soft)]">
+          <p className="text-[11px] text-[var(--text-soft)] m-0">
             {lang === 'bn'
               ? 'আজকের অর্ডার ও ব্যবসার সারসংক্ষেপ'
               : "Today's orders & business overview"}
@@ -356,7 +371,7 @@ export const HomePage: React.FC = () => {
             triggerHaptic('light');
             setQuoteOpen(true);
           }}
-          className="px-3.5 py-2.5 rounded-2xl glass-sub border border-[var(--primary)]/25 text-[var(--primary)] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer tactile shrink-0 shadow-xs"
+          className="px-3 py-2 rounded-2xl glass-sub border border-[var(--primary)]/25 text-[var(--primary)] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer tactile shrink-0 shadow-xs"
         >
           <Calculator className="w-3.5 h-3.5" />
           <span>{t('quick_quote')}</span>
@@ -371,7 +386,7 @@ export const HomePage: React.FC = () => {
               <span
                 className={`w-2.5 h-2.5 rounded-full shrink-0 ${
                   activeDutyCount > 0
-                    ? 'bg-emerald-500 shadow-[0_0_8px_2px_rgba(16,185,129,0.6)] animate-pulse'
+                    ? 'bg-emerald-500 shadow-[0_0_8px_2px_rgba(16,185,129,0.6)]'
                     : 'bg-slate-400 dark:bg-slate-500'
                 }`}
               />
@@ -399,11 +414,21 @@ export const HomePage: React.FC = () => {
             {teamDutyRows.map(({ member, sched, ev }) => {
               const isSelf = member.id === (user?.id || staff?.id);
               const memberSlots = getDutySlots(sched);
+              const memberProf = isOwner ? resolveStaffProfile(member, settings) : null;
               const shiftPreview = ev.activeSlot
                 ? formatSlotWindow(ev.activeSlot, lang)
                 : ev.nextSlot && memberSlots.length > 1
                   ? formatSlotWindow(ev.nextSlot, lang)
                   : formatDutyWindow(sched, lang);
+              const timingHint = ev.isOnDuty && ev.remainingMinutes !== null
+                ? lang === 'bn'
+                  ? `বাকি ${formatDurationShort(ev.remainingMinutes, lang)}`
+                  : `${formatDurationShort(ev.remainingMinutes, lang)} left`
+                : !ev.isOnDuty && ev.minutesUntilStart !== null && ev.minutesUntilStart <= 180
+                  ? lang === 'bn'
+                    ? `${formatDurationShort(ev.minutesUntilStart, lang)} পর`
+                    : `in ${formatDurationShort(ev.minutesUntilStart, lang)}`
+                  : null;
               return (
                 <button
                   key={member.id}
@@ -412,7 +437,7 @@ export const HomePage: React.FC = () => {
                     triggerHaptic('light');
                     setDutyModalOpen(true);
                   }}
-                  className={`min-w-[154px] max-w-[220px] shrink-0 px-3 py-2 rounded-2xl border text-left cursor-pointer tactile ${
+                  className={`min-w-[162px] max-w-[230px] shrink-0 px-3 py-2 rounded-2xl border text-left cursor-pointer tactile ${
                     ev.isOnDuty
                       ? 'bg-emerald-500/10 border-emerald-500/35'
                       : 'glass-sub border-[var(--border-subtle)]'
@@ -423,7 +448,7 @@ export const HomePage: React.FC = () => {
                       <span
                         className={`w-2 h-2 rounded-full shrink-0 ${
                           ev.isOnDuty
-                            ? 'bg-emerald-500 shadow-[0_0_7px_2px_rgba(16,185,129,0.65)] animate-pulse'
+                            ? 'bg-emerald-500 shadow-[0_0_7px_2px_rgba(16,185,129,0.65)]'
                             : 'bg-slate-400 dark:bg-slate-500'
                         }`}
                       />
@@ -438,6 +463,28 @@ export const HomePage: React.FC = () => {
                       </span>
                     )}
                   </div>
+                  {(memberProf || timingHint) && (
+                    <div className="flex items-center gap-1 mt-1 min-w-0">
+                      {memberProf && (
+                        <span
+                          className={`px-1.5 py-0.2 rounded-full border text-[9px] font-bold shrink-0 ${memberProf.badgeClass}`}
+                        >
+                          {lang === 'bn' ? memberProf.positionLabelBn : memberProf.positionLabelEn}
+                        </span>
+                      )}
+                      {timingHint && (
+                        <span
+                          className={`text-[9.5px] font-extrabold truncate tabular-nums ${
+                            ev.isOnDuty
+                              ? 'text-emerald-700 dark:text-emerald-300'
+                              : 'text-amber-600 dark:text-amber-400'
+                          }`}
+                        >
+                          {memberProf ? `· ${timingHint}` : timingHint}
+                        </span>
+                      )}
+                    </div>
+                  )}
                   <div className="text-[10.5px] font-semibold text-[var(--text-soft)] truncate tabular-nums mt-0.5">
                     {sched.enabled ? shiftPreview : getDutySummaryText(ev, lang)}
                   </div>
@@ -496,7 +543,7 @@ export const HomePage: React.FC = () => {
           type="button"
           onClick={() => {
             triggerHaptic('light');
-            navigate('/analytics');
+            navigate(perms.view_analytics ? '/analytics' : '/orders');
           }}
           className="glass-card rounded-3xl p-3.5 text-left cursor-pointer tactile"
         >
@@ -536,7 +583,7 @@ export const HomePage: React.FC = () => {
       </section>
 
       {/* Quick Action Shortcuts */}
-      <section className="grid grid-cols-3 gap-2">
+      <section className={`grid gap-2 ${perms.export_print_orders ? 'grid-cols-3' : 'grid-cols-1'}`}>
         <button
           type="button"
           onClick={() => {
@@ -553,31 +600,35 @@ export const HomePage: React.FC = () => {
           </span>
         </button>
 
-        <button
-          type="button"
-          onClick={handleQuickPrint}
-          className="glass-panel rounded-2xl py-3 px-2 flex flex-col items-center justify-center gap-1.5 text-center cursor-pointer tactile"
-        >
-          <span className="w-8 h-8 rounded-xl bg-indigo-500/12 text-indigo-600 dark:text-indigo-400 flex items-center justify-center">
-            <Printer className="w-4 h-4" />
-          </span>
-          <span className="text-[11.5px] font-bold text-[var(--text)] leading-tight">
-            {lang === 'bn' ? 'রিপোর্ট প্রিন্ট' : 'Print Report'}
-          </span>
-        </button>
+        {perms.export_print_orders && (
+          <>
+            <button
+              type="button"
+              onClick={handleQuickPrint}
+              className="glass-panel rounded-2xl py-3 px-2 flex flex-col items-center justify-center gap-1.5 text-center cursor-pointer tactile"
+            >
+              <span className="w-8 h-8 rounded-xl bg-indigo-500/12 text-indigo-600 dark:text-indigo-400 flex items-center justify-center">
+                <Printer className="w-4 h-4" />
+              </span>
+              <span className="text-[11.5px] font-bold text-[var(--text)] leading-tight">
+                {lang === 'bn' ? 'রিপোর্ট প্রিন্ট' : 'Print Report'}
+              </span>
+            </button>
 
-        <button
-          type="button"
-          onClick={handleQuickExport}
-          className="glass-panel rounded-2xl py-3 px-2 flex flex-col items-center justify-center gap-1.5 text-center cursor-pointer tactile"
-        >
-          <span className="w-8 h-8 rounded-xl bg-emerald-500/12 text-emerald-600 dark:text-emerald-400 flex items-center justify-center">
-            <FileSpreadsheet className="w-4 h-4" />
-          </span>
-          <span className="text-[11.5px] font-bold text-[var(--text)] leading-tight">
-            {lang === 'bn' ? 'এক্সেল এক্সপোর্ট' : 'Export Excel'}
-          </span>
-        </button>
+            <button
+              type="button"
+              onClick={handleQuickExport}
+              className="glass-panel rounded-2xl py-3 px-2 flex flex-col items-center justify-center gap-1.5 text-center cursor-pointer tactile"
+            >
+              <span className="w-8 h-8 rounded-xl bg-emerald-500/12 text-emerald-600 dark:text-emerald-400 flex items-center justify-center">
+                <FileSpreadsheet className="w-4 h-4" />
+              </span>
+              <span className="text-[11.5px] font-bold text-[var(--text)] leading-tight">
+                {lang === 'bn' ? 'এক্সেল এক্সপোর্ট' : 'Export Excel'}
+              </span>
+            </button>
+          </>
+        )}
       </section>
 
       {/* Recent Orders (Latest 3-4 orders) */}
@@ -619,7 +670,7 @@ export const HomePage: React.FC = () => {
                     triggerHaptic('light');
                     setDetailOrder(ord);
                   }}
-                  className="w-full p-2.5 rounded-2xl glass-sub flex items-center justify-between gap-2 text-left cursor-pointer tactile"
+                  className="w-full p-2.5 rounded-2xl glass-sub flex items-center justify-between gap-2 text-left cursor-pointer hover:border-[var(--border-strong)]"
                 >
                   <div className="min-w-0 flex-1 space-y-0.5">
                     <div className="flex items-center gap-1.5 flex-wrap">
@@ -632,15 +683,15 @@ export const HomePage: React.FC = () => {
                         {getOrderStatusLabel(ord.status, lang)}
                       </span>
                       {creatorName && (
-                        <span className="inline-flex items-center gap-0.5 text-[10.5px] font-semibold text-[var(--text-soft)] truncate max-w-[92px]">
+                        <span className="inline-flex items-center gap-0.5 text-[10.5px] font-semibold text-[var(--text-soft)] truncate max-w-[96px]">
                           <User className="w-2.5 h-2.5 shrink-0 text-[var(--primary)]" />
                           <span className="truncate">{creatorName}</span>
                         </span>
                       )}
                       <SourceIcon source={ord.source} className="w-3.5 h-3.5 shrink-0" />
-                      <span className="text-xs font-bold text-[var(--text)] truncate">
-                        {ord.name}
-                      </span>
+                    </div>
+                    <div className="text-[13px] font-bold text-[var(--text)] leading-snug break-words line-clamp-2">
+                      {ord.name}
                     </div>
                     <div className="text-[11px] text-[var(--text-soft)] truncate tabular-nums">
                       {summary ? `${summary} · ` : ''}
@@ -649,7 +700,7 @@ export const HomePage: React.FC = () => {
                   </div>
 
                   <div className="text-right shrink-0 flex items-center gap-1.5">
-                    {ord.phone && (
+                    {ord.phone && perms.view_customer_phone && (
                       <button
                         type="button"
                         onClick={(e) => handleCopyPhone(ord, e)}
@@ -695,6 +746,7 @@ export const HomePage: React.FC = () => {
                 company,
                 dateFilterLabel: t('today'),
                 lang,
+                maskPhone: !perms.view_customer_phone,
               });
             }}
           />
@@ -711,12 +763,10 @@ export const HomePage: React.FC = () => {
       )}
 
       {quoteOpen && (
-        <Suspense fallback={null}>
-          <QuotationModal
-            open={quoteOpen}
-            onClose={() => setQuoteOpen(false)}
-          />
-        </Suspense>
+        <QuotationModal
+          open={quoteOpen}
+          onClose={() => setQuoteOpen(false)}
+        />
       )}
     </div>
   );

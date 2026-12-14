@@ -189,7 +189,7 @@ export const LoginPage: React.FC = () => {
             className="w-full py-3 rounded-full text-white font-bold text-sm flex items-center justify-center gap-2 cursor-pointer tactile disabled:opacity-60 mt-2 shadow-lg"
           >
             {submitting ? (
-              <Loader2 className="w-4 h-4 animate-spin" />
+              <Loader2 className="w-4 h-4" />
             ) : (
               <LogIn className="w-4 h-4" />
             )}

@@ -1,6 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { AnimatePresence, motion } from 'motion/react';
 import {
   BarChart3,
   Calendar,
@@ -123,29 +122,25 @@ export const AnalyticsDrilldownModal: React.FC<AnalyticsDrilldownModalProps> = (
   productCosts = [],
   isOwner,
 }) => {
-  if (typeof document === 'undefined') return null;
+  if (typeof document === 'undefined' || !target) return null;
 
   return createPortal(
-    <AnimatePresence>
-      {target ? (
-        <DrilldownSheet
-          target={target}
-          onClose={onClose}
-          onOpenOrder={onOpenOrder}
-          lang={lang}
-          periodLabel={periodLabel}
-          pFrom={pFrom}
-          pTo={pTo}
-          sales={sales}
-          profit={profit}
-          orders={orders}
-          ownerSettings={ownerSettings}
-          settings={settings}
-          productCosts={productCosts}
-          isOwner={isOwner}
-        />
-      ) : null}
-    </AnimatePresence>,
+    <DrilldownSheet
+      target={target}
+      onClose={onClose}
+      onOpenOrder={onOpenOrder}
+      lang={lang}
+      periodLabel={periodLabel}
+      pFrom={pFrom}
+      pTo={pTo}
+      sales={sales}
+      profit={profit}
+      orders={orders}
+      ownerSettings={ownerSettings}
+      settings={settings}
+      productCosts={productCosts}
+      isOwner={isOwner}
+    />,
     document.body,
   );
 };
@@ -771,19 +766,11 @@ const DrilldownSheet: React.FC<
   const Icon = model.HeaderIcon;
 
   return (
-    <motion.div
-      initial={{ opacity: 0 }}
-      animate={{ opacity: 1 }}
-      exit={{ opacity: 0 }}
-      transition={{ duration: 0.14, ease: 'easeOut' }}
-      className="fixed inset-0 z-50 bg-black/45 backdrop-blur-sm flex items-end sm:items-center justify-center"
+    <div
+      className="fixed inset-0 z-50 bg-black/45 flex items-end sm:items-center justify-center"
       onClick={onClose}
     >
-      <motion.div
-        initial={{ opacity: 0, y: 18 }}
-        animate={{ opacity: 1, y: 0 }}
-        exit={{ opacity: 0, y: 14 }}
-        transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+      <div
         onClick={(e) => e.stopPropagation()}
         role="dialog"
         aria-modal="true"
@@ -957,7 +944,7 @@ const DrilldownSheet: React.FC<
                           triggerHaptic('light');
                           onOpenOrder(ord);
                         }}
-                        className="w-full p-2.5 rounded-2xl glass-sub hover:border-[var(--primary)]/45 flex items-center justify-between gap-2 text-left cursor-pointer tactile"
+                        className="w-full p-2.5 rounded-2xl glass-sub hover:border-[var(--primary)]/45 flex items-center justify-between gap-2 text-left cursor-pointer"
                       >
                         <div className="min-w-0 flex-1 space-y-0.5">
                           <div className="flex items-center gap-1.5 flex-wrap">
@@ -1022,7 +1009,7 @@ const DrilldownSheet: React.FC<
             </div>
           )}
         </div>
-      </motion.div>
-    </motion.div>
+      </div>
+    </div>
   );
 };

@@ -1,4 +1,5 @@
 import React from 'react';
+import { createPortal } from 'react-dom';
 import { AlertTriangle, CheckCircle2, ArrowLeft } from 'lucide-react';
 import type { CustomerLookupResult, OrderLocation, OrderSource } from '@/types';
 import { useI18n } from '@/i18n';
@@ -61,7 +62,7 @@ export const PreSaveSummaryModal: React.FC<PreSaveSummaryModalProps> = ({
   lookup,
 }) => {
   const { lang, t } = useI18n();
-  if (!open) return null;
+  if (!open || typeof document === 'undefined') return null;
 
   const effectiveAdv = Math.min(advanceAmount, total);
   const due = Math.max(0, total - effectiveAdv);
@@ -73,9 +74,11 @@ export const PreSaveSummaryModal: React.FC<PreSaveSummaryModalProps> = ({
     .filter((i) => i.kind === 'return')
     .reduce((s, i) => s + i.unit_price * i.qty, 0);
 
-  return (
+  return createPortal(
     <div
-      className="fixed inset-0 z-50 bg-black/45 backdrop-blur-sm flex items-end sm:items-center justify-center"
+      className="fixed inset-0 z-[70] bg-black/50 flex items-end sm:items-center justify-center"
+      role="dialog"
+      aria-modal="true"
       onClick={onClose}
     >
       <div
@@ -253,6 +256,7 @@ export const PreSaveSummaryModal: React.FC<PreSaveSummaryModalProps> = ({
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 };

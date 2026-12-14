@@ -21,12 +21,14 @@ import {
 import { copyTextNativeOrWeb } from '@/lib/native';
 import { triggerHaptic } from '@/lib/haptics';
 import { getTelHref } from '@/lib/phone';
+import { maskPhoneNumber } from '@/lib/permissions';
 import { getOrderStatusLabel, getOrderStatusMeta } from '@/lib/orderStatus';
 import { SourceIcon, getSourceLabel } from './SourceBadge';
 
 interface OrderCardProps {
   order: Order;
   creatorName?: string;
+  maskPhone?: boolean;
   selectionMode: boolean;
   selected: boolean;
   onToggleSelect: (id: string) => void;
@@ -38,6 +40,7 @@ interface OrderCardProps {
 export const OrderCard = React.memo<OrderCardProps>(({
   order,
   creatorName,
+  maskPhone = false,
   selectionMode,
   selected,
   onToggleSelect,
@@ -105,6 +108,7 @@ export const OrderCard = React.memo<OrderCardProps>(({
 
   const handleCopyPhone = async (e: React.MouseEvent) => {
     e.stopPropagation();
+    if (maskPhone) return;
     const ok = await copyTextNativeOrWeb(order.phone);
     if (ok) {
       triggerHaptic('success');
@@ -114,6 +118,7 @@ export const OrderCard = React.memo<OrderCardProps>(({
 
   const handleCopyCourier = async (e: React.MouseEvent) => {
     e.stopPropagation();
+    if (maskPhone) return;
     const ok = await copyTextNativeOrWeb(formatCourierCopyText(order));
     if (ok) {
       triggerHaptic('success');
@@ -135,13 +140,13 @@ export const OrderCard = React.memo<OrderCardProps>(({
       onPointerCancel={cancelLongPress}
       onPointerMove={cancelLongPress}
       onClick={handleCardClick}
-      className={`relative glass-card order-card-perf rounded-2xl p-2.5 sm:p-3 space-y-1.5 cursor-pointer tactile select-none hover:border-[var(--border-strong)] ${
+      className={`relative glass-card order-card-perf rounded-2xl p-2.5 sm:p-3 space-y-1.5 cursor-pointer select-none hover:border-[var(--border-strong)] ${
         selected ? 'ring-2 ring-[var(--primary)] border-[var(--primary)]/60' : ''
       }`}
     >
       {/* Line 1: [Checkbox] #OrderNo + Status + Creator (+ Exchange) | Total + Payment */}
-      <div className="flex items-center justify-between gap-2 min-w-0">
-        <div className="flex items-center gap-1.5 min-w-0 flex-1">
+      <div className="flex items-center justify-between gap-1.5 min-w-0">
+        <div className="flex items-center gap-1 min-w-0 flex-1">
           {selectionMode && (
             <span
               className={`w-4.5 h-4.5 rounded-md border flex items-center justify-center shrink-0 ${
@@ -154,36 +159,43 @@ export const OrderCard = React.memo<OrderCardProps>(({
             </span>
           )}
 
-          <span className="text-[13.5px] font-extrabold tracking-tight text-[var(--card-navy)] tabular-nums shrink-0">
+          <span className="text-[13px] sm:text-[13.5px] font-extrabold tracking-tight text-[var(--card-navy)] tabular-nums shrink-0">
             {orderNoLabel}
           </span>
 
           <span
-            className={`inline-flex items-center px-2 py-0.5 rounded-full border text-[10px] font-bold leading-none shrink-0 whitespace-nowrap ${statusPill.cls}`}
+            className={`inline-flex items-center px-1.5 py-0.5 rounded-full border text-[9.5px] sm:text-[10px] font-bold leading-none shrink-0 whitespace-nowrap ${statusPill.cls}`}
           >
             {statusPill.label}
           </span>
 
           {resolvedCreator && (
-            <span className="inline-flex items-center gap-0.5 text-[10.5px] font-semibold text-[var(--text-soft)] min-w-0 max-w-[82px]">
+            <span className="inline-flex items-center gap-0.5 text-[10px] sm:text-[10.5px] font-semibold text-[var(--text-soft)] flex-1 min-w-[40px] max-w-[136px]">
               <User className="w-2.5 h-2.5 shrink-0 text-[var(--primary)]" />
               <span className="truncate">{resolvedCreator}</span>
             </span>
           )}
 
+          <span
+            className="inline-flex items-center shrink-0"
+            title={getSourceLabel(order.source, lang)}
+          >
+            <SourceIcon source={order.source} className="w-3.5 h-3.5 shrink-0" />
+          </span>
+
           {order.is_exchange && (
-            <span className="text-[10.5px] font-bold text-indigo-600 dark:text-indigo-400 shrink-0 whitespace-nowrap">
+            <span className="text-[10px] font-bold text-indigo-600 dark:text-indigo-400 shrink-0 whitespace-nowrap">
               · {lang === 'bn' ? 'এক্সচেঞ্জ' : 'Exch'}
             </span>
           )}
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
-          <span className="text-[14px] font-extrabold text-[var(--card-navy)] tabular-nums leading-none">
+        <div className="flex items-center gap-1 shrink-0">
+          <span className="text-[13.5px] sm:text-[14px] font-extrabold text-[var(--card-navy)] tabular-nums leading-none">
             {fmtBDT(order.total)}
           </span>
           <span
-            className={`inline-flex items-center px-2 py-0.5 rounded-full border text-[10px] font-bold leading-none tabular-nums whitespace-nowrap ${payPill.cls}`}
+            className={`inline-flex items-center px-1.5 py-0.5 rounded-full border text-[9.5px] sm:text-[10px] font-bold leading-none tabular-nums whitespace-nowrap ${payPill.cls}`}
           >
             {payPill.label}
           </span>
@@ -218,67 +230,69 @@ export const OrderCard = React.memo<OrderCardProps>(({
         </div>
       )}
 
-      {/* Line 2: Left Name · Zone + Source | Right Phone + Copy & Call */}
-      <div className="flex items-center justify-between gap-2 min-w-0">
-        <div className="flex items-center gap-1.5 min-w-0 flex-1">
-          <span className="font-bold text-[13.5px] text-[var(--card-navy)] truncate">
-            {order.name}
+      {/* Line 2: Full-width Customer Name (smart 2-line wrap for long names) · Zone */}
+      <div className="flex items-start justify-between gap-2 min-w-0">
+        <span className="font-bold text-[13.5px] sm:text-[14px] text-[var(--card-navy)] leading-snug break-words line-clamp-2 min-w-0 flex-1">
+          {order.name}
+        </span>
+        <span className="inline-flex items-center gap-0.5 text-[10.5px] font-semibold text-[var(--text-soft)] shrink-0 mt-0.5">
+          <MapPin className="w-2.5 h-2.5 shrink-0 text-[var(--primary)]" />
+          <span>{order.location === 'inside' ? t('inside_short') : t('outside_short')}</span>
+        </span>
+      </div>
+
+      {/* Line 3: Phone + Quick Actions (Copy, Call) | Copy Courier Address */}
+      <div
+        className="flex items-center justify-between gap-2 min-w-0"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center gap-1 min-w-0">
+          <span className="text-[12px] font-semibold text-[var(--text-soft)] tabular-nums truncate">
+            {maskPhone ? maskPhoneNumber(order.phone) : order.phone}
           </span>
-          <span className="inline-flex items-center gap-0.5 text-[10.5px] font-semibold text-[var(--text-soft)] shrink-0">
-            <MapPin className="w-2.5 h-2.5 shrink-0 text-[var(--primary)]" />
-            <span>{order.location === 'inside' ? t('inside_short') : t('outside_short')}</span>
-          </span>
-          <span
-            className="inline-flex items-center shrink-0"
-            title={getSourceLabel(order.source, lang)}
-          >
-            <SourceIcon source={order.source} className="w-3.5 h-3.5 shrink-0" />
-          </span>
+          {!maskPhone && (
+            <>
+              <button
+                type="button"
+                onClick={handleCopyPhone}
+                title={t('copy')}
+                aria-label={`${t('copy')} ${order.phone}`}
+                className="w-7 h-7 rounded-xl glass-sub text-[var(--primary)] inline-flex items-center justify-center cursor-pointer tactile shrink-0"
+              >
+                <Copy className="w-3.5 h-3.5" />
+              </button>
+              <a
+                href={getTelHref(order.phone)}
+                title={t('call')}
+                aria-label={`${t('call')} ${order.phone}`}
+                className="w-7 h-7 rounded-xl bg-emerald-500/14 border border-emerald-500/25 text-emerald-700 dark:text-emerald-400 inline-flex items-center justify-center tactile shrink-0"
+              >
+                <Phone className="w-3.5 h-3.5" />
+              </a>
+            </>
+          )}
         </div>
 
-        <div
-          className="flex items-center gap-1 shrink-0"
-          onClick={(e) => e.stopPropagation()}
-        >
-          <span className="text-[12px] font-semibold text-[var(--text-soft)] tabular-nums">
-            {order.phone}
-          </span>
+        {!maskPhone && (
           <button
             type="button"
-            onClick={handleCopyPhone}
-            title={t('copy')}
-            aria-label={`${t('copy')} ${order.phone}`}
-            className="w-8 h-8 rounded-xl glass-sub text-[var(--primary)] inline-flex items-center justify-center cursor-pointer tactile shrink-0"
+            onClick={handleCopyCourier}
+            title={lang === 'bn' ? 'কুরিয়ার ঠিকানা কপি করুন' : 'Copy formatted courier address'}
+            aria-label={lang === 'bn' ? 'ঠিকানা কপি' : 'Copy Address'}
+            className="h-7 px-2.5 rounded-xl glass-sub text-[10.5px] font-bold text-[var(--primary)] inline-flex items-center gap-1 cursor-pointer tactile shrink-0 whitespace-nowrap"
           >
-            <Copy className="w-3.5 h-3.5" />
+            <Copy className="w-3 h-3 shrink-0" />
+            <span>{lang === 'bn' ? 'ঠিকানা কপি' : 'Copy Address'}</span>
           </button>
-          <a
-            href={getTelHref(order.phone)}
-            title={t('call')}
-            aria-label={`${t('call')} ${order.phone}`}
-            className="w-8 h-8 rounded-xl bg-emerald-500/14 border border-emerald-500/25 text-emerald-700 dark:text-emerald-400 inline-flex items-center justify-center tactile shrink-0"
-          >
-            <Phone className="w-3.5 h-3.5" />
-          </a>
-        </div>
+        )}
       </div>
 
-      {/* Line 3: Customer Address (1 line truncated) | Copy Address Button */}
-      <div className="flex items-center justify-between gap-2 min-w-0">
-        <p className="text-[11.5px] font-medium text-[var(--text-soft)] truncate flex-1 min-w-0 m-0">
+      {/* Line 4: Full-Width Customer Address */}
+      {order.address && (
+        <p className="text-[11.5px] font-medium text-[var(--text-soft)] leading-snug line-clamp-1 break-words m-0">
           {order.address}
         </p>
-        <button
-          type="button"
-          onClick={handleCopyCourier}
-          title={lang === 'bn' ? 'কুরিয়ার ঠিকানা কপি করুন' : 'Copy formatted courier address'}
-          aria-label={lang === 'bn' ? 'ঠিকানা কপি' : 'Copy Address'}
-          className="h-7 px-2.5 rounded-xl glass-sub text-[10.5px] font-bold text-[var(--primary)] inline-flex items-center gap-1 cursor-pointer tactile shrink-0 whitespace-nowrap"
-        >
-          <Copy className="w-3 h-3 shrink-0" />
-          <span>{lang === 'bn' ? 'ঠিকানা কপি' : 'Copy Address'}</span>
-        </button>
-      </div>
+      )}
 
       {/* Line 4: Clean Product Summary + Date/Time */}
       <div className="flex items-center justify-between gap-2 pt-0.5 min-w-0 border-t border-[var(--border-subtle)]/60">

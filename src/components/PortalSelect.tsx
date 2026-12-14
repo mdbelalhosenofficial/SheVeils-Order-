@@ -141,7 +141,7 @@ export function PortalSelect<T extends string = string>({
           <span className="truncate">{selectedOption?.label || ''}</span>
         </span>
         <ChevronDown
-          className={`w-3.5 h-3.5 text-[var(--text-soft)] shrink-0 transition-transform duration-150 ${
+          className={`w-3.5 h-3.5 text-[var(--text-soft)] shrink-0 ${
             open ? 'rotate-180 text-[var(--primary)]' : ''
           }`}
         />
@@ -198,7 +198,7 @@ export function PortalSelect<T extends string = string>({
                       onChange(opt.value);
                       setOpen(false);
                     }}
-                    className={`w-full px-3 py-2.5 rounded-xl flex items-center justify-between gap-2 text-left text-xs font-bold cursor-pointer transition-colors ${
+                    className={`w-full px-3 py-2.5 rounded-xl flex items-center justify-between gap-2 text-left text-xs font-bold cursor-pointer ${
                       isSelected
                         ? `${activeBg} ${activeText}`
                         : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'

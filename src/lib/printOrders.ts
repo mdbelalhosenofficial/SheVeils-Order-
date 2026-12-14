@@ -3,6 +3,7 @@ import type { Lang } from '@/i18n';
 import { formatCompactItemCode, getPaymentBreakdown } from './format';
 import { ORDER_STATUSES, getOrderStatusLabel, normalizeOrderStatus } from './orderStatus';
 import { saveTextFileNativeOrWeb } from './native';
+import { maskPhoneNumber } from './permissions';
 import { getMediaUrl } from './supabase';
 
 declare global {
@@ -43,8 +44,9 @@ export function buildOrdersPrintHtml(params: {
   dateFilterLabel: string;
   searchQuery?: string;
   lang: Lang;
+  maskPhone?: boolean;
 }): string {
-  const { orders, company, dateFilterLabel, searchQuery, lang } = params;
+  const { orders, company, dateFilterLabel, searchQuery, lang, maskPhone = false } = params;
   const isBn = lang === 'bn';
 
   let totalPcs = 0;
@@ -91,10 +93,12 @@ export function buildOrdersPrintHtml(params: {
       const staffName = o.created_by_name ? esc(o.created_by_name) : '—';
       const sourceLabel = esc(SOURCE_LABELS[o.source] || o.source);
 
+      const displayPhone = maskPhone ? maskPhoneNumber(o.phone) : o.phone;
+
       return `<tr style="${zebra}">
         <td class="num bold col-id">#${o.order_no > 0 ? o.order_no : 'Q'}</td>
         <td class="num col-date"><div>${dateStr}</div><div class="sub">${timeStr}</div></td>
-        <td class="col-cust"><strong>${esc(o.name)}</strong><div class="sub num">${esc(o.phone)}</div></td>
+        <td class="col-cust"><strong>${esc(o.name)}</strong><div class="sub num">${esc(displayPhone)}</div></td>
         <td class="col-addr">${esc(o.address)}${o.notes ? `<div class="sub">Note: ${esc(o.notes)}</div>` : ''}</td>
         <td class="codes-cell col-codes">${compactCodes.join(' ')}</td>
         <td class="col-staff"><strong>${staffName}</strong><div class="sub">${sourceLabel}</div></td>
@@ -313,6 +317,7 @@ export function printOrdersTable(params: {
   dateFilterLabel: string;
   searchQuery?: string;
   lang: Lang;
+  maskPhone?: boolean;
 }): void {
   const html = buildOrdersPrintHtml(params);
   const stamp = new Date().toISOString().slice(0, 10);
@@ -325,6 +330,7 @@ export async function shareOrdersPrintSheetNative(params: {
   dateFilterLabel: string;
   searchQuery?: string;
   lang: Lang;
+  maskPhone?: boolean;
 }): Promise<'shared' | 'downloaded'> {
   const html = buildOrdersPrintHtml(params);
   const stamp = new Date().toISOString().slice(0, 10);

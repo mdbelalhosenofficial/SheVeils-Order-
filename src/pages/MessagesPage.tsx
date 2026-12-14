@@ -4,6 +4,7 @@ import {
   ArrowUp,
   ChevronDown,
   Copy,
+  Lock,
   Pencil,
   Plus,
   Search,
@@ -12,6 +13,7 @@ import {
 } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useI18n } from '@/i18n';
+import { usePermissions } from '@/hooks/usePermissions';
 import { useToast } from '@/hooks/useToast';
 import { isNetworkError, refreshPendingQueueStats, useSavedMessages } from '@/hooks/useAppData';
 import { writeLocalJson } from '@/lib/localCache';
@@ -24,6 +26,8 @@ import type { SavedMessage } from '@/types';
 export const MessagesPage: React.FC = () => {
   const { lang, t } = useI18n();
   const { showToast } = useToast();
+  const { perms } = usePermissions();
+  const canManageMessages = perms.manage_messages;
   const qc = useQueryClient();
   const { data: messages = [], isLoading, isError, refetch } = useSavedMessages();
 
@@ -81,7 +85,7 @@ export const MessagesPage: React.FC = () => {
 
   const handleAdd = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (adding || !title.trim() || !body.trim()) return;
+    if (!canManageMessages || adding || !title.trim() || !body.trim()) return;
     setAdding(true);
     const cleanTitle = title.trim();
     const cleanBody = body.trim();
@@ -154,7 +158,7 @@ export const MessagesPage: React.FC = () => {
   };
 
   const handleSaveEdit = async () => {
-    if (savingEdit || !editing || !editTitle.trim() || !editBody.trim()) return;
+    if (!canManageMessages || savingEdit || !editing || !editTitle.trim() || !editBody.trim()) return;
     setSavingEdit(true);
     const cleanTitle = editTitle.trim();
     const cleanBody = editBody.trim();
@@ -209,6 +213,7 @@ export const MessagesPage: React.FC = () => {
   };
 
   const handleDelete = async (id: string) => {
+    if (!canManageMessages) return;
     const currentList = qc.getQueryData<SavedMessage[]>(['saved_messages']) || messages;
     const prevList = currentList;
     const nextList = currentList
@@ -250,6 +255,7 @@ export const MessagesPage: React.FC = () => {
   };
 
   const handleSwap = async (idx: number, dir: -1 | 1) => {
+    if (!canManageMessages) return;
     const current = qc.getQueryData<SavedMessage[]>(['saved_messages']) || messages;
     const targetIdx = idx + dir;
     if (targetIdx < 0 || targetIdx >= current.length) return;
@@ -316,81 +322,100 @@ export const MessagesPage: React.FC = () => {
   return (
     <div className="space-y-3 pb-4">
       {/* Header + Collapsible New Saved Message Composer */}
-      <section className="glass-panel rounded-3xl p-3.5 space-y-2.5">
-        <button
-          type="button"
-          onClick={() => {
-            triggerHaptic('light');
-            setComposerOpen((v) => !v);
-          }}
-          className="w-full flex items-center justify-between gap-2 cursor-pointer"
-        >
-          <div className="flex items-center gap-2 min-w-0">
-            <span className="w-7 h-7 rounded-xl bg-[var(--primary)]/12 text-[var(--primary)] flex items-center justify-center shrink-0">
-              <Plus className="w-4 h-4" />
-            </span>
-            <div className="text-left min-w-0">
-              <h2 className="text-xs font-extrabold text-[var(--text)] uppercase tracking-wider truncate">
-                {t('saved_messages')}
-              </h2>
-              <p className="text-[11px] text-[var(--text-soft)] truncate">
-                {lang === 'bn'
-                  ? 'নতুন মেসেজ যোগ বা দ্রুত সাজান'
-                  : 'Add or organize quick message templates'}
-              </p>
+      {canManageMessages ? (
+        <section className="glass-panel rounded-3xl p-3.5 space-y-2.5">
+          <button
+            type="button"
+            onClick={() => {
+              triggerHaptic('light');
+              setComposerOpen((v) => !v);
+            }}
+            className="w-full flex items-center justify-between gap-2 cursor-pointer"
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="w-7 h-7 rounded-xl bg-[var(--primary)]/12 text-[var(--primary)] flex items-center justify-center shrink-0">
+                <Plus className="w-4 h-4" />
+              </span>
+              <div className="text-left min-w-0">
+                <h2 className="text-xs font-extrabold text-[var(--text)] uppercase tracking-wider truncate">
+                  {t('saved_messages')}
+                </h2>
+                <p className="text-[11px] text-[var(--text-soft)] truncate">
+                  {lang === 'bn'
+                    ? 'নতুন মেসেজ যোগ বা দ্রুত সাজান'
+                    : 'Add or organize quick message templates'}
+                </p>
+              </div>
             </div>
-          </div>
-          <ChevronDown
-            className={`w-4 h-4 text-[var(--text-soft)] shrink-0 transition-transform ${
-              composerOpen ? 'rotate-180' : ''
-            }`}
-          />
-        </button>
+            <ChevronDown
+              className={`w-4 h-4 text-[var(--text-soft)] shrink-0 ${
+                composerOpen ? 'rotate-180' : ''
+              }`}
+            />
+          </button>
 
-        {composerOpen && (
-          <form onSubmit={handleAdd} className="space-y-2.5 pt-1 border-t border-[var(--border-subtle)]">
-            <input
-              type="text"
-              required
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-              placeholder={t('msg_title')}
-              className="w-full px-3.5 py-2.5 rounded-2xl glass-input text-sm font-semibold text-[var(--text)]"
-            />
-            <textarea
-              rows={3}
-              required
-              value={body}
-              onChange={(e) => setBody(e.target.value)}
-              placeholder={t('msg_text')}
-              className="w-full px-3.5 py-2 rounded-2xl glass-input text-xs leading-relaxed text-[var(--text)] resize-none"
-            />
-            <div className="flex flex-wrap gap-1.5">
-              {quickSnippets.map((snip) => (
-                <button
-                  key={snip.label}
-                  type="button"
-                  onClick={() => {
-                    triggerHaptic('light');
-                    setBody((prev) => appendSnippet(prev, snip.text));
-                  }}
-                  className="px-2.5 py-1 rounded-xl glass-sub border border-[var(--border-subtle)] text-[11px] font-semibold text-[var(--text-soft)] hover:text-[var(--text)] cursor-pointer tactile"
-                >
-                  + {snip.label}
-                </button>
-              ))}
-            </div>
-            <button
-              type="submit"
-              disabled={adding}
-              className="w-full h-10 rounded-2xl bg-[var(--primary)] hover:bg-[var(--primary-dark)] text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer tactile shadow-sm disabled:opacity-60"
-            >
-              <Plus className="w-4 h-4" />
-              <span>{t('add_message')}</span>
-            </button>
-          </form>
-        )}
-      </section>
+          {composerOpen && (
+            <form onSubmit={handleAdd} className="space-y-2.5 pt-1 border-t border-[var(--border-subtle)]">
+              <input
+                type="text"
+                required
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                placeholder={t('msg_title')}
+                className="w-full px-3.5 py-2.5 rounded-2xl glass-input text-sm font-semibold text-[var(--text)]"
+              />
+              <textarea
+                rows={3}
+                required
+                value={body}
+                onChange={(e) => setBody(e.target.value)}
+                placeholder={t('msg_text')}
+                className="w-full px-3.5 py-2 rounded-2xl glass-input text-xs leading-relaxed text-[var(--text)] resize-none"
+              />
+              <div className="flex flex-wrap gap-1.5">
+                {quickSnippets.map((snip) => (
+                  <button
+                    key={snip.label}
+                    type="button"
+                    onClick={() => {
+                      triggerHaptic('light');
+                      setBody((prev) => appendSnippet(prev, snip.text));
+                    }}
+                    className="px-2.5 py-1 rounded-xl glass-sub border border-[var(--border-subtle)] text-[11px] font-semibold text-[var(--text-soft)] hover:text-[var(--text)] cursor-pointer tactile"
+                  >
+                    + {snip.label}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="submit"
+                disabled={adding}
+                className="w-full h-10 rounded-2xl bg-[var(--primary)] hover:bg-[var(--primary-dark)] text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer tactile shadow-sm disabled:opacity-60"
+              >
+                <Plus className="w-4 h-4" />
+                <span>{t('add_message')}</span>
+              </button>
+            </form>
+          )}
+        </section>
+      ) : (
+        <section className="glass-panel rounded-3xl px-3.5 py-3 flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <h2 className="text-xs font-extrabold text-[var(--text)] uppercase tracking-wider truncate">
+              {t('saved_messages')}
+            </h2>
+            <p className="text-[11px] text-[var(--text-soft)] truncate">
+              {lang === 'bn'
+                ? 'মেসেজ কপি করে ব্যবহার করুন — এডিট অনুমতি সীমিত'
+                : 'Quick reply templates (read-only access)'}
+            </p>
+          </div>
+          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full glass-sub text-[10.5px] font-bold text-[var(--text-soft)] shrink-0">
+            <Lock className="w-3 h-3 text-[var(--primary)]" />
+            <span>{lang === 'bn' ? 'রিড-অনলি' : 'Read-only'}</span>
+          </span>
+        </section>
+      )}
 
       {/* Instant Search Bar */}
       {messages.length > 0 && (
@@ -418,7 +443,7 @@ export const MessagesPage: React.FC = () => {
 
       {/* Saved Messages List */}
       {isLoading && messages.length === 0 ? (
-        <div className="h-32 rounded-3xl glass-card animate-pulse" />
+        <div className="h-32 rounded-3xl glass-card" />
       ) : isError && messages.length === 0 ? (
         <div className="glass-panel border-red-500/30 rounded-3xl p-5 text-center space-y-2">
           <div className="text-xs font-bold text-[var(--danger)]">{t('error_generic')}</div>
@@ -457,75 +482,77 @@ export const MessagesPage: React.FC = () => {
             <div key={m.id} className="glass-card rounded-3xl p-3.5 space-y-2">
               <div className="flex items-center justify-between gap-2">
                 <h3 className="text-sm font-bold text-[var(--text)] truncate">{m.title}</h3>
-                <div className="flex items-center gap-1 shrink-0">
-                  {!trimmedSearch && (
-                    <>
-                      <button
-                        type="button"
-                        disabled={idx === 0}
-                        onClick={() => handleSwap(idx, -1)}
-                        className="w-7 h-7 rounded-xl glass-sub flex items-center justify-center text-[var(--text-soft)] disabled:opacity-35 cursor-pointer tactile"
-                      >
-                        <ArrowUp className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        disabled={idx === filteredMessages.length - 1}
-                        onClick={() => handleSwap(idx, 1)}
-                        className="w-7 h-7 rounded-xl glass-sub flex items-center justify-center text-[var(--text-soft)] disabled:opacity-35 cursor-pointer tactile"
-                      >
-                        <ArrowDown className="w-3.5 h-3.5" />
-                      </button>
-                    </>
-                  )}
-                  {confirmDeleteId === m.id ? (
-                    <div className="flex items-center gap-1">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setConfirmDeleteId(null);
-                          handleDelete(m.id);
-                        }}
-                        className="px-2 py-1 rounded-xl bg-red-600 text-white text-[10.5px] font-bold cursor-pointer tactile"
-                      >
-                        {lang === 'bn' ? 'মুছুন' : 'Delete'}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setConfirmDeleteId(null)}
-                        className="px-2 py-1 rounded-xl glass-sub text-[10.5px] font-bold text-[var(--text-soft)] cursor-pointer tactile"
-                      >
-                        {t('cancel')}
-                      </button>
-                    </div>
-                  ) : (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setEditing(m);
-                          setEditTitle(m.title);
-                          setEditBody(m.body);
-                        }}
-                        aria-label={t('edit')}
-                        className="w-8 h-8 rounded-xl bg-[var(--primary)]/12 text-[var(--primary)] flex items-center justify-center cursor-pointer tactile"
-                      >
-                        <Pencil className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          triggerHaptic('warning');
-                          setConfirmDeleteId(m.id);
-                        }}
-                        aria-label={t('delete')}
-                        className="w-8 h-8 rounded-xl bg-red-500/12 text-[var(--danger)] flex items-center justify-center cursor-pointer tactile"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </>
-                  )}
-                </div>
+                {canManageMessages && (
+                  <div className="flex items-center gap-1 shrink-0">
+                    {!trimmedSearch && (
+                      <>
+                        <button
+                          type="button"
+                          disabled={idx === 0}
+                          onClick={() => handleSwap(idx, -1)}
+                          className="w-7 h-7 rounded-xl glass-sub flex items-center justify-center text-[var(--text-soft)] disabled:opacity-35 cursor-pointer tactile"
+                        >
+                          <ArrowUp className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={idx === filteredMessages.length - 1}
+                          onClick={() => handleSwap(idx, 1)}
+                          className="w-7 h-7 rounded-xl glass-sub flex items-center justify-center text-[var(--text-soft)] disabled:opacity-35 cursor-pointer tactile"
+                        >
+                          <ArrowDown className="w-3.5 h-3.5" />
+                        </button>
+                      </>
+                    )}
+                    {confirmDeleteId === m.id ? (
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setConfirmDeleteId(null);
+                            handleDelete(m.id);
+                          }}
+                          className="px-2 py-1 rounded-xl bg-red-600 text-white text-[10.5px] font-bold cursor-pointer tactile"
+                        >
+                          {lang === 'bn' ? 'মুছুন' : 'Delete'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(null)}
+                          className="px-2 py-1 rounded-xl glass-sub text-[10.5px] font-bold text-[var(--text-soft)] cursor-pointer tactile"
+                        >
+                          {t('cancel')}
+                        </button>
+                      </div>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditing(m);
+                            setEditTitle(m.title);
+                            setEditBody(m.body);
+                          }}
+                          aria-label={t('edit')}
+                          className="w-8 h-8 rounded-xl bg-[var(--primary)]/12 text-[var(--primary)] flex items-center justify-center cursor-pointer tactile"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            triggerHaptic('warning');
+                            setConfirmDeleteId(m.id);
+                          }}
+                          aria-label={t('delete')}
+                          className="w-8 h-8 rounded-xl bg-red-500/12 text-[var(--danger)] flex items-center justify-center cursor-pointer tactile"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </>
+                    )}
+                  </div>
+                )}
               </div>
 
               <pre className="glass-sub rounded-2xl p-3 text-xs whitespace-pre-wrap font-sans text-[var(--text)] leading-relaxed">
@@ -548,7 +575,9 @@ export const MessagesPage: React.FC = () => {
       {/* Edit Modal */}
       {editing && (
         <div
-          className="fixed inset-0 z-50 bg-black/45 backdrop-blur-sm flex items-end sm:items-center justify-center"
+          className="fixed inset-0 z-50 bg-black/50 flex items-end sm:items-center justify-center"
+          role="dialog"
+          aria-modal="true"
           onClick={() => setEditing(null)}
         >
           <div

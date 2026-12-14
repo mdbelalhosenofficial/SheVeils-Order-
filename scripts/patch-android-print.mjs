@@ -44,6 +44,7 @@ if (fs.existsSync(manifestPath)) {
     'android.permission.INTERNET',
     'android.permission.VIBRATE',
     'android.permission.REQUEST_INSTALL_PACKAGES',
+    'android.permission.POST_NOTIFICATIONS',
   ];
 
   const missingPermissions = permissionsToEnsure.filter((perm) => !manifest.includes(perm));
@@ -68,8 +69,16 @@ if (fs.existsSync(manifestPath)) {
     manifest = manifest.replace('</application>', `${providerTag}\n    </application>`);
   }
 
+  if (!manifest.includes('.DutyAlarmReceiver')) {
+    const receiverTag = `
+        <receiver
+            android:name=".DutyAlarmReceiver"
+            android:exported="false" />`;
+    manifest = manifest.replace('</application>', `${receiverTag}\n    </application>`);
+  }
+
   fs.writeFileSync(manifestPath, manifest, 'utf8');
-  console.log('[patch-android] Ensured permissions and FileProvider in AndroidManifest.xml.');
+  console.log('[patch-android] Ensured permissions, FileProvider, and DutyAlarmReceiver in AndroidManifest.xml.');
 }
 
 // 2. Write res/xml/sheveils_file_paths.xml for APK FileProvider installs
@@ -105,23 +114,105 @@ for (const gradleRel of ['android/app/build.gradle', 'android/app/build.gradle.k
   );
 }
 
-// 4. Patch MainActivity.java with AndroidPrint, AndroidHaptics, and AndroidUpdater bridges
-const mainActivityPath = path.resolve(
+// 4. Write DutyAlarmReceiver.java & Patch MainActivity.java with bridges
+const javaPackageDir = path.resolve(
   process.cwd(),
-  'android/app/src/main/java/com/sheveils/orders/MainActivity.java',
+  'android/app/src/main/java/com/sheveils/orders',
 );
+const mainActivityPath = path.join(javaPackageDir, 'MainActivity.java');
 
 if (!fs.existsSync(mainActivityPath)) {
   console.warn('[patch-android] MainActivity.java not found, skipping:', mainActivityPath);
   process.exit(0);
 }
 
+const dutyReceiverSource = `package com.sheveils.orders;
+
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.os.Build;
+
+public class DutyAlarmReceiver extends BroadcastReceiver {
+    private static final String CHANNEL_ID = "sheveils_duty_alerts_v1";
+
+    @Override
+    public void onReceive(Context context, Intent intent) {
+        if (context == null || intent == null) return;
+        String title = intent.getStringExtra("title");
+        String body = intent.getStringExtra("body");
+        int notifId = intent.getIntExtra("notifId", 7100);
+        if (title == null || title.trim().isEmpty()) return;
+        if (body == null) body = "";
+
+        try {
+            NotificationManager nm = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm == null) return;
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                NotificationChannel channel = new NotificationChannel(
+                        CHANNEL_ID,
+                        "Duty Shift Alerts",
+                        NotificationManager.IMPORTANCE_HIGH
+                );
+                channel.setDescription("Upcoming and active duty shift reminders");
+                channel.enableVibration(true);
+                nm.createNotificationChannel(channel);
+            }
+
+            Intent launchIntent = new Intent(context, MainActivity.class);
+            launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            int piFlags = PendingIntent.FLAG_UPDATE_CURRENT;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                piFlags |= PendingIntent.FLAG_IMMUTABLE;
+            }
+            PendingIntent contentPi = PendingIntent.getActivity(context, notifId, launchIntent, piFlags);
+
+            Notification.Builder builder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                    ? new Notification.Builder(context, CHANNEL_ID)
+                    : new Notification.Builder(context);
+
+            int iconRes = context.getApplicationInfo().icon;
+            if (iconRes == 0) {
+                iconRes = android.R.drawable.ic_lock_idle_alarm;
+            }
+
+            builder.setSmallIcon(iconRes)
+                    .setContentTitle(title)
+                    .setContentText(body)
+                    .setStyle(new Notification.BigTextStyle().bigText(body))
+                    .setContentIntent(contentPi)
+                    .setAutoCancel(true)
+                    .setDefaults(Notification.DEFAULT_SOUND | Notification.DEFAULT_VIBRATE);
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                builder.setCategory(Notification.CATEGORY_REMINDER);
+            }
+
+            nm.notify(notifId, builder.build());
+        } catch (Exception ignored) {
+        }
+    }
+}
+`;
+
+fs.writeFileSync(path.join(javaPackageDir, 'DutyAlarmReceiver.java'), dutyReceiverSource, 'utf8');
+console.log('[patch-android] Wrote DutyAlarmReceiver.java.');
+
 const javaSource = `package com.sheveils.orders;
 
+import android.Manifest;
+import android.app.AlarmManager;
+import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
 import android.media.AudioAttributes;
 import android.net.Uri;
 import android.os.Build;
@@ -135,6 +226,8 @@ import android.provider.Settings;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import androidx.core.app.ActivityCompat;
+import androidx.core.content.ContextCompat;
 import androidx.core.content.FileProvider;
 import com.getcapacitor.BridgeActivity;
 import java.io.BufferedInputStream;
@@ -146,6 +239,8 @@ import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.util.HashSet;
+import java.util.Set;
 import org.json.JSONObject;
 
 public class MainActivity extends BridgeActivity {
@@ -203,6 +298,7 @@ public class MainActivity extends BridgeActivity {
         webView.addJavascriptInterface(new AndroidPrintBridge(), "AndroidPrint");
         webView.addJavascriptInterface(new AndroidHapticsBridge(), "AndroidHaptics");
         webView.addJavascriptInterface(new AndroidUpdaterBridge(), "AndroidUpdater");
+        webView.addJavascriptInterface(new AndroidDutyAlertBridge(), "AndroidDutyAlert");
     }
 
     private void emitUpdateState(final String state, final int progress, final String message) {
@@ -522,8 +618,108 @@ public class MainActivity extends BridgeActivity {
             });
         }
     }
+
+    private class AndroidDutyAlertBridge {
+        private static final String PREF_NAME = "sheveils_duty_alarms";
+        private static final String KEY_CODES = "scheduled_codes";
+
+        @JavascriptInterface
+        public String hasPermission() {
+            if (Build.VERSION.SDK_INT < 33) {
+                return "granted";
+            }
+            int granted = ContextCompat.checkSelfPermission(
+                    MainActivity.this,
+                    Manifest.permission.POST_NOTIFICATIONS
+            );
+            return granted == PackageManager.PERMISSION_GRANTED ? "granted" : "denied";
+        }
+
+        @JavascriptInterface
+        public String requestPermission() {
+            if (Build.VERSION.SDK_INT < 33) {
+                return "granted";
+            }
+            if ("granted".equals(hasPermission())) {
+                return "granted";
+            }
+            runOnUiThread(() -> {
+                try {
+                    ActivityCompat.requestPermissions(
+                            MainActivity.this,
+                            new String[]{Manifest.permission.POST_NOTIFICATIONS},
+                            4201
+                    );
+                } catch (Exception ignored) {
+                }
+            });
+            return "prompt";
+        }
+
+        @JavascriptInterface
+        public void scheduleShift(final int requestCode, final long triggerAtMs, final String title, final String body) {
+            if (triggerAtMs <= System.currentTimeMillis() + 1000L) return;
+            if (title == null || title.trim().isEmpty()) return;
+            try {
+                AlarmManager am = (AlarmManager) MainActivity.this.getSystemService(Context.ALARM_SERVICE);
+                if (am == null) return;
+
+                Intent intent = new Intent(MainActivity.this, DutyAlarmReceiver.class);
+                intent.putExtra("title", title);
+                intent.putExtra("body", body != null ? body : "");
+                intent.putExtra("notifId", requestCode);
+
+                int flags = PendingIntent.FLAG_UPDATE_CURRENT;
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    flags |= PendingIntent.FLAG_IMMUTABLE;
+                }
+                PendingIntent pi = PendingIntent.getBroadcast(MainActivity.this, requestCode, intent, flags);
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMs, pi);
+                } else {
+                    am.set(AlarmManager.RTC_WAKEUP, triggerAtMs, pi);
+                }
+
+                SharedPreferences prefs = getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
+                Set<String> codes = new HashSet<>(prefs.getStringSet(KEY_CODES, new HashSet<>()));
+                codes.add(String.valueOf(requestCode));
+                prefs.edit().putStringSet(KEY_CODES, codes).apply();
+            } catch (Exception ignored) {
+            }
+        }
+
+        @JavascriptInterface
+        public void cancelAll() {
+            try {
+                AlarmManager am = (AlarmManager) MainActivity.this.getSystemService(Context.ALARM_SERVICE);
+                SharedPreferences prefs = getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
+                Set<String> codes = prefs.getStringSet(KEY_CODES, new HashSet<>());
+                if (am != null && codes != null) {
+                    int flags = PendingIntent.FLAG_NO_CREATE;
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                        flags |= PendingIntent.FLAG_IMMUTABLE;
+                    }
+                    for (String codeStr : codes) {
+                        try {
+                            int code = Integer.parseInt(codeStr);
+                            Intent intent = new Intent(MainActivity.this, DutyAlarmReceiver.class);
+                            PendingIntent pi = PendingIntent.getBroadcast(MainActivity.this, code, intent, flags);
+                            if (pi != null) {
+                                am.cancel(pi);
+                                pi.cancel();
+                            }
+                        } catch (Exception ignored) {
+                        }
+                    }
+                }
+                prefs.edit().remove(KEY_CODES).apply();
+            } catch (Exception ignored) {
+            }
+        }
+    }
 }
 `;
 
 fs.writeFileSync(mainActivityPath, javaSource, 'utf8');
-console.log('[patch-android] Patched MainActivity.java with Print, Haptics, and In-App Updater bridges.');
+console.log('[patch-android] Patched MainActivity.java with Print, Haptics, Updater, and DutyAlert bridges.');

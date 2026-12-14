@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { CheckCircle2, Copy, WifiOff } from 'lucide-react';
 import type { Order } from '@/types';
 import { useI18n, type Lang } from '@/i18n';
@@ -25,7 +26,7 @@ export const SuccessModal: React.FC<SuccessModalProps> = ({
     if (order) setMsgLang('bn');
   }, [order?.id]);
 
-  if (!order) return null;
+  if (!order || typeof document === 'undefined') return null;
 
   const message = generateConfirmationMessage(order, msgLang);
 
@@ -34,9 +35,11 @@ export const SuccessModal: React.FC<SuccessModalProps> = ({
     if (ok) showToast(t('copied'));
   };
 
-  return (
+  return createPortal(
     <div
-      className="fixed inset-0 z-50 bg-black/45 backdrop-blur-sm flex items-end sm:items-center justify-center"
+      className="fixed inset-0 z-[70] bg-black/50 flex items-end sm:items-center justify-center"
+      role="dialog"
+      aria-modal="true"
       onClick={onClose}
     >
       <div
@@ -106,6 +109,7 @@ export const SuccessModal: React.FC<SuccessModalProps> = ({
           {t('close')}
         </button>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 };

@@ -73,6 +73,7 @@ export function computeLocalSalesSummary(params: {
   userId: string;
   isOwner: boolean;
   teamSalesVisible?: boolean;
+  canViewTeamSales?: boolean;
   staffList?: StaffMember[];
 }): SalesSummary {
   const {
@@ -83,6 +84,7 @@ export function computeLocalSalesSummary(params: {
     userId,
     isOwner,
     teamSalesVisible = false,
+    canViewTeamSales = false,
     staffList = [],
   } = params;
 
@@ -286,7 +288,7 @@ export function computeLocalSalesSummary(params: {
   }
 
   return {
-    team_sales_visible: isOwner ? teamSalesVisible : false,
+    team_sales_visible: Boolean(canViewTeamSales || (isOwner && teamSalesVisible)),
     is_owner: isOwner,
     totals: {
       total_orders: totalOrders,

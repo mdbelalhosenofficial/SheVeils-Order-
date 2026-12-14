@@ -1,46 +1,30 @@
-import React, { Suspense, lazy } from 'react';
+import React, { Suspense } from 'react';
 import { Navigate, Route, Routes } from 'react-router-dom';
 import { useAuth } from '@/hooks/useAuth';
 import { Layout } from '@/components/Layout';
 import LoginPage from '@/pages/LoginPage';
-import HomePage from '@/pages/HomePage';
+import NewOrderPage from '@/pages/NewOrderPage';
+import SettingsPage from '@/pages/SettingsPage';
+import {
+  AnalyticsPage,
+  HomePage,
+  MessagesPage,
+  OrdersPage,
+} from '@/components/MainTabViews';
 
-const loadNewOrderPage = () => import('@/pages/NewOrderPage');
-const loadOrdersPage = () => import('@/pages/OrdersPage');
-const loadAnalyticsPage = () => import('@/pages/AnalyticsPage');
-const loadMessagesPage = () => import('@/pages/MessagesPage');
-const loadSettingsPage = () => import('@/pages/SettingsPage');
-
-const NewOrderPage = lazy(loadNewOrderPage);
-const OrdersPage = lazy(loadOrdersPage);
-const AnalyticsPage = lazy(loadAnalyticsPage);
-const MessagesPage = lazy(loadMessagesPage);
-const SettingsPage = lazy(loadSettingsPage);
-
-export function preloadRouteModule(path: string): void {
-  if (path === '/new') void loadNewOrderPage();
-  else if (path === '/orders') void loadOrdersPage();
-  else if (path === '/analytics') void loadAnalyticsPage();
-  else if (path === '/messages') void loadMessagesPage();
-  else if (path === '/settings') void loadSettingsPage();
+export function preloadRouteModule(_path: string): void {
+  // All primary route modules are eagerly bundled for instant 0ms navigation.
 }
 
-let routesPreloaded = false;
 export function preloadAllRouteModules(): void {
-  if (routesPreloaded) return;
-  routesPreloaded = true;
-  void loadOrdersPage();
-  void loadNewOrderPage();
-  void loadAnalyticsPage();
-  void loadMessagesPage();
-  void loadSettingsPage();
+  // All primary route modules are eagerly bundled for instant 0ms navigation.
 }
 
 const PageSkeleton: React.FC = () => (
   <div className="space-y-3 py-2">
-    <div className="h-24 rounded-3xl glass-card animate-pulse" />
-    <div className="h-44 rounded-3xl glass-card animate-pulse" />
-    <div className="h-32 rounded-3xl glass-card animate-pulse" />
+    <div className="h-24 rounded-3xl glass-card" />
+    <div className="h-44 rounded-3xl glass-card" />
+    <div className="h-32 rounded-3xl glass-card" />
   </div>
 );
 

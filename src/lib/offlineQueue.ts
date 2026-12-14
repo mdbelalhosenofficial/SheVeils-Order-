@@ -6,6 +6,8 @@ import type {
   Order,
   OrderStatus,
   PendingOrderPayload,
+  PositionPresetId,
+  StaffPermissions,
 } from '@/types';
 import { toLegacyStatusFallback } from './orderStatus';
 import { supabase } from './supabase';
@@ -119,6 +121,18 @@ export type PendingAppAction =
       staffId: string;
       schedule: DutySchedule;
       isOwner: boolean;
+      baseCompany?: CompanySettings;
+      createdAt: string;
+      _failed?: boolean;
+      _error?: string;
+    }
+  | {
+      id: string;
+      type: 'update_staff_access';
+      staffId: string;
+      position: string | null;
+      positionPreset: PositionPresetId;
+      permissions: Partial<StaffPermissions>;
       baseCompany?: CompanySettings;
       createdAt: string;
       _failed?: boolean;
@@ -278,6 +292,10 @@ export async function enqueuePendingAppAction(
   } else if (action.type === 'update_duty_schedule') {
     filtered = current.filter(
       (a) => !(a.type === 'update_duty_schedule' && a.staffId === action.staffId),
+    );
+  } else if (action.type === 'update_staff_access') {
+    filtered = current.filter(
+      (a) => !(a.type === 'update_staff_access' && a.staffId === action.staffId),
     );
   }
 
@@ -875,6 +893,47 @@ export async function flushPendingAppActions(): Promise<{
         }
         touchedDomains.add('staff');
         if (action.isOwner) touchedDomains.add('settings');
+      } else if (action.type === 'update_staff_access') {
+        const { error: rpcErr } = await supabase.rpc('update_staff_access', {
+          p_staff_id: action.staffId,
+          p_position: action.position,
+          p_position_preset: action.positionPreset,
+          p_permissions: action.permissions,
+        });
+        let synced = !rpcErr;
+        const baseCompany = action.baseCompany || {
+          name: 'SheVeils',
+          address: 'Dhaka, Bangladesh',
+          phone: '',
+        };
+        const { error: settingsErr } = await supabase
+          .from('settings')
+          .update({
+            company: {
+              ...baseCompany,
+              staff_profiles: {
+                ...(baseCompany.staff_profiles || {}),
+                [action.staffId]: {
+                  position: action.position,
+                  position_preset: action.positionPreset,
+                  permissions: action.permissions,
+                  updatedAt: action.createdAt,
+                },
+              },
+            },
+          })
+          .eq('id', 1);
+        if (!settingsErr) synced = true;
+        if (rpcErr && !synced) {
+          const msg = String(rpcErr.message || '');
+          const isMissingMig =
+            rpcErr.code === '42883' ||
+            rpcErr.code === '42703' ||
+            /update_staff_access|position|permissions|does not exist|Could not find/i.test(msg);
+          if (!isMissingMig) throw new Error(msg);
+        }
+        touchedDomains.add('staff');
+        touchedDomains.add('settings');
       }
 
       syncedCount++;

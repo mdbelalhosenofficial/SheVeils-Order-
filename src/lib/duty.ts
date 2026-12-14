@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { Lang } from '@/i18n';
+import { getPositionRank } from '@/lib/permissions';
 import type { AppSettings, DutyManualMode, DutySchedule, DutySlot, StaffMember } from '@/types';
 
 const LOCAL_DUTY_KEY = 'sheveils_duty_schedules_v1';
@@ -613,4 +614,162 @@ export function getDutySummaryText(evalRes: DutyEvaluation, lang: Lang): string 
     default:
       return lang === 'bn' ? 'ডিউটি টাইম সেট করা নেই' : 'No shift set';
   }
+}
+
+export interface TeamDutyEvaluation {
+  member: StaffMember;
+  sched: DutySchedule;
+  ev: DutyEvaluation;
+}
+
+export interface HourCoverageSlot {
+  hour: number;
+  count: number;
+  memberIds: string[];
+  memberNames: string[];
+  isDaytimeGap: boolean;
+}
+
+export interface NextDutyHandoff {
+  type: 'start' | 'end';
+  memberName: string;
+  memberId: string;
+  minutesAway: number;
+  targetTime: string;
+}
+
+function isSlotCoveringHour(
+  slot: DutySlot,
+  hour: number,
+  dayOfWeek: number,
+  offDays: Set<number>,
+): boolean {
+  const startMin = parseTimeToMinutes(slot.startTime) ?? 10 * 60;
+  const rawEndMin = parseTimeToMinutes(slot.endTime) ?? 22 * 60;
+  const endMin = rawEndMin === 0 && startMin > 0 ? 24 * 60 : rawEndMin;
+  const probeMin = hour * 60 + 30;
+
+  if (startMin === rawEndMin) {
+    return !offDays.has(dayOfWeek);
+  }
+  if (endMin > startMin) {
+    return !offDays.has(dayOfWeek) && probeMin >= startMin && probeMin < endMin;
+  }
+  // Overnight
+  const yesterday = (dayOfWeek + 6) % 7;
+  if (probeMin < endMin) return !offDays.has(yesterday);
+  if (probeMin >= startMin) return !offDays.has(dayOfWeek);
+  return false;
+}
+
+export function buildHourlyCoverage24h(
+  teamEvals: TeamDutyEvaluation[],
+  clock: DhakaClock = getDhakaClock(),
+): HourCoverageSlot[] {
+  const slots: HourCoverageSlot[] = [];
+  for (let hour = 0; hour < 24; hour += 1) {
+    const memberIds: string[] = [];
+    const memberNames: string[] = [];
+
+    for (const item of teamEvals) {
+      const { member, sched } = item;
+      if (sched.manualMode === 'off') continue;
+      if (sched.manualMode === 'on') {
+        if (hour === clock.hour) {
+          memberIds.push(member.id);
+          memberNames.push(member.name);
+        }
+        continue;
+      }
+      if (!sched.enabled) continue;
+      const offDays = new Set(sched.offDays || []);
+      const mSlots = getDutySlots(sched);
+      const covers = mSlots.some((s) => isSlotCoveringHour(s, hour, clock.dayOfWeek, offDays));
+      if (covers) {
+        memberIds.push(member.id);
+        memberNames.push(member.name);
+      }
+    }
+
+    const isCoreDaytime = hour >= 9 && hour <= 23;
+    slots.push({
+      hour,
+      count: memberIds.length,
+      memberIds,
+      memberNames,
+      isDaytimeGap: isCoreDaytime && memberIds.length === 0,
+    });
+  }
+  return slots;
+}
+
+export function getNextDutyHandoff(
+  teamEvals: TeamDutyEvaluation[],
+  clock: DhakaClock = getDhakaClock(),
+): NextDutyHandoff | null {
+  const events: NextDutyHandoff[] = [];
+
+  for (const { member, ev } of teamEvals) {
+    if (!ev.isOnDuty && ev.reason === 'off_hours' && ev.minutesUntilStart !== null && ev.nextSlot) {
+      events.push({
+        type: 'start',
+        memberId: member.id,
+        memberName: member.name,
+        minutesAway: ev.minutesUntilStart,
+        targetTime: ev.nextSlot.startTime,
+      });
+    } else if (ev.isOnDuty && ev.remainingMinutes !== null && ev.activeSlot) {
+      const endMins = (clock.minutesOfDay + ev.remainingMinutes) % (24 * 60);
+      const hh = String(Math.floor(endMins / 60)).padStart(2, '0');
+      const mm = String(endMins % 60).padStart(2, '0');
+      events.push({
+        type: 'end',
+        memberId: member.id,
+        memberName: member.name,
+        minutesAway: ev.remainingMinutes,
+        targetTime: `${hh}:${mm}`,
+      });
+    }
+  }
+
+  if (events.length === 0) return null;
+  events.sort((a, b) => {
+    if (a.minutesAway !== b.minutesAway) return a.minutesAway - b.minutesAway;
+    return a.type === 'start' ? -1 : 1;
+  });
+  return events[0];
+}
+
+export function sortTeamEvaluationsSmart(
+  teamEvals: TeamDutyEvaluation[],
+  settings?: AppSettings | null,
+  sortByPositionRank = true,
+): TeamDutyEvaluation[] {
+  const bucketScore = (ev: DutyEvaluation): number => {
+    if (ev.isOnDuty) return 0;
+    if (ev.minutesUntilStart !== null && ev.minutesUntilStart <= 120) return 1;
+    if (ev.reason === 'off_hours') return 2;
+    if (ev.reason === 'off_day') return 3;
+    return 4;
+  };
+
+  return [...teamEvals].sort((a, b) => {
+    const ba = bucketScore(a.ev);
+    const bb = bucketScore(b.ev);
+    if (ba !== bb) return ba - bb;
+
+    if (ba === 1 || ba === 2) {
+      const ma = a.ev.minutesUntilStart ?? 9999;
+      const mb = b.ev.minutesUntilStart ?? 9999;
+      if (ma !== mb) return ma - mb;
+    }
+
+    if (sortByPositionRank) {
+      const ra = getPositionRank(a.member, settings);
+      const rb = getPositionRank(b.member, settings);
+      if (ra !== rb) return ra - rb;
+    }
+
+    return String(a.member.name || '').localeCompare(String(b.member.name || ''));
+  });
 }

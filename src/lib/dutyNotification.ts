@@ -1,9 +1,24 @@
 import { getDhakaTodayStr } from '@/lib/format';
+import { formatSlotWindow, getDutySlots, parseTimeToMinutes } from '@/lib/duty';
+import type { DutySchedule } from '@/types';
 
 const NOTIFIED_KEY = 'sheveils_duty_notified_v1';
 const ALERTS_ENABLED_KEY = 'sheveils_duty_alerts_enabled_v1';
 
 export type DutyNotificationKind = 'upcoming' | 'start';
+
+declare global {
+  interface Window {
+    AndroidDutyAlert?: {
+      hasPermission?: () => string;
+      requestPermission?: () => string;
+      scheduleShift?: (requestCode: number, triggerAtMs: number, title: string, body: string) => void;
+      cancelAll?: () => void;
+    };
+  }
+}
+
+const activeWebTimers: number[] = [];
 
 export function areDutyAlertsEnabled(): boolean {
   try {
@@ -22,12 +37,25 @@ export function setDutyAlertsEnabled(enabled: boolean): void {
 }
 
 export function getBrowserNotificationPermission(): NotificationPermission | 'unsupported' {
-  if (typeof window === 'undefined' || !('Notification' in window)) return 'unsupported';
+  if (typeof window === 'undefined') return 'unsupported';
+  if (window.AndroidDutyAlert?.hasPermission) {
+    const res = window.AndroidDutyAlert.hasPermission();
+    return res === 'granted' ? 'granted' : 'default';
+  }
+  if (!('Notification' in window)) return 'unsupported';
   return Notification.permission;
 }
 
 export async function requestDutyNotificationPermission(): Promise<NotificationPermission | 'unsupported'> {
-  if (typeof window === 'undefined' || !('Notification' in window)) return 'unsupported';
+  if (typeof window === 'undefined') return 'unsupported';
+  const hasNativeBridge = Boolean(window.AndroidDutyAlert);
+  if (window.AndroidDutyAlert?.requestPermission) {
+    const nativeRes = window.AndroidDutyAlert.requestPermission();
+    if (nativeRes === 'granted') return 'granted';
+  }
+  if (!('Notification' in window)) {
+    return hasNativeBridge ? 'default' : 'unsupported';
+  }
   if (Notification.permission === 'granted') return 'granted';
   try {
     return await Notification.requestPermission();
@@ -149,4 +177,101 @@ export async function sendDutySystemNotification(title: string, body: string): P
   } catch {
     return false;
   }
+}
+
+export function clearScheduledShiftAlerts(): void {
+  while (activeWebTimers.length > 0) {
+    const id = activeWebTimers.pop();
+    if (typeof id === 'number') {
+      window.clearTimeout(id);
+    }
+  }
+  try {
+    window.AndroidDutyAlert?.cancelAll?.();
+  } catch {
+    // ignore native bridge error
+  }
+}
+
+const DHAKA_OFFSET_MS = 6 * 3600 * 1000;
+
+export function syncScheduledShiftAlerts(
+  memberName: string,
+  schedule: DutySchedule,
+  lang: 'bn' | 'en',
+): void {
+  if (typeof window === 'undefined') return;
+  clearScheduledShiftAlerts();
+
+  if (!areDutyAlertsEnabled() || !schedule.enabled || schedule.manualMode !== 'auto') {
+    return;
+  }
+
+  const slots = getDutySlots(schedule);
+  if (slots.length === 0) return;
+
+  const offDays = new Set(Array.isArray(schedule.offDays) ? schedule.offDays : []);
+  const nowMs = Date.now();
+  const dhakaNow = new Date(nowMs + DHAKA_OFFSET_MS);
+  const dhakaDayStartUtcMs =
+    Date.UTC(dhakaNow.getUTCFullYear(), dhakaNow.getUTCMonth(), dhakaNow.getUTCDate()) -
+    DHAKA_OFFSET_MS;
+
+  const upcomingEvents: Array<{ triggerMs: number; title: string; body: string }> = [];
+
+  for (let dayOffset = 0; dayOffset <= 2; dayOffset++) {
+    const dayStartMs = dhakaDayStartUtcMs + dayOffset * 86_400_000;
+    const dayIdx = new Date(dayStartMs + DHAKA_OFFSET_MS).getUTCDay();
+    if (offDays.has(dayIdx)) continue;
+
+    for (const slot of slots) {
+      const startMins = parseTimeToMinutes(slot.startTime);
+      if (startMins === null) continue;
+      const startMs = dayStartMs + startMins * 60_000;
+      const warnMs = startMs - 5 * 60_000;
+      const windowStr = formatSlotWindow(slot, lang);
+
+      if (warnMs > nowMs + 15_000 && warnMs <= nowMs + 48 * 3600_000) {
+        upcomingEvents.push({
+          triggerMs: warnMs,
+          title:
+            lang === 'bn'
+              ? `৫ মিনিট পর ডিউটি শুরু`
+              : `Shift starts in 5m`,
+          body: `${memberName} · ${windowStr}`,
+        });
+      }
+
+      if (startMs > nowMs + 10_000 && startMs <= nowMs + 48 * 3600_000) {
+        upcomingEvents.push({
+          triggerMs: startMs,
+          title:
+            lang === 'bn'
+              ? `${memberName}, আপনার ডিউটি শুরু হয়েছে`
+              : `${memberName}, your shift has started`,
+          body: lang === 'bn' ? `শিফট সময়: ${windowStr}` : `Shift window: ${windowStr}`,
+        });
+      }
+    }
+  }
+
+  upcomingEvents.sort((a, b) => a.triggerMs - b.triggerMs);
+  const capped = upcomingEvents.slice(0, 8);
+
+  capped.forEach((ev, idx) => {
+    try {
+      window.AndroidDutyAlert?.scheduleShift?.(7100 + idx, ev.triggerMs, ev.title, ev.body);
+    } catch {
+      // ignore native bridge error
+    }
+
+    const delayMs = ev.triggerMs - nowMs;
+    if (delayMs > 0 && delayMs <= 12 * 3600_000) {
+      const timerId = window.setTimeout(() => {
+        playDutyChime();
+        void sendDutySystemNotification(ev.title, ev.body);
+      }, delayMs);
+      activeWebTimers.push(timerId);
+    }
+  });
 }

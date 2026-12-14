@@ -6,6 +6,8 @@ export type ThemeMode = 'light' | 'dark';
 export type ThemeId =
   | 'google'
   | 'google-dark'
+  | 'crystal-glass'
+  | 'crystal-dark'
   | 'rose'
   | 'emerald'
   | 'plum'
@@ -22,6 +24,24 @@ export interface AppThemeOption {
 }
 
 export const APP_THEMES: AppThemeOption[] = [
+  {
+    id: 'crystal-glass',
+    mode: 'light',
+    nameBn: 'ক্রিস্টাল গ্লাস',
+    nameEn: 'Crystal Glass',
+    primary: '#0f62fe',
+    accent: '#7c3aed',
+    bgMeta: '#eef4fc',
+  },
+  {
+    id: 'crystal-dark',
+    mode: 'dark',
+    nameBn: 'ক্রিস্টাল নাইট',
+    nameEn: 'Crystal Night',
+    primary: '#7dd3fc',
+    accent: '#c4b5fd',
+    bgMeta: '#0c1220',
+  },
   {
     id: 'google',
     mode: 'light',
@@ -88,9 +108,10 @@ interface ThemeContextValue {
 
 const ThemeContext = createContext<ThemeContextValue | null>(null);
 const LEGACY_STORAGE_KEY = 'sheveils_theme_mode';
-const THEME_ID_KEY = 'sheveils_theme_id_v3';
-const LAST_LIGHT_KEY = 'sheveils_last_light_theme_v3';
-const LAST_DARK_KEY = 'sheveils_last_dark_theme_v3';
+const LEGACY_V3_KEY = 'sheveils_theme_id_v3';
+const THEME_ID_KEY = 'sheveils_theme_id_v4';
+const LAST_LIGHT_KEY = 'sheveils_last_light_theme_v4';
+const LAST_DARK_KEY = 'sheveils_last_dark_theme_v4';
 
 function findThemeOption(id: string | null | undefined): AppThemeOption | undefined {
   return APP_THEMES.find((t) => t.id === id);
@@ -99,12 +120,20 @@ function findThemeOption(id: string | null | undefined): AppThemeOption | undefi
 export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [themeId, setThemeIdState] = useState<ThemeId>(() => {
     try {
-      const savedId = localStorage.getItem(THEME_ID_KEY);
-      if (findThemeOption(savedId)) return savedId as ThemeId;
+      const savedV4 = localStorage.getItem(THEME_ID_KEY);
+      if (findThemeOption(savedV4)) return savedV4 as ThemeId;
+
+      const savedV3 = localStorage.getItem(LEGACY_V3_KEY);
+      if (savedV3 && findThemeOption(savedV3)) {
+        if (savedV3 === 'google') return 'crystal-glass';
+        if (savedV3 === 'google-dark') return 'crystal-dark';
+        return savedV3 as ThemeId;
+      }
+
       const legacy = localStorage.getItem(LEGACY_STORAGE_KEY);
-      return legacy === 'dark' ? 'google-dark' : 'google';
+      return legacy === 'dark' ? 'crystal-dark' : 'crystal-glass';
     } catch {
-      return 'google';
+      return 'crystal-glass';
     }
   });
 
@@ -147,14 +176,14 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       if (mode === 'dark') {
         const lastDark = localStorage.getItem(LAST_DARK_KEY);
         const found = findThemeOption(lastDark);
-        setThemeIdState(found && found.mode === 'dark' ? found.id : 'google-dark');
+        setThemeIdState(found && found.mode === 'dark' ? found.id : 'crystal-dark');
       } else {
         const lastLight = localStorage.getItem(LAST_LIGHT_KEY);
         const found = findThemeOption(lastLight);
-        setThemeIdState(found && found.mode === 'light' ? found.id : 'google');
+        setThemeIdState(found && found.mode === 'light' ? found.id : 'crystal-glass');
       }
     } catch {
-      setThemeIdState(mode === 'dark' ? 'google-dark' : 'google');
+      setThemeIdState(mode === 'dark' ? 'crystal-dark' : 'crystal-glass');
     }
   };
 

@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import {
   AlertTriangle,
@@ -8,6 +8,7 @@ import {
   CheckCircle2,
   Copy,
   History,
+  Lock,
   Minus,
   Plus,
   ShoppingBag,
@@ -16,6 +17,7 @@ import {
 } from 'lucide-react';
 import { useI18n } from '@/i18n';
 import { useAuth } from '@/hooks/useAuth';
+import { usePermissions } from '@/hooks/usePermissions';
 import { useToast } from '@/hooks/useToast';
 import {
   useCreateOrder,
@@ -51,11 +53,7 @@ import type { Order, OrderLocation, OrderSource, PendingOrderPayload } from '@/t
 
 import { PreSaveSummaryModal } from '@/components/PreSaveSummaryModal';
 import { SuccessModal } from '@/components/SuccessModal';
-import type { QuoteToOrderPrefill } from '@/components/QuotationModal';
-
-const QuotationModal = lazy(() =>
-  import('@/components/QuotationModal').then((m) => ({ default: m.QuotationModal })),
-);
+import { QuotationModal, type QuoteToOrderPrefill } from '@/components/QuotationModal';
 
 interface DraftItem {
   kind: 'new' | 'return';
@@ -73,6 +71,7 @@ const DEFAULT_DELIVERY = { inside: 80, outside: 120 };
 export const NewOrderPage: React.FC = () => {
   const { lang, t } = useI18n();
   const { user, staff } = useAuth();
+  const { perms, canEditOrder } = usePermissions();
   const { showToast } = useToast();
   const location = useLocation();
   const navigate = useNavigate();
@@ -90,34 +89,112 @@ export const NewOrderPage: React.FC = () => {
   const quotePrefill =
     (location.state as { quotePrefill?: QuoteToOrderPrefill } | null)?.quotePrefill ?? null;
   const isEditMode = Boolean(editOrder);
+  const canSubmitOrder = isEditMode ? canEditOrder(editOrder) : perms.create_orders;
 
-  const [source, setSource] = useState<OrderSource | null>(null);
+  const [source, setSource] = useState<OrderSource | null>(() =>
+    editOrder ? editOrder.source || 'other' : null,
+  );
   const [sourceError, setSourceError] = useState(false);
   const [sourceShake, setSourceShake] = useState(false);
   const sourceSectionRef = useRef<HTMLElement | null>(null);
-  const [phone, setPhone] = useState('');
-  const [name, setName] = useState('');
-  const [address, setAddress] = useState('');
-  const [notes, setNotes] = useState('');
-  const [receiptLink, setReceiptLink] = useState('');
+  const [phone, setPhone] = useState(() => editOrder?.phone || '');
+  const [name, setName] = useState(() => editOrder?.name || '');
+  const [address, setAddress] = useState(() => editOrder?.address || '');
+  const [notes, setNotes] = useState(() => editOrder?.notes || '');
+  const [receiptLink, setReceiptLink] = useState(() => editOrder?.receipt_link || '');
 
-  const [isExchange, setIsExchange] = useState(false);
+  const [isExchange, setIsExchange] = useState(() =>
+    editOrder
+      ? Boolean(editOrder.is_exchange)
+      : quotePrefill
+        ? Boolean(quotePrefill.isExchange)
+        : false,
+  );
   const [exchangeKind, setExchangeKind] = useState<'new' | 'return'>('new');
-  const [selectedProductId, setSelectedProductId] = useState<string>('');
+  const [selectedProductId, setSelectedProductId] = useState<string>(
+    () => activeProducts[0]?.id || '',
+  );
   const [selectedVariant, setSelectedVariant] = useState<string>('');
   const [selectedSize, setSelectedSize] = useState<string>('');
   const [sizeError, setSizeError] = useState(false);
   const [sizeShake, setSizeShake] = useState(false);
   const sizeSectionRef = useRef<HTMLDivElement | null>(null);
   const [itemQty, setItemQty] = useState<number>(1);
-  const [cart, setCart] = useState<DraftItem[]>([]);
+  const [cart, setCart] = useState<DraftItem[]>(() => {
+    if (editOrder) {
+      return (editOrder.items || []).map((it) => {
+        const rawPrice = Number(it.unit_price) || 0;
+        const catalogPrice =
+          rawPrice > 0
+            ? rawPrice
+            : editOrder.is_exchange && it.product_id
+              ? Number(products.find((p) => p.id === it.product_id)?.price) || 0
+              : 0;
+        return {
+          kind: it.kind || 'new',
+          product_id: it.product_id ?? null,
+          name: it.name,
+          short: it.short,
+          variant: it.variant || '',
+          size: it.size || '',
+          qty: Number(it.qty) || 1,
+          unit_price: catalogPrice,
+        };
+      });
+    }
+    if (quotePrefill) {
+      return quotePrefill.items.map((it) => ({
+        kind: it.kind || 'new',
+        product_id: it.product_id ?? null,
+        name: it.name,
+        short: it.short || '',
+        variant: it.variant || '',
+        size: it.size || 'Free',
+        qty: Math.max(1, Number(it.qty) || 1),
+        unit_price: Math.max(0, Number(it.unit_price) || 0),
+      }));
+    }
+    return [];
+  });
 
-  const [deliveryLoc, setDeliveryLoc] = useState<OrderLocation>('inside');
-  const [deliveryCharge, setDeliveryCharge] = useState<number>(deliveryCfg.inside);
-  const [isFreeDelivery, setIsFreeDelivery] = useState(false);
-  const [discount, setDiscount] = useState<number>(0);
-  const [advanceAmount, setAdvanceAmount] = useState<number>(0);
-  const [advanceMethod, setAdvanceMethod] = useState<string>('cod');
+  const [deliveryLoc, setDeliveryLoc] = useState<OrderLocation>(() =>
+    editOrder
+      ? editOrder.location || 'inside'
+      : quotePrefill
+        ? quotePrefill.location || 'inside'
+        : 'inside',
+  );
+  const [deliveryCharge, setDeliveryCharge] = useState<number>(() => {
+    if (editOrder) return Number(editOrder.delivery_charge) || 0;
+    if (quotePrefill) return Math.max(0, Number(quotePrefill.deliveryCharge) || 0);
+    return deliveryCfg.inside;
+  });
+  const [isFreeDelivery, setIsFreeDelivery] = useState(() =>
+    editOrder
+      ? Boolean(editOrder.is_free_delivery)
+      : quotePrefill
+        ? Boolean(quotePrefill.isFreeDelivery)
+        : false,
+  );
+  const [discount, setDiscount] = useState<number>(() => {
+    if (editOrder) return Number(editOrder.discount) || 0;
+    if (quotePrefill) return Math.max(0, Number(quotePrefill.discount) || 0);
+    return 0;
+  });
+  const [advanceAmount, setAdvanceAmount] = useState<number>(() => {
+    if (editOrder) return Number(editOrder.advance_amount) || 0;
+    if (quotePrefill) return Math.max(0, Number(quotePrefill.advance) || 0);
+    return 0;
+  });
+  const [advanceMethod, setAdvanceMethod] = useState<string>(() => {
+    if (editOrder) {
+      return editOrder.advance_method || (Number(editOrder.advance_amount) > 0 ? '' : 'cod');
+    }
+    if (quotePrefill) {
+      return Math.max(0, Number(quotePrefill.advance) || 0) > 0 ? 'bkash' : 'cod';
+    }
+    return 'cod';
+  });
 
   const [showReview, setShowReview] = useState(false);
   const [showQuote, setShowQuote] = useState(false);
@@ -128,9 +205,14 @@ export const NewOrderPage: React.FC = () => {
     offlineQueued?: boolean;
   } | null>(null);
 
-  const [autoFilledPhone, setAutoFilledPhone] = useState<string>('');
-  const backfilledEditOrderRef = useRef<string | null>(null);
-  const appliedQuotePrefillRef = useRef<QuoteToOrderPrefill | null>(null);
+  const [autoFilledPhone, setAutoFilledPhone] = useState<string>(() => editOrder?.phone || '');
+  const backfilledEditOrderRef = useRef<string | null>(
+    editOrder && products.length > 0 ? editOrder.id : null,
+  );
+  const syncedEditOrderIdRef = useRef<string | null>(editOrder?.id || null);
+  const appliedQuotePrefillRef = useRef<QuoteToOrderPrefill | null>(
+    !editOrder && quotePrefill ? quotePrefill : null,
+  );
 
   useEffect(() => {
     if (!selectedProductId && activeProducts.length > 0) {
@@ -172,7 +254,8 @@ export const NewOrderPage: React.FC = () => {
   }, [isEditMode, quotePrefill]);
 
   useEffect(() => {
-    if (!editOrder) return;
+    if (!editOrder || syncedEditOrderIdRef.current === editOrder.id) return;
+    syncedEditOrderIdRef.current = editOrder.id;
     backfilledEditOrderRef.current = null;
     setSource(editOrder.source || 'other');
     setSourceError(false);
@@ -213,7 +296,7 @@ export const NewOrderPage: React.FC = () => {
     if (products.length > 0) {
       backfilledEditOrderRef.current = editOrder.id;
     }
-  }, [editOrder]);
+  }, [editOrder, products]);
 
   useEffect(() => {
     if (!editOrder?.is_exchange || products.length === 0) return;
@@ -482,6 +565,7 @@ export const NewOrderPage: React.FC = () => {
 
   const handleOpenReview = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canSubmitOrder) return;
     if (!source) {
       setSourceError(true);
       setSourceShake(false);
@@ -680,6 +764,41 @@ export const NewOrderPage: React.FC = () => {
     });
   };
 
+  if (!canSubmitOrder) {
+    return (
+      <div className="glass-panel rounded-3xl p-7 text-center space-y-3 my-4">
+        <div className="w-12 h-12 rounded-2xl bg-[var(--primary)]/12 text-[var(--primary)] flex items-center justify-center mx-auto">
+          <Lock className="w-6 h-6" />
+        </div>
+        <h2 className="text-base font-extrabold text-[var(--text)]">
+          {isEditMode
+            ? lang === 'bn'
+              ? 'এই অর্ডার এডিট করার অনুমতি নেই'
+              : 'Edit Access Restricted'
+            : lang === 'bn'
+              ? 'নতুন অর্ডার তৈরির অনুমতি নেই'
+              : 'Create Order Access Restricted'}
+        </h2>
+        <p className="text-xs text-[var(--text-soft)] max-w-sm mx-auto">
+          {isEditMode
+            ? lang === 'bn'
+              ? 'আপনার রোলের জন্য অন্যের বা এই অর্ডার এডিট করা সীমিত রাখা হয়েছে।'
+              : 'Your role does not allow editing this order.'
+            : lang === 'bn'
+              ? 'আপনার রোলের জন্য নতুন অর্ডার এন্ট্রি করার অনুমতি বন্ধ রাখা হয়েছে।'
+              : 'Your role does not allow creating new orders.'}
+        </p>
+        <button
+          type="button"
+          onClick={() => navigate('/orders', { replace: true })}
+          className="px-5 py-2.5 rounded-full bg-[var(--primary)] text-white text-xs font-bold cursor-pointer tactile"
+        >
+          {lang === 'bn' ? 'অর্ডার তালিকায় যান' : 'Go to Orders'}
+        </button>
+      </div>
+    );
+  }
+
   return (
     <form onSubmit={handleOpenReview} className="space-y-3 pb-4">
       {/* Edit Mode Banner */}
@@ -728,11 +847,11 @@ export const NewOrderPage: React.FC = () => {
       {/* Order Source — Mandatory Icon-Only Glass Pills (No Default Selected) */}
       <section
         ref={sourceSectionRef}
-        className={`glass-panel rounded-3xl p-3.5 transition-all duration-200 ${
+        className={`glass-panel rounded-3xl p-3.5 ${
           sourceError && !source
             ? 'ring-2 ring-red-500/80 border-red-500/50 bg-red-500/[0.06] shadow-[0_0_24px_-4px_rgba(239,68,68,0.28)]'
             : ''
-        } ${sourceShake ? 'animate-shake' : ''}`}
+        }`}
       >
         <div className="flex items-center justify-between mb-2.5">
           <span className="text-[11px] font-bold text-[var(--text-soft)] uppercase tracking-wider">
@@ -773,11 +892,11 @@ export const NewOrderPage: React.FC = () => {
                 title={label}
                 aria-label={label}
                 aria-pressed={active}
-                className={`relative w-12 h-12 rounded-2xl flex items-center justify-center cursor-pointer tactile transition-all duration-150 ${
+                className={`relative w-12 h-12 rounded-2xl flex items-center justify-center cursor-pointer tactile ${
                   active
-                    ? 'bg-blue-500/18 dark:bg-blue-500/28 border-2 border-[var(--primary)] ring-3 ring-[var(--primary)]/25 shadow-[0_6px_16px_-4px_rgba(10,102,255,0.42)] scale-[1.06] opacity-100'
+                    ? 'bg-blue-500/18 dark:bg-blue-500/28 border-2 border-[var(--primary)] ring-2 ring-[var(--primary)]/25 shadow-[0_6px_16px_-4px_rgba(10,102,255,0.36)] opacity-100'
                     : hasSelection
-                      ? 'bg-white/65 dark:bg-slate-800/50 border border-slate-200/80 dark:border-slate-700/60 opacity-45 grayscale-[30%] hover:opacity-90 hover:grayscale-0'
+                      ? 'bg-white/65 dark:bg-slate-800/50 border border-slate-200/80 dark:border-slate-700/60 opacity-50 grayscale-[25%] hover:opacity-90 hover:grayscale-0'
                       : sourceError
                         ? 'bg-red-500/10 border border-red-400/70 opacity-95 hover:opacity-100'
                         : 'bg-white/90 dark:bg-slate-800/80 border border-slate-200/90 dark:border-slate-700/80 shadow-xs opacity-95 hover:opacity-100 hover:border-[var(--primary)]/45'
@@ -820,7 +939,7 @@ export const NewOrderPage: React.FC = () => {
               <div className="font-bold">{t('duplicate_warning_title')}</div>
               {lookup.recent_7d_orders.slice(0, 3).map((rec) => (
                 <div key={rec.id} className="tabular-nums">
-                  #{rec.order_no} · {rec.created_by_name || 'Staff'} ·{' '}
+                  #{rec.order_no} · {rec.created_by_name || (lang === 'bn' ? 'সদস্য' : 'Member')} ·{' '}
                   {formatDateShort(rec.created_at, lang)} · {fmtBDT(rec.total)} (
                   {getOrderStatusLabel(rec.status, lang)})
                 </div>
@@ -976,7 +1095,7 @@ export const NewOrderPage: React.FC = () => {
           </h2>
 
           <label
-            className={`inline-flex items-center gap-2 cursor-pointer select-none px-2.5 py-1 rounded-full border transition-colors ${
+            className={`inline-flex items-center gap-2 cursor-pointer select-none px-2.5 py-1 rounded-full border ${
               isExchange
                 ? 'bg-indigo-500/15 border-indigo-500/45 text-indigo-700 dark:text-indigo-300 shadow-xs'
                 : 'bg-white/85 dark:bg-slate-800/75 border-slate-200/90 dark:border-slate-700/80 text-[var(--text)]'
@@ -1040,14 +1159,14 @@ export const NewOrderPage: React.FC = () => {
                 type="button"
                 aria-pressed={active}
                 onClick={() => handleSelectProduct(p.id)}
-                className={`p-2.5 rounded-2xl text-left flex items-center gap-3 cursor-pointer tactile transition-all duration-150 ${
+                className={`p-2.5 rounded-2xl text-left flex items-center gap-3 cursor-pointer tactile ${
                   active
                     ? 'bg-blue-50/95 dark:bg-blue-500/20 border-2 border-[var(--primary)] ring-3 ring-[var(--primary)]/20 shadow-[0_6px_20px_-6px_rgba(10,102,255,0.35)] opacity-100'
                     : 'bg-white/85 dark:bg-slate-900/55 border border-slate-200/90 dark:border-slate-700/75 hover:border-[var(--primary)]/45 opacity-90 hover:opacity-100'
                 }`}
               >
                 <div
-                  className={`w-11 h-11 rounded-xl overflow-hidden flex items-center justify-center shrink-0 transition-colors ${
+                  className={`w-11 h-11 rounded-xl overflow-hidden flex items-center justify-center shrink-0 ${
                     active
                       ? 'border-2 border-[var(--primary)]/50 bg-white dark:bg-slate-900 shadow-xs'
                       : 'border border-slate-200/80 dark:border-slate-700/70 bg-white/90 dark:bg-slate-800/80'
@@ -1082,9 +1201,9 @@ export const NewOrderPage: React.FC = () => {
                   </div>
                 </div>
                 <span
-                  className={`w-6 h-6 rounded-full flex items-center justify-center shrink-0 transition-all ${
+                  className={`w-6 h-6 rounded-full flex items-center justify-center shrink-0 ${
                     active
-                      ? 'bg-[var(--primary)] text-white shadow-xs scale-100'
+                      ? 'bg-[var(--primary)] text-white shadow-xs'
                       : 'border-2 border-slate-300/80 dark:border-slate-600/80 bg-white/60 dark:bg-slate-800/50'
                   }`}
                 >
@@ -1123,7 +1242,7 @@ export const NewOrderPage: React.FC = () => {
                       triggerHaptic('light');
                       setSelectedVariant(vr);
                     }}
-                    className={`min-h-[36px] px-3.5 py-1.5 rounded-full text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer tactile transition-all ${
+                    className={`min-h-[36px] px-3.5 py-1.5 rounded-full text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer tactile ${
                       isVarActive
                         ? 'bg-[var(--primary)] text-white border border-[var(--primary)] shadow-sm ring-2 ring-[var(--primary)]/25'
                         : 'bg-white/85 dark:bg-slate-800/75 border border-slate-200/90 dark:border-slate-700/80 text-[var(--text)] hover:border-[var(--primary)]/45'
@@ -1141,11 +1260,11 @@ export const NewOrderPage: React.FC = () => {
         {/* Size Pills — Unselected by default with mandatory validation */}
         <div
           ref={sizeSectionRef}
-          className={`rounded-2xl p-2.5 -mx-1 transition-all duration-200 ${
+          className={`rounded-2xl p-2.5 -mx-1 ${
             sizeError && !selectedSize
               ? 'ring-2 ring-red-500/80 bg-red-500/[0.06] shadow-[0_0_20px_-4px_rgba(239,68,68,0.28)]'
               : ''
-          } ${sizeShake ? 'animate-shake' : ''}`}
+          }`}
         >
           <div className="flex items-center justify-between gap-2 mb-1.5">
             <span className="text-xs font-semibold text-[var(--text-soft)]">
@@ -1180,7 +1299,7 @@ export const NewOrderPage: React.FC = () => {
                     setSizeShake(false);
                   }}
                   aria-pressed={isSizeActive}
-                  className={`min-w-[46px] min-h-[38px] px-3.5 rounded-full text-xs font-bold tabular-nums inline-flex items-center justify-center gap-1 cursor-pointer tactile transition-all ${
+                  className={`min-w-[46px] min-h-[38px] px-3.5 rounded-full text-xs font-bold tabular-nums inline-flex items-center justify-center gap-1 cursor-pointer tactile ${
                     isSizeActive
                       ? 'bg-[var(--primary)] text-white border border-[var(--primary)] shadow-sm ring-2 ring-[var(--primary)]/25'
                       : sizeError
@@ -1340,7 +1459,7 @@ export const NewOrderPage: React.FC = () => {
               setDeliveryLoc('inside');
               setDeliveryCharge(deliveryCfg.inside);
             }}
-            className={`py-2.5 px-3 rounded-2xl text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer tactile transition-all ${
+            className={`py-2.5 px-3 rounded-2xl text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer tactile ${
               deliveryLoc === 'inside'
                 ? 'bg-[var(--primary)] text-white border-2 border-[var(--primary)] shadow-md ring-2 ring-[var(--primary)]/20'
                 : 'bg-white/85 dark:bg-slate-800/75 border border-slate-200/90 dark:border-slate-700/80 text-[var(--text)] hover:border-[var(--primary)]/45'
@@ -1359,7 +1478,7 @@ export const NewOrderPage: React.FC = () => {
               setDeliveryLoc('outside');
               setDeliveryCharge(deliveryCfg.outside);
             }}
-            className={`py-2.5 px-3 rounded-2xl text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer tactile transition-all ${
+            className={`py-2.5 px-3 rounded-2xl text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer tactile ${
               deliveryLoc === 'outside'
                 ? 'bg-[var(--primary)] text-white border-2 border-[var(--primary)] shadow-md ring-2 ring-[var(--primary)]/20'
                 : 'bg-white/85 dark:bg-slate-800/75 border border-slate-200/90 dark:border-slate-700/80 text-[var(--text)] hover:border-[var(--primary)]/45'
@@ -1388,7 +1507,7 @@ export const NewOrderPage: React.FC = () => {
           </div>
 
           <label
-            className={`h-[38px] px-3 rounded-2xl border flex items-center gap-2 cursor-pointer select-none transition-colors ${
+            className={`h-[38px] px-3 rounded-2xl border flex items-center gap-2 cursor-pointer select-none ${
               isFreeDelivery
                 ? 'bg-emerald-500/16 border-emerald-500/45 text-emerald-700 dark:text-emerald-300 shadow-xs'
                 : 'bg-white/85 dark:bg-slate-800/75 border-slate-200/90 dark:border-slate-700/80 text-[var(--text)]'
@@ -1607,21 +1726,19 @@ export const NewOrderPage: React.FC = () => {
       )}
 
       {showQuote && (
-        <Suspense fallback={null}>
-          <QuotationModal
-            open={showQuote}
-            onClose={() => setShowQuote(false)}
-            items={quoteSeedItems}
-            location={deliveryLoc}
-            deliveryConfig={deliveryCfg}
-            deliveryCharge={effectiveDelivery}
-            isFreeDelivery={isFreeDelivery}
-            discount={effectiveDiscount}
-            advance={effectiveAdvance}
-            isExchange={isExchange}
-            enableCreateOrder={false}
-          />
-        </Suspense>
+        <QuotationModal
+          open={showQuote}
+          onClose={() => setShowQuote(false)}
+          items={quoteSeedItems}
+          location={deliveryLoc}
+          deliveryConfig={deliveryCfg}
+          deliveryCharge={effectiveDelivery}
+          isFreeDelivery={isFreeDelivery}
+          discount={effectiveDiscount}
+          advance={effectiveAdvance}
+          isExchange={isExchange}
+          enableCreateOrder={false}
+        />
       )}
 
       {savedModal && (

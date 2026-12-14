@@ -1,6 +1,6 @@
-import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { NavLink, useLocation, useNavigate, useOutlet } from 'react-router-dom';
-import { animate, motion, useMotionValue } from 'motion/react';
+import { motion, useMotionValue, useTransform } from 'motion/react';
 import {
   Home,
   ShoppingBag,
@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { useI18n } from '@/i18n';
 import { useAuth } from '@/hooks/useAuth';
+import { usePermissions } from '@/hooks/usePermissions';
 import { useToast } from '@/hooks/useToast';
 import {
   getSyncStateKind,
@@ -27,7 +28,11 @@ import {
   useStaffList,
   useSyncStore,
 } from '@/hooks/useAppData';
-import { useSwipeNavContext, SwipeNavProvider } from '@/hooks/useSwipeNav';
+import {
+  SwipeNavProvider,
+  SwipePreviewContext,
+  useSwipeNavContext,
+} from '@/hooks/useSwipeNav';
 import { isNativeApp, subscribeNativeKeyboard } from '@/lib/native';
 import { triggerHaptic } from '@/lib/haptics';
 import { checkForAppUpdateSmart } from '@/lib/appUpdater';
@@ -39,40 +44,18 @@ import {
 } from '@/lib/duty';
 import {
   areDutyAlertsEnabled,
+  clearScheduledShiftAlerts,
   hasDutyNotificationFired,
   markDutyNotificationFired,
   playDutyChime,
   sendDutySystemNotification,
+  syncScheduledShiftAlerts,
 } from '@/lib/dutyNotification';
-import { preloadAllRouteModules, preloadRouteModule } from '@/App';
+import { renderMainTabScreen } from '@/components/MainTabViews';
 
 const SyncStatusModal = lazy(() =>
   import('./SyncStatusModal').then((m) => ({ default: m.SyncStatusModal })),
 );
-
-const MAIN_TAB_ROUTES = ['/', '/orders', '/analytics', '/messages'] as const;
-
-function getRouteRank(pathname: string): number {
-  const idx = MAIN_TAB_ROUTES.indexOf(pathname as (typeof MAIN_TAB_ROUTES)[number]);
-  if (idx >= 0) return idx;
-  if (pathname === '/new') return 4;
-  if (pathname === '/settings') return 5;
-  return 0;
-}
-
-function isTextInputElement(el: EventTarget | null): boolean {
-  if (!(el instanceof HTMLElement)) return false;
-  if (el.isContentEditable) return true;
-  const tag = el.tagName;
-  if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
-  if (tag === 'INPUT') {
-    const type = (el as HTMLInputElement).type?.toLowerCase() || 'text';
-    return !['checkbox', 'radio', 'file', 'button', 'submit', 'reset', 'range', 'color'].includes(
-      type,
-    );
-  }
-  return false;
-}
 
 function shouldIgnoreHorizontalSwipe(target: EventTarget | null): boolean {
   if (typeof document !== 'undefined') {
@@ -100,11 +83,26 @@ function shouldIgnoreHorizontalSwipe(target: EventTarget | null): boolean {
 const LayoutShell: React.FC = () => {
   const { lang, t } = useI18n();
   const { user, staff } = useAuth();
+  const { perms } = usePermissions();
   const { showToast } = useToast();
   const location = useLocation();
   const navigate = useNavigate();
   const outlet = useOutlet();
   const swipeNav = useSwipeNavContext();
+
+  const mainTabs = useMemo(() => {
+    const tabs: Array<{ to: string; label: string; icon: typeof Home; end?: boolean }> = [
+      { to: '/', label: t('nav_home'), icon: Home, end: true },
+      { to: '/orders', label: t('nav_orders'), icon: ShoppingBag },
+    ];
+    if (perms.view_analytics) {
+      tabs.push({ to: '/analytics', label: t('nav_analytics'), icon: BarChart3 });
+    }
+    tabs.push({ to: '/messages', label: t('nav_messages'), icon: MessageSquare });
+    return tabs;
+  }, [perms.view_analytics, t]);
+
+  const mainTabRoutes = useMemo(() => mainTabs.map((item) => item.to), [mainTabs]);
 
   const sync = useSyncStore();
   const { syncNow } = useRealtimeAndOfflineSync();
@@ -117,58 +115,56 @@ const LayoutShell: React.FC = () => {
   const [syncModalOpen, setSyncModalOpen] = useState(false);
   const [keyboardOpen, setKeyboardOpen] = useState(false);
   const [updateReady, setUpdateReady] = useState(false);
+  const [isRouteSwiping, setIsRouteSwiping] = useState(false);
   const [dutyAlertBanner, setDutyAlertBanner] = useState<{
     title: string;
     body: string;
     kind: 'upcoming' | 'start';
   } | null>(null);
 
-  const blurTimerRef = useRef<number | null>(null);
   const nativeKbRef = useRef(false);
-  const focusKbRef = useRef(false);
   const native = isNativeApp();
 
   const lastMainTabRef = useRef<string>('/');
   useEffect(() => {
-    if (MAIN_TAB_ROUTES.includes(location.pathname as (typeof MAIN_TAB_ROUTES)[number])) {
+    if (mainTabRoutes.includes(location.pathname)) {
       lastMainTabRef.current = location.pathname;
     }
-  }, [location.pathname]);
+  }, [location.pathname, mainTabRoutes]);
 
-  const explicitDirRef = useRef<{ path: string; dir: 1 | -1 } | null>(null);
-  const routeStateRef = useRef<{ path: string; rank: number; dir: 1 | -1 }>({
-    path: location.pathname,
-    rank: getRouteRank(location.pathname),
-    dir: 1,
-  });
-
-  if (routeStateRef.current.path !== location.pathname) {
-    const nextRank = getRouteRank(location.pathname);
-    const forced =
-      explicitDirRef.current && explicitDirRef.current.path === location.pathname
-        ? explicitDirRef.current.dir
-        : null;
-    const computedDir: 1 | -1 =
-      forced ?? (nextRank >= routeStateRef.current.rank ? 1 : -1);
-    routeStateRef.current = {
-      path: location.pathname,
-      rank: nextRank,
-      dir: computedDir,
-    };
-    explicitDirRef.current = null;
-  }
-
-  const routeDir = routeStateRef.current.dir;
+  const stageRef = useRef<HTMLDivElement | null>(null);
   const dragX = useMotionValue(0);
+  const navDragOffset = useMotionValue(0);
+  const commitInFlightRef = useRef(false);
+  const [peekRoute, setPeekRoute] = useState<{
+    targetPath: string;
+    resolvedPath: string;
+    side: 1 | -1;
+    stageWidth: number;
+  } | null>(null);
 
-  // Reset dragX immediately on every route switch so transitions stay crisp and clean
-  useEffect(() => {
+  const peekRouteX = useTransform(dragX, (v) =>
+    peekRoute ? v + peekRoute.side * peekRoute.stageWidth : 10000,
+  );
+  const activeMainTabIdx = mainTabRoutes.indexOf(location.pathname);
+  const pillLeftPercent = useTransform(
+    navDragOffset,
+    (offset) => `${(Math.max(0, activeMainTabIdx) + offset) * 100}%`,
+  );
+
+  // Synchronously clear drag & peek state before browser paint on route switch — zero transform layer at rest
+  useLayoutEffect(() => {
     dragX.set(0);
-  }, [dragX, location.pathname]);
+    navDragOffset.set(0);
+    setPeekRoute(null);
+    setIsRouteSwiping(false);
+    commitInFlightRef.current = false;
+  }, [dragX, location.pathname, navDragOffset]);
 
   const swipeRef = useRef({
     active: false,
     locked: 'none' as 'none' | 'horizontal' | 'vertical',
+    activeOwner: 'none' as 'none' | 'inner' | 'route' | 'edge',
     startX: 0,
     startY: 0,
     lastX: 0,
@@ -178,16 +174,14 @@ const LayoutShell: React.FC = () => {
 
   const getRouteTargetForSwipe = useCallback(
     (dx: number): { targetPath: string; dir: 1 | -1 } | null => {
-      const tabIdx = MAIN_TAB_ROUTES.indexOf(
-        location.pathname as (typeof MAIN_TAB_ROUTES)[number],
-      );
+      const tabIdx = mainTabRoutes.indexOf(location.pathname);
 
       if (tabIdx >= 0) {
-        if (dx < 0 && tabIdx < MAIN_TAB_ROUTES.length - 1) {
-          return { targetPath: MAIN_TAB_ROUTES[tabIdx + 1], dir: 1 };
+        if (dx < 0 && tabIdx < mainTabRoutes.length - 1) {
+          return { targetPath: mainTabRoutes[tabIdx + 1], dir: 1 };
         }
         if (dx > 0 && tabIdx > 0) {
-          return { targetPath: MAIN_TAB_ROUTES[tabIdx - 1], dir: -1 };
+          return { targetPath: mainTabRoutes[tabIdx - 1], dir: -1 };
         }
         return null;
       }
@@ -197,22 +191,23 @@ const LayoutShell: React.FC = () => {
       }
       return null;
     },
-    [location.pathname],
+    [location.pathname, mainTabRoutes],
   );
 
   const canSwipeCurrentScreen =
     !syncModalOpen &&
-    (MAIN_TAB_ROUTES.includes(location.pathname as (typeof MAIN_TAB_ROUTES)[number]) ||
+    (mainTabRoutes.includes(location.pathname) ||
       location.pathname === '/new' ||
       location.pathname === '/settings');
 
   const handleTouchStart = (e: React.TouchEvent<HTMLElement>) => {
-    if (!canSwipeCurrentScreen || e.touches.length !== 1) return;
+    if (!canSwipeCurrentScreen || commitInFlightRef.current || e.touches.length !== 1) return;
     if (shouldIgnoreHorizontalSwipe(e.target)) return;
     const touch = e.touches[0];
     swipeRef.current = {
       active: true,
       locked: 'none',
+      activeOwner: 'none',
       startX: touch.clientX,
       startY: touch.clientY,
       lastX: touch.clientX,
@@ -223,7 +218,14 @@ const LayoutShell: React.FC = () => {
 
   const handleTouchMove = (e: React.TouchEvent<HTMLElement>) => {
     const st = swipeRef.current;
-    if (!st.active || e.touches.length !== 1) return;
+    if (!st.active || commitInFlightRef.current || e.touches.length !== 1) return;
+    if (document.querySelector('[role="dialog"], [aria-modal="true"]')) {
+      st.active = false;
+      dragX.set(0);
+      navDragOffset.set(0);
+      setPeekRoute(null);
+      return;
+    }
 
     const touch = e.touches[0];
     const dx = touch.clientX - st.startX;
@@ -242,7 +244,7 @@ const LayoutShell: React.FC = () => {
         st.locked = 'vertical';
         return;
       }
-      if (absDx > 16 && absDx > absDy * 1.3) {
+      if (absDx > 14 && absDx > absDy * 1.25) {
         st.locked = 'horizontal';
       } else {
         return;
@@ -251,18 +253,70 @@ const LayoutShell: React.FC = () => {
 
     if (st.locked !== 'horizontal') return;
 
+    const stageWidth =
+      stageRef.current?.clientWidth || (typeof window !== 'undefined' ? window.innerWidth : 390);
     const dir: 1 | -1 = dx < 0 ? 1 : -1;
-    const handlesFilterSwipe = Boolean(swipeNav?.handlerRef.current?.canHandle(dir));
-    const routeTarget = handlesFilterSwipe ? null : getRouteTargetForSwipe(dx);
+    const innerHandler = swipeNav?.handlerRef.current;
+    const handlesFilterSwipe = Boolean(innerHandler?.canHandle(dir));
 
-    if (!handlesFilterSwipe && !routeTarget) {
-      dragX.set(Math.max(-34, Math.min(34, dx * 0.16)));
+    if (handlesFilterSwipe) {
+      if (st.activeOwner === 'route' || st.activeOwner === 'edge') {
+        dragX.set(0);
+        navDragOffset.set(0);
+        setPeekRoute(null);
+      }
+      st.activeOwner = 'inner';
+      if (innerHandler?.onDragMove) {
+        innerHandler.onDragMove(dx, stageWidth);
+      } else {
+        dragX.set(Math.max(-160, Math.min(160, dx * 0.65)));
+      }
       return;
     }
 
-    const vw = typeof window !== 'undefined' ? window.innerWidth : 390;
-    const maxPull = Math.min(180, Math.round(vw * 0.44));
-    dragX.set(Math.max(-maxPull, Math.min(maxPull, dx * 0.72)));
+    if (st.activeOwner === 'inner') {
+      innerHandler?.onDragMove?.(0, stageWidth);
+    }
+
+    const routeTarget = getRouteTargetForSwipe(dx);
+    if (!routeTarget) {
+      st.activeOwner = 'edge';
+      setIsRouteSwiping(true);
+      setPeekRoute(null);
+      navDragOffset.set(0);
+      dragX.set(Math.max(-28, Math.min(28, dx * 0.16)));
+      return;
+    }
+
+    st.activeOwner = 'route';
+    setIsRouteSwiping(true);
+    const clampedDx = Math.max(-stageWidth, Math.min(stageWidth, dx));
+    dragX.set(clampedDx);
+    if (routeTarget.targetPath !== '__BACK__') {
+      navDragOffset.set(-clampedDx / Math.max(1, stageWidth));
+    } else {
+      navDragOffset.set(0);
+    }
+
+    const resolvedPath =
+      routeTarget.targetPath === '__BACK__'
+        ? lastMainTabRef.current || '/'
+        : routeTarget.targetPath;
+
+    setPeekRoute((prev) =>
+      prev &&
+      prev.targetPath === routeTarget.targetPath &&
+      prev.resolvedPath === resolvedPath &&
+      prev.side === routeTarget.dir &&
+      prev.stageWidth === stageWidth
+        ? prev
+        : {
+            targetPath: routeTarget.targetPath,
+            resolvedPath,
+            side: routeTarget.dir,
+            stageWidth,
+          },
+    );
   };
 
   const navSwipeRef = useRef({
@@ -303,53 +357,77 @@ const LayoutShell: React.FC = () => {
     triggerHaptic('light');
     if (target.targetPath === '__BACK__') {
       const fallback = lastMainTabRef.current || '/';
-      explicitDirRef.current = { path: fallback, dir: -1 };
       if (window.history.length > 1) navigate(-1);
       else navigate(fallback);
     } else {
-      explicitDirRef.current = { path: target.targetPath, dir: target.dir };
       navigate(target.targetPath);
     }
   };
 
-  const handleTouchEnd = () => {
+  const handleTouchEnd = async () => {
     const st = swipeRef.current;
     if (!st.active) return;
     st.active = false;
-    if (st.locked !== 'horizontal') return;
+    if (st.locked !== 'horizontal') {
+      setIsRouteSwiping(false);
+      return;
+    }
 
     const dx = st.lastX - st.startX;
     const dir: 1 | -1 = dx < 0 ? 1 : -1;
-    const handlesFilterSwipe = Boolean(swipeNav?.handlerRef.current?.canHandle(dir));
-    const routeTarget = handlesFilterSwipe ? null : getRouteTargetForSwipe(dx);
-    const hasAction = handlesFilterSwipe || Boolean(routeTarget);
+    const stageWidth =
+      stageRef.current?.clientWidth || (typeof window !== 'undefined' ? window.innerWidth : 390);
+    const distThreshold = Math.min(stageWidth * 0.2, 82);
+    const flickVelocity =
+      Math.abs(st.velX) >= 0.32 && Math.abs(dx) > 28 && Math.sign(st.velX) === Math.sign(dx);
+    const innerHandler = swipeNav?.handlerRef.current;
 
-    const vw = typeof window !== 'undefined' ? window.innerWidth : 390;
-    const distThreshold = Math.min(vw * 0.18, 76);
-    const committed =
-      hasAction &&
-      (Math.abs(dx) >= distThreshold ||
-        (Math.abs(st.velX) >= 0.34 && Math.abs(dx) > 30 && Math.sign(st.velX) === Math.sign(dx)));
+    if (st.activeOwner === 'inner' && innerHandler?.canHandle(dir)) {
+      const committed = Math.abs(dx) >= distThreshold || flickVelocity;
+      if (committed) triggerHaptic('light');
+      if (innerHandler.onDragEnd) {
+        commitInFlightRef.current = true;
+        try {
+          await innerHandler.onDragEnd(committed, dir, stageWidth);
+        } finally {
+          commitInFlightRef.current = false;
+          setIsRouteSwiping(false);
+        }
+      } else if (committed) {
+        dragX.set(0);
+        setIsRouteSwiping(false);
+        innerHandler.onCommit(dir);
+      } else {
+        dragX.set(0);
+        setIsRouteSwiping(false);
+      }
+      return;
+    }
 
-    if (committed) {
-      triggerHaptic('light');
+    if (st.activeOwner === 'route') {
+      const routeTarget = getRouteTargetForSwipe(dx);
+      const committed = Boolean(routeTarget) && (Math.abs(dx) >= distThreshold || flickVelocity);
       dragX.set(0);
-      if (handlesFilterSwipe) {
-        swipeNav?.handlerRef.current?.onCommit(dir);
-      } else if (routeTarget) {
+      navDragOffset.set(0);
+      setPeekRoute(null);
+      setIsRouteSwiping(false);
+      if (committed && routeTarget) {
+        triggerHaptic('light');
         if (routeTarget.targetPath === '__BACK__') {
           const fallback = lastMainTabRef.current || '/';
-          explicitDirRef.current = { path: fallback, dir: -1 };
           if (window.history.length > 1) navigate(-1);
           else navigate(fallback);
         } else {
-          explicitDirRef.current = { path: routeTarget.targetPath, dir: routeTarget.dir };
           navigate(routeTarget.targetPath);
         }
       }
-    } else {
-      animate(dragX, 0, { duration: 0.15, ease: [0.22, 1, 0.36, 1] });
+      return;
     }
+
+    navDragOffset.set(0);
+    setPeekRoute(null);
+    dragX.set(0);
+    setIsRouteSwiping(false);
   };
 
   useEffect(() => {
@@ -361,8 +439,8 @@ const LayoutShell: React.FC = () => {
       const viewportShrunk =
         Boolean(vv) &&
         (native || isCoarse) &&
-        (vv?.height ?? window.innerHeight) < window.innerHeight * 0.78;
-      setKeyboardOpen(nativeKbRef.current || focusKbRef.current || viewportShrunk);
+        (vv?.height ?? window.innerHeight) < window.innerHeight * 0.76;
+      setKeyboardOpen(nativeKbRef.current || viewportShrunk);
     };
 
     const unsubNative = subscribeNativeKeyboard(
@@ -372,40 +450,15 @@ const LayoutShell: React.FC = () => {
       },
       () => {
         nativeKbRef.current = false;
-        focusKbRef.current = isTextInputElement(document.activeElement);
         updateKb();
       },
     );
 
-    const onFocusIn = (e: FocusEvent) => {
-      if (isTextInputElement(e.target)) {
-        if (blurTimerRef.current) {
-          window.clearTimeout(blurTimerRef.current);
-          blurTimerRef.current = null;
-        }
-        focusKbRef.current = true;
-        updateKb();
-      }
-    };
-
-    const onFocusOut = () => {
-      if (blurTimerRef.current) window.clearTimeout(blurTimerRef.current);
-      blurTimerRef.current = window.setTimeout(() => {
-        focusKbRef.current = isTextInputElement(document.activeElement);
-        updateKb();
-      }, 120);
-    };
-
     const vv = window.visualViewport;
-    document.addEventListener('focusin', onFocusIn);
-    document.addEventListener('focusout', onFocusOut);
     vv?.addEventListener('resize', updateKb);
 
     return () => {
       unsubNative();
-      if (blurTimerRef.current) window.clearTimeout(blurTimerRef.current);
-      document.removeEventListener('focusin', onFocusIn);
-      document.removeEventListener('focusout', onFocusOut);
       vv?.removeEventListener('resize', updateKb);
     };
   }, [native]);
@@ -416,10 +469,6 @@ const LayoutShell: React.FC = () => {
       requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
       cancelIdleCallback?: (id: number) => void;
     };
-
-    const preloadTimer = window.setTimeout(() => {
-      preloadAllRouteModules();
-    }, 280);
 
     let idleId: number | null = null;
     let updateTimer: number | null = null;
@@ -440,7 +489,6 @@ const LayoutShell: React.FC = () => {
 
     return () => {
       mounted = false;
-      window.clearTimeout(preloadTimer);
       if (idleId !== null && typeof win.cancelIdleCallback === 'function') {
         win.cancelIdleCallback(idleId);
       }
@@ -500,6 +548,21 @@ const LayoutShell: React.FC = () => {
     }
   }, [dhakaClock, lang, settings, showToast, staff, staffList, user?.id]);
 
+  // Schedule upcoming Android AlarmManager & PWA background duty shift alerts
+  useEffect(() => {
+    const currentMember =
+      staffList.find((m) => m.id === (user?.id || staff?.id)) || staff || null;
+    if (!currentMember || !areDutyAlertsEnabled()) {
+      clearScheduledShiftAlerts();
+      return;
+    }
+    const sched = resolveStaffDutySchedule(currentMember, settings);
+    syncScheduledShiftAlerts(currentMember.name, sched, lang);
+    return () => {
+      clearScheduledShiftAlerts();
+    };
+  }, [lang, settings, staff, staffList, user?.id]);
+
   const syncKind = getSyncStateKind(sync);
   const syncBadge = {
     synced: {
@@ -507,7 +570,7 @@ const LayoutShell: React.FC = () => {
       Icon: CloudCheck,
     },
     syncing: {
-      cls: 'text-amber-600 dark:text-amber-400 border-amber-500/30 bg-amber-500/12 animate-sync-pulse',
+      cls: 'text-amber-600 dark:text-amber-400 border-amber-500/30 bg-amber-500/12',
       Icon: CloudUpload,
     },
     offline: {
@@ -523,34 +586,34 @@ const LayoutShell: React.FC = () => {
 
   return (
     <div className="min-h-full flex flex-col text-[var(--text)]">
-      {/* Sleek Translucent Top Header — Swipeable for instant 1-gesture main tab switch */}
+      {/* Compact Sleek Crystal Glass Top Header — Swipeable for instant 1-gesture main tab switch */}
       <header
         onTouchStart={handleDirectNavTouchStart}
         onTouchMove={handleDirectNavTouchMove}
         onTouchEnd={handleDirectNavTouchEnd}
-        className={`sticky top-0 z-30 glass-nav border-x-0 border-t-0 rounded-none px-4 pb-2 flex items-center justify-between gap-3 ${
+        className={`sticky top-0 z-30 glass-nav border-x-0 border-t-0 rounded-none px-3 sm:px-4 pb-1.5 flex items-center justify-between gap-2.5 ${
           native
-            ? 'pt-[max(env(safe-area-inset-top),28px)]'
-            : 'pt-[max(env(safe-area-inset-top),8px)]'
+            ? 'pt-[max(env(safe-area-inset-top),18px)]'
+            : 'pt-[max(env(safe-area-inset-top),6px)]'
         }`}
       >
         <NavLink
           to="/"
           end
           onClick={() => triggerHaptic('light')}
-          className="flex items-center gap-2.5 min-w-0 cursor-pointer shrink-0"
+          className="flex items-center gap-2 min-w-0 cursor-pointer shrink-0"
         >
           <img
             src="/brand-logo.png"
             alt="SheVeils"
-            className="w-8 h-8 rounded-xl object-cover bg-black border border-white/30 shadow-xs shrink-0"
+            className="w-7 h-7 rounded-xl object-cover bg-black border border-white/35 shadow-xs shrink-0"
           />
-          <span className="text-[19px] font-extrabold tracking-tight whitespace-nowrap select-none">
+          <span className="text-[17px] font-extrabold tracking-tight whitespace-nowrap select-none">
             <span className="text-[var(--primary)]">She</span>Veils
           </span>
         </NavLink>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
             onClick={() => {
@@ -559,11 +622,11 @@ const LayoutShell: React.FC = () => {
             }}
             title={t('sync_status_title')}
             aria-label={t('sync_status_title')}
-            className={`w-10 h-10 rounded-2xl border flex items-center justify-center relative cursor-pointer tactile ${syncBadge.cls}`}
+            className={`w-9 h-9 rounded-xl border flex items-center justify-center relative cursor-pointer tactile ${syncBadge.cls}`}
           >
-            <SyncIcon className="w-[18px] h-[18px]" />
+            <SyncIcon className="w-[17px] h-[17px]" />
             {sync.pendingCount > 0 && (
-              <span className="absolute -top-1 -right-1 min-w-[17px] h-[17px] px-1 rounded-full bg-amber-600 text-white text-[10px] font-bold flex items-center justify-center tabular-nums shadow-sm">
+              <span className="absolute -top-1 -right-1 min-w-[16px] h-[16px] px-1 rounded-full bg-amber-600 text-white text-[9.5px] font-bold flex items-center justify-center tabular-nums shadow-sm">
                 {sync.pendingCount}
               </span>
             )}
@@ -571,8 +634,6 @@ const LayoutShell: React.FC = () => {
 
           <NavLink
             to="/settings"
-            onPointerEnter={() => preloadRouteModule('/settings')}
-            onTouchStart={() => preloadRouteModule('/settings')}
             onClick={() => triggerHaptic('light')}
             title={
               updateReady
@@ -583,14 +644,14 @@ const LayoutShell: React.FC = () => {
             }
             aria-label={t('nav_settings')}
             className={({ isActive }) =>
-              `w-10 h-10 rounded-2xl flex items-center justify-center relative cursor-pointer tactile shrink-0 ${
+              `w-9 h-9 rounded-xl flex items-center justify-center relative cursor-pointer tactile shrink-0 ${
                 isActive
                   ? 'bg-[var(--primary)] text-white shadow-sm'
                   : 'glass-sub text-[var(--text-soft)] hover:text-[var(--text)]'
               }`
             }
           >
-            <Settings className="w-[18px] h-[18px]" />
+            <Settings className="w-[17px] h-[17px]" />
             {updateReady && (
               <span
                 aria-hidden="true"
@@ -655,118 +716,129 @@ const LayoutShell: React.FC = () => {
         </div>
       )}
 
-      {/* Main Content Canvas with Coordinated Filter-Tab + Nav Swipe */}
+      {/* Main Content Canvas with 0ms Route Switch & Telegram-Style Edge-Peek Swipe */}
       <main
         onTouchStart={handleTouchStart}
         onTouchMove={handleTouchMove}
         onTouchEnd={handleTouchEnd}
         onTouchCancel={handleTouchEnd}
-        className={`flex-1 w-full max-w-6xl mx-auto px-3 sm:px-4 pt-3 overflow-x-hidden ${
-          keyboardOpen ? 'pb-6' : 'pb-[calc(112px+env(safe-area-inset-bottom))]'
-        }`}
+        className="flex-1 w-full max-w-6xl mx-auto px-3 sm:px-4 pt-2.5 pb-[calc(96px+env(safe-area-inset-bottom))] overflow-x-clip"
       >
-        <motion.div style={{ x: dragX }} className="w-full will-change-transform">
+        <div ref={stageRef} className="relative w-full">
           <motion.div
-            key={location.pathname}
-            initial={{ x: routeDir * 44, opacity: 0.94 }}
-            animate={{ x: 0, opacity: 1 }}
-            transition={{ duration: 0.15, ease: [0.22, 1, 0.36, 1] }}
-            className="w-full"
+            style={isRouteSwiping ? { x: dragX } : undefined}
+            className={`w-full ${isRouteSwiping ? 'will-change-transform' : ''}`}
           >
-            <Suspense
-              fallback={
-                <div className="space-y-3 py-2">
-                  <div className="h-24 rounded-3xl glass-card animate-pulse" />
-                  <div className="h-44 rounded-3xl glass-card animate-pulse" />
-                </div>
-              }
-            >
-              {outlet}
-            </Suspense>
+            {outlet}
           </motion.div>
-        </motion.div>
+
+          {peekRoute && (
+            <motion.div
+              style={{ x: peekRouteX }}
+              aria-hidden="true"
+              className={`absolute inset-x-0 top-0 z-10 pointer-events-none select-none bg-[var(--bg-color)] min-h-[65vh] ${
+                peekRoute.side === 1
+                  ? 'shadow-[-14px_0_28px_-14px_rgba(0,0,0,0.22)]'
+                  : 'shadow-[14px_0_28px_-14px_rgba(0,0,0,0.22)]'
+              }`}
+            >
+              <SwipePreviewContext.Provider value={true}>
+                {renderMainTabScreen(peekRoute.resolvedPath)}
+              </SwipePreviewContext.Provider>
+            </motion.div>
+          )}
+        </div>
       </main>
 
       {/* Dual-Part Crystal Liquid Glass Floating Navigation */}
-      {!keyboardOpen && (
-        <div
-          style={{ bottom: 'calc(12px + env(safe-area-inset-bottom))' }}
-          className="fixed left-3 right-3 max-w-xl mx-auto z-40 flex items-center gap-2.5"
+      <div
+        style={{ bottom: 'calc(12px + env(safe-area-inset-bottom))' }}
+        className={`fixed left-3 right-3 max-w-xl mx-auto z-40 flex items-center gap-2.5 ${
+          keyboardOpen ? 'opacity-0 pointer-events-none' : 'opacity-100'
+        }`}
+      >
+        <nav
+          aria-label="Primary Navigation"
+          onTouchStart={handleDirectNavTouchStart}
+          onTouchMove={handleDirectNavTouchMove}
+          onTouchEnd={handleDirectNavTouchEnd}
+          className={`relative flex-1 rounded-full glass-nav p-1.5 grid ${
+            mainTabs.length === 3 ? 'grid-cols-3' : 'grid-cols-4'
+          }`}
         >
-          <nav
-            aria-label="Primary Navigation"
-            onTouchStart={handleDirectNavTouchStart}
-            onTouchMove={handleDirectNavTouchMove}
-            onTouchEnd={handleDirectNavTouchEnd}
-            className="flex-1 rounded-full glass-nav px-1.5 py-1.5 grid grid-cols-4 gap-0.5"
-          >
-            {[
-              { to: '/', label: t('nav_home'), icon: Home, end: true },
-              { to: '/orders', label: t('nav_orders'), icon: ShoppingBag },
-              { to: '/analytics', label: t('nav_analytics'), icon: BarChart3 },
-              { to: '/messages', label: t('nav_messages'), icon: MessageSquare },
-            ].map((item) => {
-              const Icon = item.icon;
-              return (
-                <NavLink
-                  key={item.to}
-                  to={item.to}
-                  end={item.end}
-                  onPointerEnter={() => preloadRouteModule(item.to)}
-                  onTouchStart={() => preloadRouteModule(item.to)}
-                  onClick={() => {
-                    triggerHaptic('light');
-                    if (location.pathname === item.to) {
-                      window.scrollTo({ top: 0, behavior: 'smooth' });
-                    }
-                  }}
-                  className={({ isActive }) =>
-                    `flex flex-col items-center justify-center gap-0.5 py-1.5 px-1 rounded-full text-[10px] font-bold transition-colors duration-150 tactile ${
-                      isActive
-                        ? 'bg-[var(--primary)]/14 text-[var(--primary)] ring-1 ring-[var(--primary)]/20'
-                        : 'text-[var(--text-soft)] hover:text-[var(--text)]'
-                    }`
-                  }
-                >
-                  {({ isActive }) => (
-                    <>
-                      <Icon
-                        className={`w-[19px] h-[19px] transition-transform duration-150 ease-out ${
-                          isActive ? 'stroke-[2.4] scale-110 -translate-y-[1px]' : 'stroke-[1.9] scale-100'
-                        }`}
-                      />
-                      <span className="truncate max-w-full px-0.5">{item.label}</span>
-                    </>
-                  )}
-                </NavLink>
-              );
-            })}
-          </nav>
+          {activeMainTabIdx >= 0 && (
+            <div className="absolute inset-1.5 pointer-events-none">
+              <motion.div
+                style={{ x: pillLeftPercent }}
+                className={`h-full rounded-full bg-[var(--primary)]/14 ring-1 ring-[var(--primary)]/20 ${
+                  mainTabs.length === 3 ? 'w-1/3' : 'w-1/4'
+                }`}
+              />
+            </div>
+          )}
 
-          {/* Clean Google Material Floating '+' New Order Button */}
+          {mainTabs.map((item) => {
+            const Icon = item.icon;
+            const isPeeked = Boolean(peekRoute && peekRoute.resolvedPath === item.to);
+            return (
+              <NavLink
+                key={item.to}
+                to={item.to}
+                end={item.end}
+                onClick={() => {
+                  triggerHaptic('light');
+                  if (location.pathname === item.to) {
+                    window.scrollTo({ top: 0, behavior: 'auto' });
+                  }
+                }}
+                className={({ isActive }) =>
+                  `relative z-10 flex flex-col items-center justify-center gap-0.5 py-1.5 px-1 rounded-full text-[10px] font-bold tactile ${
+                    isActive || isPeeked
+                      ? 'text-[var(--primary)]'
+                      : 'text-[var(--text-soft)] hover:text-[var(--text)]'
+                  }`
+                }
+              >
+                {({ isActive }) => (
+                  <>
+                    <Icon
+                      className={`w-[19px] h-[19px] ${
+                        isActive || isPeeked
+                          ? 'stroke-[2.4]'
+                          : 'stroke-[1.9]'
+                      }`}
+                    />
+                    <span className="truncate max-w-full px-0.5">{item.label}</span>
+                  </>
+                )}
+              </NavLink>
+            );
+          })}
+        </nav>
+
+        {/* Crystal Floating '+' New Order Button */}
+        {perms.create_orders && (
           <NavLink
             to="/new"
-            onPointerEnter={() => preloadRouteModule('/new')}
-            onTouchStart={() => preloadRouteModule('/new')}
             onClick={() => triggerHaptic('light')}
             title={t('nav_new')}
             aria-label={t('nav_new')}
             className={({ isActive }) =>
-              `w-14 h-14 rounded-2xl bg-[var(--primary)] hover:bg-[var(--primary-dark)] text-white flex items-center justify-center shrink-0 shadow-[0_4px_12px_rgba(26,115,232,0.34)] transition-transform duration-150 tactile ${
-                isActive ? 'ring-3 ring-[var(--primary)]/35 scale-105' : ''
+              `w-14 h-14 rounded-2xl bg-[var(--primary)] hover:bg-[var(--primary-dark)] text-white flex items-center justify-center shrink-0 shadow-[0_4px_14px_rgba(15,98,254,0.34)] tactile ${
+                isActive ? 'ring-3 ring-[var(--primary)]/35' : ''
               }`
             }
           >
             {({ isActive }) => (
               <Plus
-                className={`w-7 h-7 stroke-[2.5] transition-transform duration-150 ease-out ${
+                className={`w-7 h-7 stroke-[2.5] ${
                   isActive ? 'rotate-45' : 'rotate-0'
                 }`}
               />
             )}
           </NavLink>
-        </div>
-      )}
+        )}
+      </div>
 
       {syncModalOpen && (
         <Suspense fallback={null}>

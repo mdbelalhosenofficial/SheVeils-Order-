@@ -106,18 +106,35 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       try {
         let { data, error } = await supabase
           .from('staff')
-          .select('id, name, role, duty_schedule, created_at')
+          .select('id, name, role, position, position_preset, permissions, duty_schedule, created_at')
           .eq('id', authUser.id)
           .maybeSingle();
 
-        if (error && (error.code === '42703' || /duty_schedule|42703/i.test(String(error.message || '')))) {
-          const retry = await supabase
+        if (
+          error &&
+          (error.code === '42703' ||
+            /position|position_preset|permissions|duty_schedule|42703/i.test(String(error.message || '')))
+        ) {
+          const retryDuty = await supabase
             .from('staff')
-            .select('id, name, role, created_at')
+            .select('id, name, role, duty_schedule, created_at')
             .eq('id', authUser.id)
             .maybeSingle();
-          data = retry.data as typeof data;
-          error = retry.error;
+          data = retryDuty.data as typeof data;
+          error = retryDuty.error;
+
+          if (
+            error &&
+            (error.code === '42703' || /duty_schedule|42703/i.test(String(error.message || '')))
+          ) {
+            const retryBase = await supabase
+              .from('staff')
+              .select('id, name, role, created_at')
+              .eq('id', authUser.id)
+              .maybeSingle();
+            data = retryBase.data as typeof data;
+            error = retryBase.error;
+          }
         }
 
         if (error) {

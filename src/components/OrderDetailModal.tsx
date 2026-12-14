@@ -1,6 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { AnimatePresence, motion } from 'motion/react';
 import {
   Phone,
   Copy,
@@ -17,6 +16,7 @@ import {
   Loader2,
   AlertCircle,
   ChevronDown,
+  Lock,
   MessageSquareText,
   PhoneCall,
   User,
@@ -48,7 +48,9 @@ import {
   useSettleOrderPayment,
   useUpdateOrderStatus,
 } from '@/hooks/useAppData';
+import { usePermissions } from '@/hooks/usePermissions';
 import { useToast } from '@/hooks/useToast';
+import { maskPhoneNumber } from '@/lib/permissions';
 import { SourceIcon, getSourceLabel } from './SourceBadge';
 import { PortalSelect } from './PortalSelect';
 
@@ -86,19 +88,15 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
   onClose,
   onEdit,
 }) => {
-  if (typeof document === 'undefined') return null;
+  if (typeof document === 'undefined' || !order) return null;
 
   return createPortal(
-    <AnimatePresence>
-      {order ? (
-        <OrderDetailSheet
-          key={order.id}
-          order={order}
-          onClose={onClose}
-          onEdit={onEdit}
-        />
-      ) : null}
-    </AnimatePresence>,
+    <OrderDetailSheet
+      key={order.id}
+      order={order}
+      onClose={onClose}
+      onEdit={onEdit}
+    />,
     document.body,
   );
 };
@@ -110,14 +108,22 @@ const OrderDetailSheet: React.FC<{
 }> = ({ order, onClose, onEdit }) => {
   const { lang, t } = useI18n();
   const { showToast } = useToast();
+  const { perms, canEditOrder } = usePermissions();
+  const canViewPhone = perms.view_customer_phone;
+  const canChangeStatus = perms.change_order_status;
+  const canEditPayment = perms.edit_order_payment;
+  const canEditThisOrder = canEditOrder(order);
   const updateStatus = useUpdateOrderStatus();
   const settlePayment = useSettleOrderPayment();
   const { data: events = [] } = useOrderEvents(order?.id);
 
   const [activeTab, setActiveTab] = useState<'status' | 'details' | 'messages'>('status');
   const [msgLang, setMsgLang] = useState<Lang>('bn');
-  const [advInput, setAdvInput] = useState<string>('0');
-  const [advMethod, setAdvMethod] = useState<string>('cod');
+  const [advInput, setAdvInput] = useState<string>(() => String(getPaymentBreakdown(order).advancePaid));
+  const [advMethod, setAdvMethod] = useState<string>(() => {
+    const bd = getPaymentBreakdown(order);
+    return order.advance_method || (bd.advancePaid === 0 ? 'cod' : '');
+  });
   const [editingAdv, setEditingAdv] = useState(false);
   const [showCancelPicker, setShowCancelPicker] = useState(false);
   const [statusError, setStatusError] = useState<string | null>(null);
@@ -125,26 +131,21 @@ const OrderDetailSheet: React.FC<{
   // Smart Delivery / Payment Settlement Prompt state
   const [settlementTrigger, setSettlementTrigger] = useState<'delivered' | 'paid' | null>(null);
   const [partialModeOpen, setPartialModeOpen] = useState(false);
-  const [codInput, setCodInput] = useState<string>('');
+  const [codInput, setCodInput] = useState<string>(() => {
+    const bd = getPaymentBreakdown(order);
+    return String(bd.codCollected > 0 ? bd.codCollected : '');
+  });
 
   const settlementRef = useRef<HTMLDivElement | null>(null);
   const cancelPickerRef = useRef<HTMLDivElement | null>(null);
 
-  // Reset drawer sub-states ONLY when switching to a different order ID (always default message language to Bangla)
   useEffect(() => {
-    if (!order) return;
-    const bd = getPaymentBreakdown(order);
-    setActiveTab('status');
-    setMsgLang('bn');
-    setAdvInput(String(bd.advancePaid));
-    setAdvMethod(order.advance_method || (bd.advancePaid === 0 ? 'cod' : ''));
-    setShowCancelPicker(false);
-    setSettlementTrigger(null);
-    setPartialModeOpen(false);
-    setStatusError(null);
-    setCodInput(String(bd.codCollected > 0 ? bd.codCollected : ''));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [order?.id]);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
 
   // Keep payment numeric inputs synced if server updates arrive while not actively editing
   useEffect(() => {
@@ -189,6 +190,7 @@ const OrderDetailSheet: React.FC<{
   const statusMeta = getOrderStatusMeta(normalizedStatus);
 
   const handleStatusClick = (next: OrderStatus) => {
+    if (!canChangeStatus) return;
     setStatusError(null);
     if (next === 'order_cancelled') {
       triggerHaptic('warning');
@@ -232,6 +234,7 @@ const OrderDetailSheet: React.FC<{
   };
 
   const handleConfirmCancel = (reasonLabel: string) => {
+    if (!canChangeStatus) return;
     setShowCancelPicker(false);
     setStatusError(null);
     triggerHaptic('warning');
@@ -258,6 +261,7 @@ const OrderDetailSheet: React.FC<{
 
   // 0ms Optimistic payment click — NEVER blindly copies Grand Total into Advance Paid!
   const handlePaymentStatus = (ps: PaymentStatus) => {
+    if (!canEditPayment) return;
     if (ps === 'paid') {
       if (dueAmount === 0 && order.payment_status === 'paid') {
         showToast(lang === 'bn' ? 'ইতিমধ্যে সম্পূর্ণ পরিশোধিত' : 'Already fully paid');
@@ -300,6 +304,7 @@ const OrderDetailSheet: React.FC<{
   };
 
   const handleSettleFullCod = () => {
+    if (!canEditPayment) return;
     const markDelivered = settlementTrigger === 'delivered';
     setSettlementTrigger(null);
     setPartialModeOpen(false);
@@ -331,6 +336,7 @@ const OrderDetailSheet: React.FC<{
   };
 
   const handleSettlePartialCod = () => {
+    if (!canEditPayment) return;
     const enteredCod = Math.max(0, Number(codInput) || 0);
     if (enteredCod <= 0 && advancePaid <= 0) {
       showToast(
@@ -363,6 +369,7 @@ const OrderDetailSheet: React.FC<{
   };
 
   const handleSettlePendingDelivery = () => {
+    if (!canEditPayment) return;
     const markDelivered = settlementTrigger === 'delivered';
     setSettlementTrigger(null);
     setPartialModeOpen(false);
@@ -395,6 +402,7 @@ const OrderDetailSheet: React.FC<{
 
   const handleAdvanceSave = (nextAdvRaw: string, nextMethod: string) => {
     setEditingAdv(false);
+    if (!canEditPayment) return;
     const num = Math.min(Math.max(0, Number(nextAdvRaw) || 0), order.total);
     setAdvInput(String(num));
     if (num === advancePaid && nextMethod === (order.advance_method || 'cod')) return;
@@ -467,19 +475,13 @@ const OrderDetailSheet: React.FC<{
   const partialDuePreview = Math.max(0, order.total - (advancePaid + partialCodPreview));
 
   return (
-    <motion.div
-      initial={{ opacity: 0 }}
-      animate={{ opacity: 1 }}
-      exit={{ opacity: 0 }}
-      transition={{ duration: 0.15, ease: 'easeOut' }}
-      className="fixed inset-0 z-50 bg-black/45 backdrop-blur-sm flex items-end sm:items-center justify-center"
+    <div
+      className="fixed inset-0 z-[60] bg-black/45 flex items-end sm:items-center justify-center"
       onClick={onClose}
     >
-      <motion.div
-        initial={{ opacity: 0, y: 18 }}
-        animate={{ opacity: 1, y: 0 }}
-        exit={{ opacity: 0, y: 14 }}
-        transition={{ duration: 0.17, ease: [0.22, 1, 0.36, 1] }}
+      <div
+        role="dialog"
+        aria-modal="true"
         className="w-full max-w-xl glass-modal rounded-t-3xl sm:rounded-3xl max-h-[92vh] flex flex-col overflow-hidden relative"
         onClick={(e) => e.stopPropagation()}
       >
@@ -487,13 +489,13 @@ const OrderDetailSheet: React.FC<{
         <div className="px-4 sm:px-5 pt-2.5 pb-3 border-b border-[var(--border-subtle)] shrink-0 space-y-2">
           <div className="w-10 h-1 bg-[var(--border-strong)] rounded-full mx-auto sm:hidden" />
           <div className="flex items-start justify-between gap-2.5">
-            <div className="flex items-center gap-3 min-w-0 flex-1">
+            <div className="flex items-start gap-3 min-w-0 flex-1">
               <div className="w-11 h-11 rounded-2xl bg-[var(--primary)]/14 text-[var(--primary)] font-extrabold text-lg flex items-center justify-center shrink-0">
                 {(order.name || '?').trim().charAt(0).toUpperCase()}
               </div>
               <div className="flex-1 min-w-0">
-                <div className="flex items-center gap-2 flex-wrap">
-                  <span className="font-extrabold text-base text-[var(--text)] truncate">
+                <div className="flex items-baseline gap-2 flex-wrap">
+                  <span className="font-extrabold text-base text-[var(--text)] leading-snug break-words">
                     {order.name}
                   </span>
                   <span className="text-xs font-extrabold text-[var(--primary)] tabular-nums shrink-0">
@@ -502,14 +504,6 @@ const OrderDetailSheet: React.FC<{
                 </div>
                 <div className="text-[11.5px] text-[var(--text-soft)] flex flex-wrap items-center gap-x-1.5 gap-y-0.5 mt-0.5">
                   <span className="tabular-nums">{formatDateTime(order.created_at, lang)}</span>
-                  <span>·</span>
-                  <span
-                    className="inline-flex items-center gap-1"
-                    title={getSourceLabel(order.source, lang)}
-                  >
-                    <SourceIcon source={order.source} className="w-3.5 h-3.5" />
-                    <span>{getSourceLabel(order.source, lang)}</span>
-                  </span>
                 </div>
                 <div className="flex items-center gap-1.5 flex-wrap mt-1">
                   <span
@@ -523,6 +517,13 @@ const OrderDetailSheet: React.FC<{
                       <span className="truncate">{order.created_by_name}</span>
                     </span>
                   )}
+                  <span
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-[var(--text-soft)]"
+                    title={getSourceLabel(order.source, lang)}
+                  >
+                    <SourceIcon source={order.source} className="w-3.5 h-3.5 shrink-0" />
+                    <span>{getSourceLabel(order.source, lang)}</span>
+                  </span>
                 </div>
               </div>
             </div>
@@ -541,36 +542,47 @@ const OrderDetailSheet: React.FC<{
         {/* Scrollable Sheet Body */}
         <div className="flex-1 overflow-y-auto overscroll-contain p-4 sm:p-5 pb-[max(24px,env(safe-area-inset-bottom))] space-y-3">
         {/* Top Quick Actions */}
-        <div className="grid grid-cols-3 gap-2">
-          <a
-            href={getTelHref(order.phone)}
-            className="h-10 px-2.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center justify-center gap-1.5 tactile shadow-xs"
-          >
-            <Phone className="w-3.5 h-3.5 shrink-0" />
-            <span>{t('call')}</span>
-          </a>
-          <button
-            type="button"
-            onClick={() =>
-              copy(
-                formatCourierCopyText(order),
-                lang === 'bn' ? 'কুরিয়ার তথ্য কপি হয়েছে!' : 'Courier address copied!',
-              )
-            }
-            className="h-10 px-2.5 rounded-2xl glass-sub text-[var(--text)] font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer tactile"
-          >
-            <Truck className="w-3.5 h-3.5 text-[var(--primary)] shrink-0" />
-            <span className="truncate">{lang === 'bn' ? 'কুরিয়ার কপি' : 'Courier'}</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => copy(buildOrderDetailsText(order, 'bn'))}
-            className="h-10 px-2.5 rounded-2xl bg-[var(--primary)]/12 text-[var(--primary)] border border-[var(--primary)]/25 font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer tactile"
-          >
-            <Copy className="w-3.5 h-3.5 shrink-0" />
-            <span className="truncate">{t('copy_details')}</span>
-          </button>
-        </div>
+        {canViewPhone ? (
+          <div className="grid grid-cols-3 gap-2">
+            <a
+              href={getTelHref(order.phone)}
+              className="h-10 px-2.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center justify-center gap-1.5 tactile shadow-xs"
+            >
+              <Phone className="w-3.5 h-3.5 shrink-0" />
+              <span>{t('call')}</span>
+            </a>
+            <button
+              type="button"
+              onClick={() =>
+                copy(
+                  formatCourierCopyText(order),
+                  lang === 'bn' ? 'কুরিয়ার তথ্য কপি হয়েছে!' : 'Courier address copied!',
+                )
+              }
+              className="h-10 px-2.5 rounded-2xl glass-sub text-[var(--text)] font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer tactile"
+            >
+              <Truck className="w-3.5 h-3.5 text-[var(--primary)] shrink-0" />
+              <span className="truncate">{lang === 'bn' ? 'কুরিয়ার কপি' : 'Courier'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => copy(buildOrderDetailsText(order, 'bn'))}
+              className="h-10 px-2.5 rounded-2xl bg-[var(--primary)]/12 text-[var(--primary)] border border-[var(--primary)]/25 font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer tactile"
+            >
+              <Copy className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">{t('copy_details')}</span>
+            </button>
+          </div>
+        ) : (
+          <div className="px-3 py-2 rounded-2xl glass-sub flex items-center gap-2 text-[11px] font-semibold text-[var(--text-soft)]">
+            <Lock className="w-3.5 h-3.5 text-[var(--primary)] shrink-0" />
+            <span>
+              {lang === 'bn'
+                ? 'ফোন নম্বর ও কুরিয়ার কপি দেখার অনুমতি নেই'
+                : 'Phone & courier copy access is restricted'}
+            </span>
+          </div>
+        )}
 
         {/* Clean 3-Tab Switcher */}
         <div
@@ -596,7 +608,7 @@ const OrderDetailSheet: React.FC<{
                   triggerHaptic('light');
                   setActiveTab(tabId);
                 }}
-                className={`py-2 px-1.5 rounded-xl text-[11.5px] font-bold truncate cursor-pointer tactile transition-colors ${
+                className={`py-2 px-1.5 rounded-xl text-[11.5px] font-bold truncate cursor-pointer tactile ${
                   active
                     ? 'bg-[var(--primary)] text-white shadow-xs'
                     : 'text-[var(--text-soft)] hover:text-[var(--text)]'
@@ -618,11 +630,11 @@ const OrderDetailSheet: React.FC<{
                     {lang === 'bn' ? 'অর্ডার স্ট্যাটাস' : 'Order Status'}
                   </span>
                   {updateStatus.isPending && (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--primary)]" />
+                    <Loader2 className="w-3.5 h-3.5 text-[var(--primary)]" />
                   )}
                 </div>
 
-                {nextStepAction && (
+                {canChangeStatus && nextStepAction ? (
                   <button
                     type="button"
                     onClick={() => handleStatusClick(nextStepAction.next)}
@@ -631,7 +643,12 @@ const OrderDetailSheet: React.FC<{
                     <span>{lang === 'bn' ? nextStepAction.labelBn : nextStepAction.labelEn}</span>
                     <ArrowRight className="w-3.5 h-3.5 shrink-0" />
                   </button>
-                )}
+                ) : !canChangeStatus ? (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full glass-sub text-[10.5px] font-bold text-[var(--text-soft)]">
+                    <Lock className="w-3 h-3 text-[var(--primary)]" />
+                    <span>{lang === 'bn' ? 'স্ট্যাটাস লক' : 'Locked'}</span>
+                  </span>
+                ) : null}
               </div>
 
               {statusError && (
@@ -651,8 +668,11 @@ const OrderDetailSheet: React.FC<{
                     <button
                       key={slug}
                       type="button"
+                      disabled={!canChangeStatus}
                       onClick={() => handleStatusClick(slug)}
-                      className={`h-8 px-2.5 rounded-xl border text-[11.5px] font-bold inline-flex items-center gap-1.5 cursor-pointer tactile whitespace-nowrap transition-colors ${
+                      className={`h-8 px-2.5 rounded-xl border text-[11.5px] font-bold inline-flex items-center gap-1.5 whitespace-nowrap ${
+                        !canChangeStatus ? 'opacity-70 cursor-not-allowed' : 'cursor-pointer tactile'
+                      } ${
                         isActive
                           ? st.activeClass
                           : 'glass-sub text-[var(--text)] border-[var(--border-subtle)] hover:border-[var(--border-strong)]'
@@ -684,8 +704,11 @@ const OrderDetailSheet: React.FC<{
                       <button
                         key={slug}
                         type="button"
+                        disabled={!canChangeStatus}
                         onClick={() => handleStatusClick(slug)}
-                        className={`h-7.5 px-2.5 rounded-xl border text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer tactile whitespace-nowrap transition-colors ${
+                        className={`h-7.5 px-2.5 rounded-xl border text-[11px] font-bold inline-flex items-center gap-1.5 whitespace-nowrap ${
+                          !canChangeStatus ? 'opacity-70 cursor-not-allowed' : 'cursor-pointer tactile'
+                        } ${
                           isActive
                             ? st.activeClass
                             : 'bg-transparent text-[var(--text-soft)] hover:text-[var(--text)] border-[var(--border-subtle)]'
@@ -871,89 +894,96 @@ const OrderDetailSheet: React.FC<{
                 <span className="tabular-nums text-base">{fmtBDT(order.total)}</span>
               </div>
 
-              {/* Separated Advance Paid (editable inline) */}
+              {/* Separated Advance Paid (editable inline when authorized) */}
               <div className="pt-2 border-t border-dashed border-[var(--border-subtle)] flex items-center justify-between gap-2 text-xs">
                 <span className="text-[var(--text-soft)] font-semibold">
                   {lang === 'bn' ? 'অগ্রিম (Advance)' : 'Advance Paid'}
                 </span>
-                <div className="flex items-center gap-1.5">
-                  <span className="text-[var(--text-soft)]">৳</span>
-                  <input
-                    type="number"
-                    min={0}
-                    max={order.total}
-                    value={advInput}
-                    onFocus={() => setEditingAdv(true)}
-                    onChange={(e) => setAdvInput(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        e.currentTarget.blur();
-                      }
-                    }}
-                    onBlur={() => handleAdvanceSave(advInput, advMethod)}
-                    className="w-20 px-2 py-1 rounded-xl glass-input text-right font-bold tabular-nums text-[var(--text)]"
-                  />
-                  <PortalSelect
-                    compact
-                    menuMinWidth={185}
-                    value={advMethod}
-                    ariaLabel={t('payment_method')}
-                    onChange={(nextM) => {
-                      setAdvMethod(nextM);
-                      handleAdvanceSave(advInput, nextM);
-                    }}
-                    options={[
-                      {
-                        value: 'cod',
-                        label: 'COD',
-                        dotClass: 'bg-amber-500',
-                        activeBgClass: 'bg-amber-50 dark:bg-amber-500/20',
-                        activeTextClass: 'text-amber-800 dark:text-amber-200',
-                        checkClass: 'text-amber-600 dark:text-amber-400',
-                      },
-                      {
-                        value: 'bkash',
-                        label: 'bKash',
-                        dotClass: 'bg-pink-600',
-                        activeBgClass: 'bg-pink-50 dark:bg-pink-500/20',
-                        activeTextClass: 'text-pink-800 dark:text-pink-200',
-                        checkClass: 'text-pink-600 dark:text-pink-400',
-                      },
-                      {
-                        value: 'nagad',
-                        label: 'Nagad',
-                        dotClass: 'bg-orange-500',
-                        activeBgClass: 'bg-orange-50 dark:bg-orange-500/20',
-                        activeTextClass: 'text-orange-800 dark:text-orange-200',
-                        checkClass: 'text-orange-600 dark:text-orange-400',
-                      },
-                      {
-                        value: 'rocket',
-                        label: 'Rocket',
-                        dotClass: 'bg-purple-600',
-                        activeBgClass: 'bg-purple-50 dark:bg-purple-500/20',
-                        activeTextClass: 'text-purple-800 dark:text-purple-200',
-                        checkClass: 'text-purple-600 dark:text-purple-400',
-                      },
-                      {
-                        value: 'bank',
-                        label: 'Bank',
-                        dotClass: 'bg-blue-600',
-                        activeBgClass: 'bg-blue-50 dark:bg-blue-500/20',
-                        activeTextClass: 'text-blue-800 dark:text-blue-200',
-                        checkClass: 'text-blue-600 dark:text-blue-400',
-                      },
-                      {
-                        value: 'cash',
-                        label: 'Cash',
-                        dotClass: 'bg-emerald-600',
-                        activeBgClass: 'bg-emerald-50 dark:bg-emerald-500/20',
-                        activeTextClass: 'text-emerald-800 dark:text-emerald-200',
-                        checkClass: 'text-emerald-600 dark:text-emerald-400',
-                      },
-                    ]}
-                  />
-                </div>
+                {canEditPayment ? (
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[var(--text-soft)]">৳</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={order.total}
+                      value={advInput}
+                      onFocus={() => setEditingAdv(true)}
+                      onChange={(e) => setAdvInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.currentTarget.blur();
+                        }
+                      }}
+                      onBlur={() => handleAdvanceSave(advInput, advMethod)}
+                      className="w-20 px-2 py-1 rounded-xl glass-input text-right font-bold tabular-nums text-[var(--text)]"
+                    />
+                    <PortalSelect
+                      compact
+                      menuMinWidth={185}
+                      value={advMethod}
+                      ariaLabel={t('payment_method')}
+                      onChange={(nextM) => {
+                        setAdvMethod(nextM);
+                        handleAdvanceSave(advInput, nextM);
+                      }}
+                      options={[
+                        {
+                          value: 'cod',
+                          label: 'COD',
+                          dotClass: 'bg-amber-500',
+                          activeBgClass: 'bg-amber-50 dark:bg-amber-500/20',
+                          activeTextClass: 'text-amber-800 dark:text-amber-200',
+                          checkClass: 'text-amber-600 dark:text-amber-400',
+                        },
+                        {
+                          value: 'bkash',
+                          label: 'bKash',
+                          dotClass: 'bg-pink-600',
+                          activeBgClass: 'bg-pink-50 dark:bg-pink-500/20',
+                          activeTextClass: 'text-pink-800 dark:text-pink-200',
+                          checkClass: 'text-pink-600 dark:text-pink-400',
+                        },
+                        {
+                          value: 'nagad',
+                          label: 'Nagad',
+                          dotClass: 'bg-orange-500',
+                          activeBgClass: 'bg-orange-50 dark:bg-orange-500/20',
+                          activeTextClass: 'text-orange-800 dark:text-orange-200',
+                          checkClass: 'text-orange-600 dark:text-orange-400',
+                        },
+                        {
+                          value: 'rocket',
+                          label: 'Rocket',
+                          dotClass: 'bg-purple-600',
+                          activeBgClass: 'bg-purple-50 dark:bg-purple-500/20',
+                          activeTextClass: 'text-purple-800 dark:text-purple-200',
+                          checkClass: 'text-purple-600 dark:text-purple-400',
+                        },
+                        {
+                          value: 'bank',
+                          label: 'Bank',
+                          dotClass: 'bg-blue-600',
+                          activeBgClass: 'bg-blue-50 dark:bg-blue-500/20',
+                          activeTextClass: 'text-blue-800 dark:text-blue-200',
+                          checkClass: 'text-blue-600 dark:text-blue-400',
+                        },
+                        {
+                          value: 'cash',
+                          label: 'Cash',
+                          dotClass: 'bg-emerald-600',
+                          activeBgClass: 'bg-emerald-50 dark:bg-emerald-500/20',
+                          activeTextClass: 'text-emerald-800 dark:text-emerald-200',
+                          checkClass: 'text-emerald-600 dark:text-emerald-400',
+                        },
+                      ]}
+                    />
+                  </div>
+                ) : (
+                  <span className="font-bold tabular-nums text-[var(--text)]">
+                    {fmtBDT(advancePaid)}
+                    {order.advance_method ? ` (${capitalizeMethod(order.advance_method)})` : ''}
+                  </span>
+                )}
               </div>
 
               <div className="flex justify-between text-xs">
@@ -979,31 +1009,41 @@ const OrderDetailSheet: React.FC<{
               </div>
 
               {/* Segmented Payment Status Control */}
-              <div className="pt-1.5">
-                <div className="p-1 rounded-2xl glass-sub grid grid-cols-3 gap-1">
-                  {(['unpaid', 'partial', 'paid'] as PaymentStatus[]).map((ps) => {
-                    const active = order.payment_status === ps;
-                    return (
-                      <button
-                        key={ps}
-                        type="button"
-                        onClick={() => handlePaymentStatus(ps)}
-                        className={`py-2 rounded-xl text-xs font-bold cursor-pointer tactile ${
-                          active
-                            ? ps === 'paid'
-                              ? 'bg-emerald-600 text-white shadow-xs'
-                              : ps === 'partial'
-                                ? 'bg-amber-500 text-white shadow-xs'
-                                : 'bg-red-600 text-white shadow-xs'
-                            : 'text-[var(--text-soft)] hover:text-[var(--text)]'
-                        }`}
-                      >
-                        {t(`pay_${ps}`)}
-                      </button>
-                    );
-                  })}
+              {canEditPayment ? (
+                <div className="pt-1.5">
+                  <div className="p-1 rounded-2xl glass-sub grid grid-cols-3 gap-1">
+                    {(['unpaid', 'partial', 'paid'] as PaymentStatus[]).map((ps) => {
+                      const active = order.payment_status === ps;
+                      return (
+                        <button
+                          key={ps}
+                          type="button"
+                          onClick={() => handlePaymentStatus(ps)}
+                          className={`py-2 rounded-xl text-xs font-bold cursor-pointer tactile ${
+                            active
+                              ? ps === 'paid'
+                                ? 'bg-emerald-600 text-white shadow-xs'
+                                : ps === 'partial'
+                                  ? 'bg-amber-500 text-white shadow-xs'
+                                  : 'bg-red-600 text-white shadow-xs'
+                              : 'text-[var(--text-soft)] hover:text-[var(--text)]'
+                          }`}
+                        >
+                          {t(`pay_${ps}`)}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
-              </div>
+              ) : (
+                <div className="pt-1.5 flex items-center justify-between gap-2 text-[11px] font-semibold text-[var(--text-soft)]">
+                  <span>{t(`pay_${order.payment_status || 'unpaid'}`)}</span>
+                  <span className="inline-flex items-center gap-1">
+                    <Lock className="w-3 h-3 text-[var(--primary)]" />
+                    <span>{lang === 'bn' ? 'পেমেন্ট এডিট সীমিত' : 'Payment locked'}</span>
+                  </span>
+                </div>
+              )}
             </section>
           </>
         )}
@@ -1017,15 +1057,17 @@ const OrderDetailSheet: React.FC<{
                   {t('m_phone')}
                 </span>
                 <span className="flex-1 font-semibold tabular-nums text-[var(--text)] break-all">
-                  {order.phone}
+                  {canViewPhone ? order.phone : maskPhoneNumber(order.phone)}
                 </span>
-                <button
-                  type="button"
-                  onClick={() => copy(order.phone)}
-                  className="w-7 h-7 rounded-xl bg-[var(--primary)]/12 text-[var(--primary)] flex items-center justify-center cursor-pointer tactile"
-                >
-                  <Copy className="w-3.5 h-3.5" />
-                </button>
+                {canViewPhone && (
+                  <button
+                    type="button"
+                    onClick={() => copy(order.phone)}
+                    className="w-7 h-7 rounded-xl bg-[var(--primary)]/12 text-[var(--primary)] flex items-center justify-center cursor-pointer tactile"
+                  >
+                    <Copy className="w-3.5 h-3.5" />
+                  </button>
+                )}
               </div>
               <div className="py-2.5 flex items-start gap-2">
                 <span className="w-20 text-xs font-semibold text-[var(--text-soft)] shrink-0 pt-0.5">
@@ -1246,7 +1288,7 @@ const OrderDetailSheet: React.FC<{
                   <History className="w-3.5 h-3.5" />
                   <span>{t('order_history')}</span>
                 </span>
-                <ChevronDown className="w-3.5 h-3.5 transition-transform group-open:rotate-180" />
+                <ChevronDown className="w-3.5 h-3.5 group-open:rotate-180" />
               </summary>
               <div className="pt-2 space-y-1.5 max-h-44 overflow-y-auto text-[11.5px]">
                 {events.length === 0 ? (
@@ -1318,7 +1360,7 @@ const OrderDetailSheet: React.FC<{
                   <PhoneCall className="w-3.5 h-3.5" />
                   <span>{t('call_guide')}</span>
                 </span>
-                <ChevronDown className="w-3.5 h-3.5 transition-transform group-open:rotate-180" />
+                <ChevronDown className="w-3.5 h-3.5 group-open:rotate-180" />
               </summary>
               <ol className="list-decimal ml-4 mt-1.5 space-y-1 text-xs text-[var(--text-soft)] pb-1">
                 <li>{t('guide_1')}</li>
@@ -1331,20 +1373,31 @@ const OrderDetailSheet: React.FC<{
           </div>
         )}
 
-        {/* Clean Bottom Footer — Edit Only */}
-        <button
-          type="button"
-          onClick={() => {
-            onClose();
-            onEdit(order);
-          }}
-          className="w-full h-11 rounded-2xl bg-[var(--primary)]/12 hover:bg-[var(--primary)]/18 text-[var(--primary)] text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer tactile"
-        >
-          <Pencil className="w-3.5 h-3.5" />
-          <span>{t('edit')}</span>
-        </button>
+        {/* Clean Bottom Footer — Edit Only When Authorized */}
+        {canEditThisOrder ? (
+          <button
+            type="button"
+            onClick={() => {
+              onClose();
+              onEdit(order);
+            }}
+            className="w-full h-11 rounded-2xl bg-[var(--primary)]/12 hover:bg-[var(--primary)]/18 text-[var(--primary)] text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer tactile"
+          >
+            <Pencil className="w-3.5 h-3.5" />
+            <span>{t('edit')}</span>
+          </button>
+        ) : (
+          <div className="w-full py-2.5 rounded-2xl glass-sub text-[var(--text-soft)] text-xs font-semibold flex items-center justify-center gap-1.5">
+            <Lock className="w-3.5 h-3.5 text-[var(--primary)]" />
+            <span>
+              {lang === 'bn'
+                ? 'এই অর্ডার এডিট করার অনুমতি নেই'
+                : 'You do not have permission to edit this order'}
+            </span>
+          </div>
+        )}
         </div>
-      </motion.div>
-    </motion.div>
+      </div>
+    </div>
   );
 };

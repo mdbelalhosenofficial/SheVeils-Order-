@@ -1,6 +1,7 @@
 import type {
   AppSettings,
   Order,
+  OwnerActivityLog,
   OwnerSettings,
   Product,
   ProductCost,
@@ -20,6 +21,7 @@ const KEYS = {
   staff: 'sheveils_cache_staff_v2',
   product_costs: 'sheveils_cache_product_costs_v2',
   owner_settings: 'sheveils_cache_owner_settings_v2',
+  owner_activity_logs: 'sheveils_cache_owner_activity_logs_v1',
   today_sales: 'sheveils_cache_today_sales_v2',
 };
 
@@ -63,6 +65,7 @@ export type LocalCachePayloadMap = {
   staff: StaffMember[];
   product_costs: ProductCost[];
   owner_settings: OwnerSettings;
+  owner_activity_logs: OwnerActivityLog[];
   today_sales: SalesSummary;
 };
 

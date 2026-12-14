@@ -160,7 +160,7 @@
   "product_sales": "Top Selling Products",
   "source_sales": "Orders & Sales by Source",
   "daily_sales_chart": "Daily Orders & Sales",
-  "profit_loss_owner": "Profit & Loss (Owner Only)",
+  "profit_loss_owner": "Profit & Loss",
   "profit_formula": "Formula: Net Profit = Revenue − (COGS + Courier + Ads + Wages + Detailed Expenses)",
   "total_revenue": "Total Revenue",
   "total_orders": "Total Orders",

@@ -1,9 +1,21 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { motion } from 'motion/react';
-import { Bell, BellOff, Check, Clock, Plus, Power, Save, Trash2, Users, X } from 'lucide-react';
+import {
+  AlertTriangle,
+  Bell,
+  BellOff,
+  Check,
+  Clock,
+  Plus,
+  Power,
+  Save,
+  Trash2,
+  Users,
+  X,
+} from 'lucide-react';
 import { useI18n } from '@/i18n';
 import { useAuth } from '@/hooks/useAuth';
+import { usePermissions } from '@/hooks/usePermissions';
 import { useToast } from '@/hooks/useToast';
 import {
   useSettings,
@@ -13,6 +25,7 @@ import {
 import {
   DUTY_PRESETS,
   WEEKDAYS,
+  buildHourlyCoverage24h,
   evaluateDutyStatus,
   formatDurationShort,
   formatDutyWindow,
@@ -20,12 +33,15 @@ import {
   formatTime12h,
   getDutySlots,
   getDutySummaryText,
+  getNextDutyHandoff,
   getSlotDurationMinutes,
   getTotalDutyMinutes,
   normalizeDutySchedule,
   resolveStaffDutySchedule,
+  sortTeamEvaluationsSmart,
   useDhakaClock,
 } from '@/lib/duty';
+import { resolveStaffProfile } from '@/lib/permissions';
 import { triggerHaptic } from '@/lib/haptics';
 import {
   areDutyAlertsEnabled,
@@ -47,6 +63,8 @@ export const DutyStatusModal: React.FC<DutyStatusModalProps> = ({ open, onClose 
   const { lang } = useI18n();
   const isBn = lang === 'bn';
   const { user, staff, isOwner } = useAuth();
+  const ownProfile = usePermissions();
+  const canManageTeamDuty = isOwner || ownProfile.perms.manage_team_duty;
   const { showToast } = useToast();
   const { data: settings } = useSettings();
   const { data: staffList = [] } = useStaffList();
@@ -71,14 +89,21 @@ export const DutyStatusModal: React.FC<DutyStatusModalProps> = ({ open, onClose 
   const [notifPerm, setNotifPerm] = useState<NotificationPermission | 'unsupported'>(() =>
     getBrowserNotificationPermission(),
   );
+  const [inspectedHour, setInspectedHour] = useState<number>(() => clock.hour);
+  const [editingTeammateId, setEditingTeammateId] = useState<string | null>(null);
+  const [teammateDraft, setTeammateDraft] = useState<DutySchedule>(() =>
+    normalizeDutySchedule(null),
+  );
 
   useEffect(() => {
     if (open) {
       setDraft(normalizeDutySchedule(resolvedOwn));
       setAlertsOn(areDutyAlertsEnabled());
       setNotifPerm(getBrowserNotificationPermission());
+      setInspectedHour(clock.hour);
+      setEditingTeammateId(null);
     }
-  }, [open, resolvedOwn]);
+  }, [clock.hour, open, resolvedOwn]);
 
   useEffect(() => {
     if (!open) return;
@@ -89,17 +114,33 @@ export const DutyStatusModal: React.FC<DutyStatusModalProps> = ({ open, onClose 
     return () => window.removeEventListener('keydown', onKey);
   }, [open, onClose]);
 
+  const teamEvaluations = useMemo(() => {
+    const raw = staffList.map((member) => {
+      const sched = resolveStaffDutySchedule(member, settings);
+      const ev = evaluateDutyStatus(sched, clock);
+      return { member, sched, ev };
+    });
+    return sortTeamEvaluationsSmart(raw, settings, isOwner);
+  }, [clock, isOwner, settings, staffList]);
+
+  const coverage24h = useMemo(
+    () => buildHourlyCoverage24h(teamEvaluations, clock),
+    [clock, teamEvaluations],
+  );
+
+  const nextHandoff = useMemo(
+    () => getNextDutyHandoff(teamEvaluations, clock),
+    [clock, teamEvaluations],
+  );
+
   if (!open || typeof document === 'undefined') return null;
 
   const draftSlots = getDutySlots(draft);
   const totalDutyMins = getTotalDutyMinutes(draftSlots);
   const ownEval = evaluateDutyStatus(draft, clock);
-  const teamEvaluations = staffList.map((member) => {
-    const sched = resolveStaffDutySchedule(member, settings);
-    const ev = evaluateDutyStatus(sched, clock);
-    return { member, sched, ev };
-  });
   const activeCount = teamEvaluations.filter((x) => x.ev.isOnDuty).length;
+  const daytimeGapsCount = coverage24h.filter((h) => h.isDaytimeGap).length;
+  const inspectedSlot = coverage24h[inspectedHour] || coverage24h[clock.hour];
 
   const applySlotsUpdate = (nextSlots: DutySlot[]) => {
     const safeSlots =
@@ -127,7 +168,6 @@ export const DutyStatusModal: React.FC<DutyStatusModalProps> = ({ open, onClose 
       return;
     }
 
-    // If user still only has untouched default 10:00-22:00 and picks a split preset, replace default; otherwise append split shift
     const isUntouchedDefault =
       !draft.enabled &&
       draftSlots.length === 1 &&
@@ -212,50 +252,79 @@ export const DutyStatusModal: React.FC<DutyStatusModalProps> = ({ open, onClose 
     setDraft((prev) => ({ ...prev, offDays: Array.from(cur) }));
   };
 
+  const handleQuickTeammateMode = (
+    memberId: string,
+    memberName: string,
+    sched: DutySchedule,
+    mode: DutyManualMode,
+  ) => {
+    if (!canManageTeamDuty) return;
+    triggerHaptic('medium');
+    const clean = normalizeDutySchedule({
+      ...sched,
+      enabled: true,
+      manualMode: mode,
+    });
+    updateDuty.mutate(
+      { staffId: memberId, schedule: clean },
+      {
+        onSuccess: () => {
+          showToast(
+            isBn
+              ? `${memberName}-এর ডিউটি মোড আপডেট হয়েছে`
+              : `Updated duty mode for ${memberName}`,
+          );
+        },
+        onError: (err) => showToast((err as Error).message, { variant: 'error' }),
+      },
+    );
+  };
+
   return createPortal(
-    <motion.div
-      initial={{ opacity: 0 }}
-      animate={{ opacity: 1 }}
-      transition={{ duration: 0.14, ease: 'easeOut' }}
-      className="fixed inset-0 z-[9999] bg-black/45 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+    <div
+      className="fixed inset-0 z-[9999] bg-black/45 flex items-end sm:items-center justify-center p-0 sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-label={isBn ? 'ডিউটি টাইম ও লাইভ স্ট্যাটাস' : 'Duty Time & Live Status'}
       onClick={onClose}
     >
-      <motion.div
-        initial={{ opacity: 0, y: 16 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.17, ease: [0.22, 1, 0.36, 1] }}
+      <div
         onClick={(e) => e.stopPropagation()}
         className="w-full max-w-md max-h-[90vh] overflow-y-auto rounded-t-3xl sm:rounded-3xl glass-modal p-4 sm:p-5 pb-[max(24px,env(safe-area-inset-bottom))] space-y-4"
       >
         <div className="w-10 h-1 bg-slate-300 dark:bg-slate-700 rounded-full mx-auto -mt-1 sm:hidden" />
 
-        {/* Header with Live Green Light Status */}
+        {/* Header with Live Green Light & Position Badge */}
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
             <div
-              className={`w-11 h-11 rounded-2xl flex items-center justify-center shrink-0 border transition-colors ${
+              className={`w-11 h-11 rounded-2xl flex items-center justify-center shrink-0 border ${
                 ownEval.isOnDuty
                   ? 'bg-emerald-500/14 border-emerald-500/40'
                   : 'bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700'
               }`}
             >
               <span
-                className={`w-3.5 h-3.5 rounded-full transition-all ${
+                className={`w-3.5 h-3.5 rounded-full ${
                   ownEval.isOnDuty
-                    ? 'bg-emerald-500 shadow-[0_0_12px_3px_rgba(16,185,129,0.65)] animate-pulse'
+                    ? 'bg-emerald-500 shadow-[0_0_12px_3px_rgba(16,185,129,0.65)]'
                     : 'bg-slate-400 dark:bg-slate-500'
                 }`}
               />
             </div>
 
             <div className="min-w-0">
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-1.5 flex-wrap">
                 <h3 className="text-sm font-extrabold text-slate-900 dark:text-slate-100 truncate">
                   {currentMember?.name || (isBn ? 'আমার ডিউটি' : 'My Duty')}
                 </h3>
+                {isOwner && (
+                  <span
+                    className={`px-2 py-0.5 rounded-full border text-[10px] font-bold shrink-0 ${ownProfile.badgeClass}`}
+                  >
+                    {isBn ? ownProfile.positionLabelBn : ownProfile.positionLabelEn}
+                  </span>
+                )}
                 <span
                   className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wide shrink-0 ${
                     ownEval.isOnDuty
@@ -440,7 +509,6 @@ export const DutyStatusModal: React.FC<DutyStatusModalProps> = ({ open, onClose 
             </span>
           </div>
 
-          {/* Toggleable Quick Shift Chips (Tap to Add or Remove Split Shifts) */}
           <div className="space-y-1">
             <div className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
               {isBn
@@ -471,7 +539,6 @@ export const DutyStatusModal: React.FC<DutyStatusModalProps> = ({ open, onClose 
             </div>
           </div>
 
-          {/* Individual Shift Rows */}
           <div className="space-y-2">
             {draftSlots.map((slot, idx) => {
               const slotMins = getSlotDurationMinutes(slot);
@@ -557,7 +624,6 @@ export const DutyStatusModal: React.FC<DutyStatusModalProps> = ({ open, onClose 
             )}
           </div>
 
-          {/* Weekly Off-days */}
           <div className="space-y-1.5">
             <div className="text-[10.5px] font-bold text-slate-500 dark:text-slate-400">
               {isBn ? 'সাপ্তাহিক ছুটি (ঐচ্ছিক)' : 'Weekly Off-Days (Optional)'}
@@ -594,77 +660,317 @@ export const DutyStatusModal: React.FC<DutyStatusModalProps> = ({ open, onClose 
           </button>
         </div>
 
-        {/* Live Team Duty Roster */}
+        {/* 24-Hour Smart Dhaka Shift Coverage Strip & Live Team Roster */}
         {teamEvaluations.length > 0 && (
-          <div className="space-y-2">
-            <div className="flex items-center justify-between">
-              <span className="text-[10.5px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
-                <Users className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                <span>{isBn ? 'টিম লাইভ ডিউটি স্ট্যাটাস' : 'Team Live Duty'}</span>
-              </span>
-              <span className="text-[11px] font-extrabold text-emerald-600 dark:text-emerald-400 tabular-nums">
-                {activeCount}/{teamEvaluations.length} {isBn ? 'অন ডিউটি' : 'On Duty'}
-              </span>
-            </div>
+          <div className="space-y-3">
+            {/* 24h Coverage Matrix */}
+            <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700/80 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-extrabold text-slate-800 dark:text-slate-100">
+                  {isBn ? '২৪ ঘণ্টা টিম কভারেজ (ঢাকা সময়)' : '24h Team Coverage (Dhaka)'}
+                </span>
+                {daytimeGapsCount > 0 ? (
+                  <span className="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[10px] font-bold inline-flex items-center gap-1">
+                    <AlertTriangle className="w-3 h-3" />
+                    <span>
+                      {daytimeGapsCount} {isBn ? 'ঘণ্টা ফাঁকা' : 'gap hrs'}
+                    </span>
+                  </span>
+                ) : (
+                  <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold">
+                    {isBn ? 'দিন-রাত কভার্ড' : 'Covered'}
+                  </span>
+                )}
+              </div>
 
-            <div className="space-y-1.5 max-h-48 overflow-y-auto pr-0.5">
-              {teamEvaluations.map(({ member, sched, ev }) => {
-                const isSelf = member.id === currentMember?.id;
-                const memberSlots = getDutySlots(sched);
-                return (
-                  <div
-                    key={member.id}
-                    className={`px-3 py-2 rounded-2xl border flex items-start justify-between gap-2.5 ${
-                      ev.isOnDuty
-                        ? 'bg-emerald-500/8 border-emerald-500/25'
-                        : 'bg-slate-50 dark:bg-slate-800/60 border-slate-200 dark:border-slate-700/70'
-                    }`}
-                  >
-                    <div className="flex items-start gap-2.5 min-w-0 flex-1">
+              <div className="grid grid-cols-12 gap-1 pt-0.5">
+                {coverage24h.map((slot) => {
+                  const isNow = slot.hour === clock.hour;
+                  const isSelected = slot.hour === inspectedHour;
+                  const barBg =
+                    slot.count >= 2
+                      ? 'bg-emerald-600 dark:bg-emerald-500'
+                      : slot.count === 1
+                        ? 'bg-emerald-400 dark:bg-emerald-400/80'
+                        : slot.isDaytimeGap
+                          ? 'bg-amber-400/70 dark:bg-amber-500/60'
+                          : 'bg-slate-200 dark:bg-slate-700/80';
+                  return (
+                    <button
+                      key={slot.hour}
+                      type="button"
+                      onClick={() => {
+                        triggerHaptic('light');
+                        setInspectedHour(slot.hour);
+                      }}
+                      title={`${String(slot.hour).padStart(2, '0')}:00 · ${slot.count}`}
+                      className={`group flex flex-col items-center gap-0.5 cursor-pointer py-0.5 rounded-md ${
+                        isSelected ? 'bg-[var(--primary)]/12 ring-1 ring-[var(--primary)]' : ''
+                      }`}
+                    >
                       <span
-                        className={`w-2.5 h-2.5 rounded-full shrink-0 mt-1 ${
-                          ev.isOnDuty
-                            ? 'bg-emerald-500 shadow-[0_0_8px_2px_rgba(16,185,129,0.55)] animate-pulse'
-                            : 'bg-slate-400 dark:bg-slate-500'
+                        className={`w-full h-3.5 rounded-[4px] ${barBg} ${
+                          isNow ? 'ring-2 ring-[var(--primary)] ring-offset-1 ring-offset-white dark:ring-offset-slate-900' : ''
                         }`}
                       />
-                      <div className="min-w-0 flex-1">
-                        <div className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate flex items-center gap-1.5">
-                          <span className="truncate">{member.name}</span>
-                          {isSelf && (
-                            <span className="text-[10px] font-bold text-[var(--primary)] shrink-0">
-                              ({isBn ? 'আপনি' : 'You'})
-                            </span>
-                          )}
-                          {sched.enabled && memberSlots.length > 1 && (
-                            <span className="px-1.5 py-0.2 rounded-md bg-[var(--primary)]/12 text-[var(--primary)] text-[9.5px] font-extrabold shrink-0">
-                              {memberSlots.length} {isBn ? 'শিফট' : 'shifts'}
-                            </span>
-                          )}
-                        </div>
-                        <div className="text-[10.5px] text-slate-500 dark:text-slate-400 tabular-nums mt-0.5 leading-snug">
-                          {sched.enabled
-                            ? `${formatDutyWindow(sched, lang)} · ${getDutySummaryText(ev, lang)}`
-                            : getDutySummaryText(ev, lang)}
-                        </div>
-                      </div>
-                    </div>
-
-                    {isOwner && !isSelf ? (
-                      <span className="text-[10px] font-bold text-slate-400 shrink-0 mt-0.5">
-                        {member.role === 'owner' ? 'Owner' : 'Staff'}
+                      <span className="text-[8.5px] font-bold tabular-nums text-slate-500 dark:text-slate-400">
+                        {slot.hour % 3 === 0 ? String(slot.hour).padStart(2, '0') : '·'}
                       </span>
-                    ) : ev.isOnDuty ? (
-                      <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
-                    ) : null}
-                  </div>
-                );
-              })}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {inspectedSlot && (
+                <div className="px-2.5 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-700 text-[11px] flex items-center justify-between gap-2">
+                  <span className="font-bold text-slate-700 dark:text-slate-200 tabular-nums shrink-0">
+                    {formatTime12h(`${String(inspectedSlot.hour).padStart(2, '0')}:00`, lang)}
+                    {inspectedSlot.hour === clock.hour
+                      ? isBn
+                        ? ' (এখন)'
+                        : ' (Now)'
+                      : ''}
+                  </span>
+                  <span className="text-slate-600 dark:text-slate-300 truncate text-right font-semibold">
+                    {inspectedSlot.count > 0
+                      ? inspectedSlot.memberNames.join(', ')
+                      : inspectedSlot.isDaytimeGap
+                        ? isBn
+                          ? 'এই সময়ে কেউ ডিউটিতে নেই!'
+                          : 'Unstaffed daytime hour!'
+                        : isBn
+                          ? 'অফ-পিক (কেউ নেই)'
+                          : 'Off-peak (0 active)'}
+                  </span>
+                </div>
+              )}
+
+              {nextHandoff && (
+                <div className="text-[10.5px] font-bold text-[var(--primary)] flex items-center justify-between gap-2 px-0.5">
+                  <span className="truncate">
+                    {nextHandoff.type === 'start'
+                      ? isBn
+                        ? `পরবর্তী শুরু: ${nextHandoff.memberName} (${formatDurationShort(nextHandoff.minutesAway, lang)} পর)`
+                        : `Next start: ${nextHandoff.memberName} in ${formatDurationShort(nextHandoff.minutesAway, lang)}`
+                      : isBn
+                        ? `শিফট শেষ: ${nextHandoff.memberName} (${formatDurationShort(nextHandoff.minutesAway, lang)} বাকি)`
+                        : `Shift ends: ${nextHandoff.memberName} in ${formatDurationShort(nextHandoff.minutesAway, lang)}`}
+                  </span>
+                  <span className="tabular-nums shrink-0 opacity-85">
+                    {formatTime12h(nextHandoff.targetTime, lang)}
+                  </span>
+                </div>
+              )}
+            </div>
+
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-[10.5px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+                  <Users className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                  <span>
+                    {isOwner
+                      ? isBn
+                        ? 'টিম লাইভ ডিউটি ও পদবী'
+                        : 'Team Live Duty & Positions'
+                      : isBn
+                        ? 'টিম লাইভ ডিউটি'
+                        : 'Team Live Duty'}
+                  </span>
+                </span>
+                <span className="text-[11px] font-extrabold text-emerald-600 dark:text-emerald-400 tabular-nums">
+                  {activeCount}/{teamEvaluations.length} {isBn ? 'অন ডিউটি' : 'On Duty'}
+                </span>
+              </div>
+
+              <div className="space-y-1.5 max-h-60 overflow-y-auto pr-0.5">
+                {teamEvaluations.map(({ member, sched, ev }) => {
+                  const isSelf = member.id === currentMember?.id;
+                  const memberSlots = getDutySlots(sched);
+                  const memberProf = isOwner ? resolveStaffProfile(member, settings) : null;
+                  const isEditingThis = editingTeammateId === member.id;
+                  return (
+                    <div
+                      key={member.id}
+                      className={`px-3 py-2 rounded-2xl border space-y-2 ${
+                        ev.isOnDuty
+                          ? 'bg-emerald-500/8 border-emerald-500/25'
+                          : 'bg-slate-50 dark:bg-slate-800/60 border-slate-200 dark:border-slate-700/70'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                          <span
+                            className={`w-2.5 h-2.5 rounded-full shrink-0 mt-1 ${
+                              ev.isOnDuty
+                                ? 'bg-emerald-500 shadow-[0_0_8px_2px_rgba(16,185,129,0.55)]'
+                                : 'bg-slate-400 dark:bg-slate-500'
+                            }`}
+                          />
+                          <div className="min-w-0 flex-1">
+                            <div className="text-xs font-bold text-slate-900 dark:text-slate-100 flex items-center gap-1.5 flex-wrap">
+                              <span className="truncate">{member.name}</span>
+                              {memberProf && (
+                                <span
+                                  className={`px-1.5 py-0.2 rounded-full border text-[9.5px] font-bold shrink-0 ${memberProf.badgeClass}`}
+                                >
+                                  {isBn ? memberProf.positionLabelBn : memberProf.positionLabelEn}
+                                </span>
+                              )}
+                              {isSelf && (
+                                <span className="text-[10px] font-bold text-[var(--primary)] shrink-0">
+                                  ({isBn ? 'আপনি' : 'You'})
+                                </span>
+                              )}
+                              {sched.enabled && memberSlots.length > 1 && (
+                                <span className="px-1.5 py-0.2 rounded-md bg-[var(--primary)]/12 text-[var(--primary)] text-[9.5px] font-extrabold shrink-0">
+                                  {memberSlots.length} {isBn ? 'শিফট' : 'shifts'}
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[10.5px] text-slate-500 dark:text-slate-400 tabular-nums mt-0.5 leading-snug">
+                              {sched.enabled
+                                ? `${formatDutyWindow(sched, lang)} · ${getDutySummaryText(ev, lang)}`
+                                : getDutySummaryText(ev, lang)}
+                            </div>
+                          </div>
+                        </div>
+
+                        {canManageTeamDuty && !isSelf ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              triggerHaptic('light');
+                              if (isEditingThis) {
+                                setEditingTeammateId(null);
+                              } else {
+                                setEditingTeammateId(member.id);
+                                setTeammateDraft(normalizeDutySchedule(sched));
+                              }
+                            }}
+                            className="px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[10px] font-bold text-[var(--primary)] cursor-pointer tactile shrink-0"
+                          >
+                            {isEditingThis ? (isBn ? 'বন্ধ' : 'Close') : isBn ? 'কন্ট্রোল' : 'Manage'}
+                          </button>
+                        ) : ev.isOnDuty ? (
+                          <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+                        ) : null}
+                      </div>
+
+                      {canManageTeamDuty && !isSelf && isEditingThis && (
+                        <div className="pt-1.5 border-t border-slate-200/80 dark:border-slate-700 space-y-2">
+                          <div className="grid grid-cols-3 gap-1">
+                            {(
+                              [
+                                ['auto', isBn ? 'অটো' : 'Auto'],
+                                ['on', isBn ? 'অন করুন' : 'Force ON'],
+                                ['off', isBn ? 'অফ করুন' : 'Off'],
+                              ] as Array<[DutyManualMode, string]>
+                            ).map(([modeId, modeLabel]) => {
+                              const active = sched.manualMode === modeId;
+                              return (
+                                <button
+                                  key={modeId}
+                                  type="button"
+                                  onClick={() =>
+                                    handleQuickTeammateMode(member.id, member.name, sched, modeId)
+                                  }
+                                  className={`py-1 rounded-lg text-[10.5px] font-bold cursor-pointer tactile ${
+                                    active
+                                      ? modeId === 'on'
+                                        ? 'bg-emerald-600 text-white'
+                                        : modeId === 'off'
+                                          ? 'bg-slate-700 text-white'
+                                          : 'bg-[var(--primary)] text-white'
+                                      : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                                  }`}
+                                >
+                                  {modeLabel}
+                                </button>
+                              );
+                            })}
+                          </div>
+
+                          <div className="grid grid-cols-2 gap-1.5">
+                            <input
+                              type="time"
+                              value={getDutySlots(teammateDraft)[0]?.startTime || '10:00'}
+                              onChange={(e) => {
+                                const slots = getDutySlots(teammateDraft);
+                                slots[0] = {
+                                  ...slots[0],
+                                  startTime: e.target.value || '10:00',
+                                };
+                                setTeammateDraft((prev) => ({
+                                  ...prev,
+                                  enabled: true,
+                                  manualMode: 'auto',
+                                  startTime: slots[0].startTime,
+                                  slots,
+                                }));
+                              }}
+                              className="px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px] font-bold tabular-nums"
+                            />
+                            <input
+                              type="time"
+                              value={getDutySlots(teammateDraft)[0]?.endTime || '22:00'}
+                              onChange={(e) => {
+                                const slots = getDutySlots(teammateDraft);
+                                slots[0] = {
+                                  ...slots[0],
+                                  endTime: e.target.value || '22:00',
+                                };
+                                setTeammateDraft((prev) => ({
+                                  ...prev,
+                                  enabled: true,
+                                  manualMode: 'auto',
+                                  endTime: slots[0].endTime,
+                                  slots,
+                                }));
+                              }}
+                              className="px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px] font-bold tabular-nums"
+                            />
+                          </div>
+
+                          <button
+                            type="button"
+                            disabled={updateDuty.isPending}
+                            onClick={() => {
+                              const clean = normalizeDutySchedule({
+                                ...teammateDraft,
+                                enabled: true,
+                              });
+                              updateDuty.mutate(
+                                { staffId: member.id, schedule: clean },
+                                {
+                                  onSuccess: () => {
+                                    setEditingTeammateId(null);
+                                    showToast(
+                                      isBn
+                                        ? `${member.name}-এর ডিউটি সময় সেভ হয়েছে`
+                                        : `Saved shift for ${member.name}`,
+                                    );
+                                  },
+                                  onError: (err) =>
+                                    showToast((err as Error).message, { variant: 'error' }),
+                                },
+                              );
+                            }}
+                            className="w-full py-1.5 rounded-lg bg-[var(--primary)] text-white text-[11px] font-bold cursor-pointer tactile"
+                          >
+                            {isBn ? 'শিফট সেভ করুন' : 'Save Shift'}
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
             </div>
           </div>
         )}
-      </motion.div>
-    </motion.div>,
+      </div>
+    </div>,
     document.body,
   );
 };
+
