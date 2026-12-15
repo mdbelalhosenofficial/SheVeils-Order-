@@ -110,6 +110,7 @@ export const OrderCard = React.memo<OrderCardProps>(({
     const now = Date.now();
     if (now - lastActivatedAtRef.current < 350) return;
     lastActivatedAtRef.current = now;
+    triggerHaptic('light');
     if (selectionMode) {
       onToggleSelect(order.id);
       return;

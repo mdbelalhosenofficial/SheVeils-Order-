@@ -202,6 +202,17 @@ export interface SavedMessage {
   sort: number;
 }
 
+export interface QuoteTemplateConfig {
+  introBn?: string;
+  introEn?: string;
+  prefixBn?: string;
+  prefixEn?: string;
+  closingBn?: string;
+  closingEn?: string;
+  footerBn?: string;
+  footerEn?: string;
+}
+
 export interface CompanySettings {
   name: string;
   address: string;
@@ -211,6 +222,7 @@ export interface CompanySettings {
   product_sizes?: Record<string, string[]>;
   duty_schedules?: Record<string, DutySchedule>;
   staff_profiles?: Record<string, StaffAccessProfile>;
+  quote_template?: QuoteTemplateConfig;
 }
 
 export interface DeliverySettings {

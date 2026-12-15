@@ -1,26 +1,48 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
+import { useQueryClient } from '@tanstack/react-query';
 import {
   ArrowLeftRight,
   ArrowRight,
   Check,
   Copy,
+  MessageSquarePlus,
   Minus,
   Package,
+  Pencil,
   Plus,
   RotateCcw,
+  Save,
   Search,
+  SlidersHorizontal,
   Trash2,
   X,
 } from 'lucide-react';
 import { useI18n, type Lang } from '@/i18n';
-import type { DeliverySettings, Product } from '@/types';
+import type {
+  AppSettings,
+  DeliverySettings,
+  Product,
+  QuoteTemplateConfig,
+  SavedMessage,
+} from '@/types';
 import { buildQuotationText, fmtBDT, getProductSizes } from '@/lib/format';
-import { getMediaUrl } from '@/lib/supabase';
+import { getMediaUrl, supabase } from '@/lib/supabase';
 import { copyTextNativeOrWeb } from '@/lib/native';
 import { triggerHaptic } from '@/lib/haptics';
-import { useProducts, useSettings, useSizes } from '@/hooks/useAppData';
+import { readLocalJson, writeLocalJson } from '@/lib/localCache';
+import { enqueuePendingAppAction } from '@/lib/offlineQueue';
+import {
+  isNetworkError,
+  refreshPendingQueueStats,
+  useProducts,
+  useSavedMessages,
+  useSettings,
+  useSizes,
+} from '@/hooks/useAppData';
+import { useAuth } from '@/hooks/useAuth';
+import { usePermissions } from '@/hooks/usePermissions';
 import { useToast } from '@/hooks/useToast';
 
 export interface QuoteSeedItem {
@@ -82,6 +104,25 @@ interface InternalQuoteItem {
 }
 
 const DEFAULT_DELIVERY: DeliverySettings = { inside: 80, outside: 120 };
+const LOCAL_TEMPLATE_KEY = 'sheveils_quote_template_v1';
+
+function readLocalQuoteTemplate(): QuoteTemplateConfig {
+  try {
+    const raw = localStorage.getItem(LOCAL_TEMPLATE_KEY);
+    if (!raw) return {};
+    return JSON.parse(raw) as QuoteTemplateConfig;
+  } catch {
+    return {};
+  }
+}
+
+function writeLocalQuoteTemplate(tpl: QuoteTemplateConfig): void {
+  try {
+    localStorage.setItem(LOCAL_TEMPLATE_KEY, JSON.stringify(tpl));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
 
 function formatQuoteSize(rawSize: string): string {
   const clean = rawSize.trim();
@@ -110,13 +151,18 @@ export const QuotationModal: React.FC<QuotationModalProps> = ({
 }) => {
   const { lang, t } = useI18n();
   const navigate = useNavigate();
+  const qc = useQueryClient();
+  const { isOwner } = useAuth();
+  const { perms } = usePermissions();
   const { showToast } = useToast();
   const { data: products = [] } = useProducts();
   const { data: sizes = [] } = useSizes();
   const { data: settings } = useSettings();
+  const { data: savedMessages = [] } = useSavedMessages();
 
   const deliveryConfig = propDeliveryConfig || settings?.delivery || DEFAULT_DELIVERY;
   const activeProducts = useMemo(() => products.filter((p) => p.active !== false), [products]);
+  const canManageMessages = perms.manage_messages || isOwner;
 
   // Always default customer quotation message language to Bangla regardless of UI language
   const [quoteLang, setQuoteLang] = useState<Lang>('bn');
@@ -132,6 +178,26 @@ export const QuotationModal: React.FC<QuotationModalProps> = ({
   const [isFreeDelivery, setIsFreeDelivery] = useState(false);
   const [discount, setDiscount] = useState(0);
   const [advance, setAdvance] = useState(0);
+
+  // Custom message builder & saved snippets
+  const [selectedMsgIds, setSelectedMsgIds] = useState<string[]>([]);
+  const [customizeOpen, setCustomizeOpen] = useState(false);
+  const [addSnippetOpen, setAddSnippetOpen] = useState(false);
+  const [newSnippetTitle, setNewSnippetTitle] = useState('');
+  const [newSnippetBody, setNewSnippetBody] = useState('');
+  const [savingSnippet, setSavingSnippet] = useState(false);
+  const [savingTemplate, setSavingTemplate] = useState(false);
+
+  const resolvedSavedTemplate = useMemo<QuoteTemplateConfig>(() => {
+    const remote = settings?.company?.quote_template || {};
+    const local = readLocalQuoteTemplate();
+    return { ...local, ...remote };
+  }, [settings?.company?.quote_template]);
+
+  const [draftTemplate, setDraftTemplate] = useState<QuoteTemplateConfig>({});
+  const [manualEditing, setManualEditing] = useState(false);
+  const [manualText, setManualText] = useState('');
+  const pointerDownOnBackdropRef = useRef(false);
 
   useEffect(() => {
     if (!open) return;
@@ -152,6 +218,12 @@ export const QuotationModal: React.FC<QuotationModalProps> = ({
     setItemKind('new');
     setSelectedVariant('');
     setSelectedSize('');
+    setSelectedMsgIds([]);
+    setCustomizeOpen(false);
+    setAddSnippetOpen(false);
+    setManualEditing(false);
+    setManualText('');
+    setDraftTemplate(resolvedSavedTemplate);
 
     if (seedItems && seedItems.length > 0) {
       setQuoteItems(
@@ -193,6 +265,7 @@ export const QuotationModal: React.FC<QuotationModalProps> = ({
     initialExchange,
     deliveryConfig.inside,
     deliveryConfig.outside,
+    resolvedSavedTemplate,
   ]);
 
   useEffect(() => {
@@ -242,6 +315,7 @@ export const QuotationModal: React.FC<QuotationModalProps> = ({
     }
 
     triggerHaptic('light');
+    setManualEditing(false);
     const displayLabel = buildDisplayLabel(prod.name, vr, sz);
     const unitPrice = Number(prod.price) || 0;
 
@@ -278,6 +352,7 @@ export const QuotationModal: React.FC<QuotationModalProps> = ({
 
   const updateItemQty = (id: string, delta: number) => {
     triggerHaptic('light');
+    setManualEditing(false);
     setQuoteItems((prev) =>
       prev
         .map((it) => (it.id === id ? { ...it, qty: it.qty + delta } : it))
@@ -301,33 +376,213 @@ export const QuotationModal: React.FC<QuotationModalProps> = ({
     return { sendSum, retSum, productSub, grandTotal, effectiveAdv, due };
   }, [advance, discount, effectiveDeliveryCharge, isExchangeMode, quoteItems]);
 
+  const selectedMessageBodies = useMemo(() => {
+    const map = new Map(savedMessages.map((m) => [m.id, m.body]));
+    return selectedMsgIds.map((id) => map.get(id) || '').filter(Boolean);
+  }, [savedMessages, selectedMsgIds]);
+
+  const generatedText = useMemo(
+    () =>
+      buildQuotationText({
+        items: quoteItems.map((it) => ({
+          name: it.displayLabel,
+          qty: it.qty,
+          subtotal: it.unitPrice * it.qty,
+          kind: it.kind,
+        })),
+        location: quoteLoc,
+        deliveryConfig,
+        deliveryCharge: effectiveDeliveryCharge,
+        isFreeDelivery,
+        discount,
+        advance,
+        isExchange: isExchangeMode,
+        lang: quoteLang,
+        template: draftTemplate,
+        customAppends: selectedMessageBodies,
+      }),
+    [
+      advance,
+      deliveryConfig,
+      discount,
+      draftTemplate,
+      effectiveDeliveryCharge,
+      isExchangeMode,
+      isFreeDelivery,
+      quoteItems,
+      quoteLang,
+      quoteLoc,
+      selectedMessageBodies,
+    ],
+  );
+
   if (!open || typeof document === 'undefined') return null;
 
-  const text = buildQuotationText({
-    items: quoteItems.map((it) => ({
-      name: it.displayLabel,
-      qty: it.qty,
-      subtotal: it.unitPrice * it.qty,
-      kind: it.kind,
-    })),
-    location: quoteLoc,
-    deliveryConfig,
-    deliveryCharge: effectiveDeliveryCharge,
-    isFreeDelivery,
-    discount,
-    advance,
-    isExchange: isExchangeMode,
-    lang: quoteLang,
-  });
+  const finalCopyText = manualEditing ? manualText : generatedText;
+  const canCopyNow = quoteItems.length > 0 || selectedMessageBodies.length > 0 || (manualEditing && manualText.trim().length > 0);
 
-  const handleCopy = async () => {
-    if (quoteItems.length === 0) {
-      showToast(lang === 'bn' ? 'প্রথমে অন্তত ১টি প্রোডাক্ট যোগ করুন' : 'Add at least 1 product first', {
-        variant: 'info',
+  const toggleSavedMessageChip = (id: string) => {
+    triggerHaptic('light');
+    setManualEditing(false);
+    setSelectedMsgIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
+    );
+  };
+
+  const handleSaveTemplate = async () => {
+    if (savingTemplate) return;
+    setSavingTemplate(true);
+    const cleanTpl: QuoteTemplateConfig = {
+      introBn: (draftTemplate.introBn || '').trim(),
+      introEn: (draftTemplate.introEn || '').trim(),
+      prefixBn: (draftTemplate.prefixBn || '').trim(),
+      prefixEn: (draftTemplate.prefixEn || '').trim(),
+      closingBn: (draftTemplate.closingBn || '').trim(),
+      closingEn: (draftTemplate.closingEn || '').trim(),
+      footerBn: (draftTemplate.footerBn || '').trim(),
+      footerEn: (draftTemplate.footerEn || '').trim(),
+    };
+
+    writeLocalQuoteTemplate(cleanTpl);
+    setDraftTemplate(cleanTpl);
+
+    if (isOwner) {
+      const curSettings =
+        qc.getQueryData<AppSettings>(['settings']) ||
+        settings ||
+        readLocalJson<AppSettings>('settings');
+
+      if (curSettings) {
+        const nextCompany = {
+          ...(curSettings.company || { name: 'SheVeils', address: '', phone: '' }),
+          quote_template: cleanTpl,
+        };
+        const nextSettings: AppSettings = { ...curSettings, company: nextCompany };
+        qc.setQueryData(['settings'], nextSettings);
+        writeLocalJson('settings', nextSettings);
+
+        const patch = { company: nextCompany };
+        if (!navigator.onLine) {
+          await enqueuePendingAppAction({
+            id: `app-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+            type: 'update_settings',
+            patch,
+            createdAt: new Date().toISOString(),
+          });
+          await refreshPendingQueueStats();
+        } else {
+          try {
+            const { error } = await supabase.from('settings').update(patch).eq('id', 1);
+            if (error) throw error;
+            void qc.invalidateQueries({ queryKey: ['settings'] });
+          } catch (err) {
+            if (isNetworkError(err)) {
+              await enqueuePendingAppAction({
+                id: `app-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+                type: 'update_settings',
+                patch,
+                createdAt: new Date().toISOString(),
+              });
+              await refreshPendingQueueStats();
+            }
+          }
+        }
+      }
+    }
+
+    setSavingTemplate(false);
+    setCustomizeOpen(false);
+    triggerHaptic('success');
+    showToast(lang === 'bn' ? 'কোটেশন ফরম্যাট সেভ হয়েছে' : 'Quote format saved');
+  };
+
+  const handleQuickAddSavedMessage = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!canManageMessages || savingSnippet || !newSnippetTitle.trim() || !newSnippetBody.trim()) return;
+    setSavingSnippet(true);
+    const cleanTitle = newSnippetTitle.trim();
+    const cleanBody = newSnippetBody.trim();
+    const currentList = qc.getQueryData<SavedMessage[]>(['saved_messages']) || savedMessages;
+    const nextSort =
+      currentList.length > 0 ? Math.max(...currentList.map((m) => Number(m.sort) || 0)) + 1 : 0;
+
+    const tempId = `temp-${Date.now()}`;
+    const optimisticList: SavedMessage[] = [
+      ...currentList,
+      { id: tempId, title: cleanTitle, body: cleanBody, sort: nextSort },
+    ];
+    qc.setQueryData<SavedMessage[]>(['saved_messages'], optimisticList);
+    writeLocalJson('messages', optimisticList);
+    setSelectedMsgIds((prev) => [...prev, tempId]);
+    setNewSnippetTitle('');
+    setNewSnippetBody('');
+    setAddSnippetOpen(false);
+    setManualEditing(false);
+    triggerHaptic('success');
+    showToast(lang === 'bn' ? 'নতুন মেসেজ সেভ ও যুক্ত হয়েছে' : 'Message saved & attached');
+
+    const queueOffline = async () => {
+      await enqueuePendingAppAction({
+        id: `app-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        type: 'saved_message_create',
+        tempId,
+        title: cleanTitle,
+        body: cleanBody,
+        sort: nextSort,
+        createdAt: new Date().toISOString(),
       });
+      await refreshPendingQueueStats();
+    };
+
+    if (!navigator.onLine) {
+      await queueOffline();
+      setSavingSnippet(false);
       return;
     }
-    const ok = await copyTextNativeOrWeb(text);
+
+    try {
+      const { data: inserted, error } = await supabase
+        .from('saved_messages')
+        .insert({ title: cleanTitle, body: cleanBody, sort: nextSort })
+        .select('id, title, body, sort')
+        .single();
+      if (error) throw error;
+      if (inserted) {
+        const latest = qc.getQueryData<SavedMessage[]>(['saved_messages']) || optimisticList;
+        const synced = latest.map((m) => (m.id === tempId ? (inserted as SavedMessage) : m));
+        qc.setQueryData<SavedMessage[]>(['saved_messages'], synced);
+        writeLocalJson('messages', synced);
+        setSelectedMsgIds((prev) =>
+          prev.map((id) => (id === tempId ? (inserted as SavedMessage).id : id)),
+        );
+      }
+      void qc.invalidateQueries({ queryKey: ['saved_messages'] });
+    } catch (err) {
+      if (isNetworkError(err)) {
+        await queueOffline();
+      } else {
+        qc.setQueryData<SavedMessage[]>(['saved_messages'], currentList);
+        writeLocalJson('messages', currentList);
+        setSelectedMsgIds((prev) => prev.filter((id) => id !== tempId));
+        showToast((err as Error).message, { variant: 'error' });
+      }
+    } finally {
+      setSavingSnippet(false);
+    }
+  };
+
+  const handleCopy = async () => {
+    if (!canCopyNow) {
+      triggerHaptic('warning');
+      showToast(
+        lang === 'bn'
+          ? 'প্রথমে প্রোডাক্ট বা সেভ করা মেসেজ সিলেক্ট করুন'
+          : 'Select a product or saved message first',
+        { variant: 'info' },
+      );
+      return;
+    }
+    const ok = await copyTextNativeOrWeb(finalCopyText);
     if (ok) {
       triggerHaptic('success');
       showToast(t('copied'));
@@ -337,12 +592,13 @@ export const QuotationModal: React.FC<QuotationModalProps> = ({
 
   const handleCreateOrderFromQuote = () => {
     if (quoteItems.length === 0) {
+      triggerHaptic('warning');
       showToast(lang === 'bn' ? 'প্রথমে অন্তত ১টি প্রোডাক্ট যোগ করুন' : 'Add at least 1 product first', {
         variant: 'info',
       });
       return;
     }
-    triggerHaptic('light');
+    triggerHaptic('medium');
     const prefill: QuoteToOrderPrefill = {
       items: quoteItems.map((it) => ({
         kind: it.kind,
@@ -377,17 +633,30 @@ export const QuotationModal: React.FC<QuotationModalProps> = ({
     setIsFreeDelivery(false);
     setDiscount(0);
     setAdvance(0);
+    setSelectedMsgIds([]);
+    setManualEditing(false);
+    setManualText('');
   };
+
+  const isBnMsg = quoteLang === 'bn';
 
   return createPortal(
     <div
       className="fixed inset-0 z-50 bg-black/50 flex items-end sm:items-center justify-center"
       role="dialog"
       aria-modal="true"
-      onClick={onClose}
+      onPointerDown={(e) => {
+        pointerDownOnBackdropRef.current = e.target === e.currentTarget;
+      }}
+      onClick={(e) => {
+        if (e.target === e.currentTarget && pointerDownOnBackdropRef.current) {
+          onClose();
+        }
+        pointerDownOnBackdropRef.current = false;
+      }}
     >
       <div
-        className="w-full max-w-lg glass-modal rounded-t-3xl sm:rounded-3xl p-4 sm:p-5 pb-[max(20px,env(safe-area-inset-bottom))] max-h-[92vh] overflow-y-auto space-y-3"
+        className="w-full max-w-lg glass-modal rounded-t-3xl sm:rounded-3xl p-4 sm:p-5 pb-[max(20px,env(safe-area-inset-bottom))] max-h-[92vh] overflow-y-auto space-y-2.5"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="w-10 h-1 bg-[var(--border-strong)] rounded-full mx-auto sm:hidden" />
@@ -396,13 +665,25 @@ export const QuotationModal: React.FC<QuotationModalProps> = ({
         <div className="flex items-center justify-between gap-2">
           <div className="min-w-0">
             <h3 className="text-base font-extrabold text-[var(--text)]">{t('quick_quote')}</h3>
-            <p className="text-[11px] text-[var(--text-soft)] truncate">
-              {lang === 'bn'
-                ? 'দাম হিসাব, কাস্টমার কোটেশন ও সরাসরি অর্ডার'
-                : 'Price calculator, Bangla quote & direct order'}
-            </p>
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic('light');
+                setCustomizeOpen((v) => !v);
+                setAddSnippetOpen(false);
+              }}
+              className={`h-8 px-2.5 rounded-full border text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer tactile ${
+                customizeOpen
+                  ? 'bg-[var(--primary)] text-white border-[var(--primary)]'
+                  : 'glass-sub border-[var(--border-subtle)] text-[var(--text-soft)] hover:text-[var(--text)]'
+              }`}
+            >
+              <SlidersHorizontal className="w-3 h-3" />
+              <span>{lang === 'bn' ? 'মেসেজ সাজান' : 'Format'}</span>
+            </button>
+
             <button
               type="button"
               onClick={() => {
@@ -419,7 +700,7 @@ export const QuotationModal: React.FC<QuotationModalProps> = ({
               <ArrowLeftRight className="w-3 h-3" />
               <span>{lang === 'bn' ? 'এক্সচেঞ্জ' : 'Exchange'}</span>
             </button>
-            {quoteItems.length > 0 && (
+            {(quoteItems.length > 0 || selectedMsgIds.length > 0 || manualEditing) && (
               <button
                 type="button"
                 onClick={handleReset}
@@ -432,7 +713,10 @@ export const QuotationModal: React.FC<QuotationModalProps> = ({
             )}
             <button
               type="button"
-              onClick={onClose}
+              onClick={() => {
+                triggerHaptic('light');
+                onClose();
+              }}
               aria-label={t('close')}
               className="w-8 h-8 rounded-full glass-sub flex items-center justify-center text-[var(--text-soft)] hover:text-[var(--text)] cursor-pointer tactile"
             >
@@ -440,6 +724,92 @@ export const QuotationModal: React.FC<QuotationModalProps> = ({
             </button>
           </div>
         </div>
+
+        {/* Inline Customize Quote Format Drawer */}
+        {customizeOpen && (
+          <div className="p-3 rounded-2xl glass-sub border border-[var(--primary)]/25 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-extrabold text-[var(--primary)]">
+                {isBnMsg ? 'কোটেশন মেসেজ সাজান (বাংলা)' : 'Customize Quote Format (EN)'}
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  triggerHaptic('light');
+                  setDraftTemplate((prev) =>
+                    isBnMsg
+                      ? { ...prev, introBn: '', prefixBn: '', closingBn: '', footerBn: '' }
+                      : { ...prev, introEn: '', prefixEn: '', closingEn: '', footerEn: '' },
+                  );
+                }}
+                className="text-[10.5px] font-bold text-[var(--text-soft)] hover:text-[var(--text)] cursor-pointer"
+              >
+                {lang === 'bn' ? 'ডিফল্ট' : 'Reset Default'}
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-1.5">
+              <input
+                type="text"
+                value={isBnMsg ? draftTemplate.introBn || '' : draftTemplate.introEn || ''}
+                onChange={(e) =>
+                  setDraftTemplate((prev) => ({
+                    ...prev,
+                    [isBnMsg ? 'introBn' : 'introEn']: e.target.value,
+                  }))
+                }
+                placeholder={isBnMsg ? 'শুরুর সালাম (ঐচ্ছিক)' : 'Opening greeting (optional)'}
+                className="col-span-2 h-8.5 px-2.5 rounded-xl glass-input text-xs text-[var(--text)]"
+              />
+              <input
+                type="text"
+                value={isBnMsg ? draftTemplate.prefixBn || '' : draftTemplate.prefixEn || ''}
+                onChange={(e) =>
+                  setDraftTemplate((prev) => ({
+                    ...prev,
+                    [isBnMsg ? 'prefixBn' : 'prefixEn']: e.target.value,
+                  }))
+                }
+                placeholder={isBnMsg ? 'সম্বোধন (যেমন: ম্যাম,)' : "Prefix (e.g. Ma'am,)"}
+                className="h-8.5 px-2.5 rounded-xl glass-input text-xs text-[var(--text)]"
+              />
+              <input
+                type="text"
+                value={isBnMsg ? draftTemplate.closingBn || '' : draftTemplate.closingEn || ''}
+                onChange={(e) =>
+                  setDraftTemplate((prev) => ({
+                    ...prev,
+                    [isBnMsg ? 'closingBn' : 'closingEn']: e.target.value,
+                  }))
+                }
+                placeholder={isBnMsg ? 'শেষের প্রশ্ন/লাইন' : 'Closing CTA line'}
+                className="h-8.5 px-2.5 rounded-xl glass-input text-xs text-[var(--text)]"
+              />
+              <input
+                type="text"
+                value={isBnMsg ? draftTemplate.footerBn || '' : draftTemplate.footerEn || ''}
+                onChange={(e) =>
+                  setDraftTemplate((prev) => ({
+                    ...prev,
+                    [isBnMsg ? 'footerBn' : 'footerEn']: e.target.value,
+                  }))
+                }
+                placeholder={isBnMsg ? 'পেমেন্ট/নোট ফুটার (যেমন: বিকাশ নাম্বার)' : 'Footer payment/note'}
+                className="col-span-2 h-8.5 px-2.5 rounded-xl glass-input text-xs text-[var(--text)]"
+              />
+            </div>
+
+            <button
+              type="button"
+              disabled={savingTemplate}
+              onClick={handleSaveTemplate}
+              className="w-full h-8.5 rounded-xl bg-[var(--primary)] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer tactile disabled:opacity-60"
+            >
+              <Save className="w-3.5 h-3.5" />
+              <span>{lang === 'bn' ? 'ফরম্যাট সেভ করুন' : 'Save Format'}</span>
+            </button>
+          </div>
+        )}
 
         {/* Product Search & Selector */}
         {activeProducts.length > 0 && (
@@ -684,6 +1054,7 @@ export const QuotationModal: React.FC<QuotationModalProps> = ({
               type="button"
               onClick={() => {
                 triggerHaptic('light');
+                setManualEditing(false);
                 setQuoteLoc('inside');
                 setDeliveryChargeInput(deliveryConfig.inside);
               }}
@@ -702,6 +1073,7 @@ export const QuotationModal: React.FC<QuotationModalProps> = ({
               type="button"
               onClick={() => {
                 triggerHaptic('light');
+                setManualEditing(false);
                 setQuoteLoc('outside');
                 setDeliveryChargeInput(deliveryConfig.outside);
               }}
@@ -731,6 +1103,7 @@ export const QuotationModal: React.FC<QuotationModalProps> = ({
                 checked={isFreeDelivery}
                 onChange={(e) => {
                   triggerHaptic('light');
+                  setManualEditing(false);
                   setIsFreeDelivery(e.target.checked);
                 }}
                 className="w-3.5 h-3.5 accent-emerald-600 rounded shrink-0"
@@ -749,7 +1122,10 @@ export const QuotationModal: React.FC<QuotationModalProps> = ({
                 inputMode="numeric"
                 value={isFreeDelivery ? 0 : deliveryChargeInput || ''}
                 placeholder="0"
-                onChange={(e) => setDeliveryChargeInput(Math.max(0, Number(e.target.value) || 0))}
+                onChange={(e) => {
+                  setManualEditing(false);
+                  setDeliveryChargeInput(Math.max(0, Number(e.target.value) || 0));
+                }}
                 className="w-full min-w-0 bg-transparent text-right text-xs font-extrabold tabular-nums text-[var(--text)] focus:outline-none disabled:opacity-50"
               />
             </div>
@@ -764,7 +1140,10 @@ export const QuotationModal: React.FC<QuotationModalProps> = ({
                 inputMode="numeric"
                 value={discount || ''}
                 placeholder="0"
-                onChange={(e) => setDiscount(Math.max(0, Number(e.target.value) || 0))}
+                onChange={(e) => {
+                  setManualEditing(false);
+                  setDiscount(Math.max(0, Number(e.target.value) || 0));
+                }}
                 className="w-full min-w-0 bg-transparent text-right text-xs font-extrabold tabular-nums text-[var(--text)] focus:outline-none"
               />
             </div>
@@ -779,7 +1158,10 @@ export const QuotationModal: React.FC<QuotationModalProps> = ({
                 inputMode="numeric"
                 value={advance || ''}
                 placeholder="0"
-                onChange={(e) => setAdvance(Math.max(0, Number(e.target.value) || 0))}
+                onChange={(e) => {
+                  setManualEditing(false);
+                  setAdvance(Math.max(0, Number(e.target.value) || 0));
+                }}
                 className="w-full min-w-0 bg-transparent text-right text-xs font-extrabold tabular-nums text-[var(--text)] focus:outline-none"
               />
             </div>
@@ -788,7 +1170,7 @@ export const QuotationModal: React.FC<QuotationModalProps> = ({
 
         {/* Clean Cost Breakdown Grid */}
         {quoteItems.length > 0 && (
-          <div className="rounded-2xl glass-sub px-3 py-2.5 space-y-1 text-xs tabular-nums">
+          <div className="rounded-2xl glass-sub px-3 py-2 space-y-1 text-xs tabular-nums">
             {isExchangeMode ? (
               <>
                 <div className="flex justify-between text-[var(--text-soft)]">
@@ -838,15 +1220,128 @@ export const QuotationModal: React.FC<QuotationModalProps> = ({
           </div>
         )}
 
-        {/* Language Selector (Bangla Default) */}
+        {/* Saved Custom Messages Strip (Instant 1-Tap Attach + Add Custom Message) */}
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-bold text-[var(--text-soft)]">
+              {lang === 'bn' ? 'সেভড মেসেজ যুক্ত করুন' : 'Attach Quick Reply'}
+            </span>
+            {canManageMessages && (
+              <button
+                type="button"
+                onClick={() => {
+                  triggerHaptic('light');
+                  setAddSnippetOpen((v) => !v);
+                  setCustomizeOpen(false);
+                }}
+                className="text-[11px] font-bold text-[var(--primary)] inline-flex items-center gap-1 cursor-pointer"
+              >
+                <MessageSquarePlus className="w-3.5 h-3.5" />
+                <span>{lang === 'bn' ? '+ কাস্টম মেসেজ' : '+ New Reply'}</span>
+              </button>
+            )}
+          </div>
+
+          {addSnippetOpen && (
+            <form
+              onSubmit={handleQuickAddSavedMessage}
+              className="p-2.5 rounded-2xl glass-sub border border-[var(--primary)]/25 space-y-2"
+            >
+              <input
+                type="text"
+                required
+                value={newSnippetTitle}
+                onChange={(e) => setNewSnippetTitle(e.target.value)}
+                placeholder={lang === 'bn' ? 'শিরোনাম (যেমন: বিকাশ নাম্বার)' : 'Title (e.g. Payment Info)'}
+                className="w-full h-8 px-2.5 rounded-xl glass-input text-xs font-semibold text-[var(--text)]"
+              />
+              <textarea
+                rows={2}
+                required
+                value={newSnippetBody}
+                onChange={(e) => setNewSnippetBody(e.target.value)}
+                placeholder={lang === 'bn' ? 'মেসেজ লিখুন...' : 'Write reply text...'}
+                className="w-full px-2.5 py-1.5 rounded-xl glass-input text-xs text-[var(--text)] resize-none"
+              />
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="submit"
+                  disabled={savingSnippet}
+                  className="flex-1 h-8 rounded-xl bg-[var(--primary)] text-white text-xs font-bold inline-flex items-center justify-center gap-1 cursor-pointer tactile disabled:opacity-60"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>{lang === 'bn' ? 'সেভ ও যুক্ত করুন' : 'Save & Attach'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAddSnippetOpen(false)}
+                  className="h-8 px-3 rounded-xl glass-card text-xs font-bold text-[var(--text-soft)] cursor-pointer"
+                >
+                  {t('cancel')}
+                </button>
+              </div>
+            </form>
+          )}
+
+          {savedMessages.length > 0 && (
+            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+              {savedMessages.map((msg) => {
+                const active = selectedMsgIds.includes(msg.id);
+                return (
+                  <button
+                    key={msg.id}
+                    type="button"
+                    onClick={() => toggleSavedMessageChip(msg.id)}
+                    className={`h-7 px-2.5 rounded-full border text-[11px] font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer tactile ${
+                      active
+                        ? 'bg-[var(--primary)] text-white border-[var(--primary)] shadow-xs'
+                        : 'glass-sub border-[var(--border-subtle)] text-[var(--text)]'
+                    }`}
+                  >
+                    {active && <Check className="w-3 h-3 shrink-0 stroke-[2.75]" />}
+                    <span>{msg.title}</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* Language Selector + Live Edit Toggle */}
         <div className="flex items-center justify-between gap-2">
-          <span className="text-[11px] font-bold text-[var(--text-soft)]">
-            {lang === 'bn' ? 'কোটেশন ভাষা' : 'Message Language'}
-          </span>
+          <div className="flex items-center gap-1.5">
+            <span className="text-[11px] font-bold text-[var(--text-soft)]">
+              {lang === 'bn' ? 'কোটেশন ভাষা' : 'Language'}
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic('light');
+                if (!manualEditing) {
+                  setManualText(generatedText);
+                  setManualEditing(true);
+                } else {
+                  setManualEditing(false);
+                }
+              }}
+              className={`h-6.5 px-2 rounded-full border text-[10.5px] font-bold inline-flex items-center gap-1 cursor-pointer tactile ${
+                manualEditing
+                  ? 'bg-[var(--primary)] text-white border-[var(--primary)]'
+                  : 'glass-sub border-[var(--border-subtle)] text-[var(--text-soft)]'
+              }`}
+            >
+              <Pencil className="w-2.5 h-2.5" />
+              <span>{manualEditing ? (lang === 'bn' ? 'অটো' : 'Auto') : (lang === 'bn' ? 'এডিট' : 'Edit')}</span>
+            </button>
+          </div>
           <div className="flex gap-1 p-1 glass-sub rounded-full">
             <button
               type="button"
-              onClick={() => setQuoteLang('bn')}
+              onClick={() => {
+                triggerHaptic('light');
+                setManualEditing(false);
+                setQuoteLang('bn');
+              }}
               className={`px-3 py-1 rounded-full text-xs font-bold cursor-pointer tactile ${
                 quoteLang === 'bn' ? 'bg-[var(--primary)] text-white' : 'text-[var(--text-soft)]'
               }`}
@@ -855,7 +1350,11 @@ export const QuotationModal: React.FC<QuotationModalProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => setQuoteLang('en')}
+              onClick={() => {
+                triggerHaptic('light');
+                setManualEditing(false);
+                setQuoteLang('en');
+              }}
               className={`px-3 py-1 rounded-full text-xs font-bold cursor-pointer tactile ${
                 quoteLang === 'en' ? 'bg-[var(--primary)] text-white' : 'text-[var(--text-soft)]'
               }`}
@@ -865,10 +1364,19 @@ export const QuotationModal: React.FC<QuotationModalProps> = ({
           </div>
         </div>
 
-        {/* Quotation Message Preview */}
-        <pre className="glass-sub rounded-2xl p-3.5 text-[13px] leading-relaxed whitespace-pre-wrap font-sans max-h-[24vh] overflow-y-auto text-[var(--text)] select-all">
-          {text}
-        </pre>
+        {/* Quotation Message Preview / Editable Box */}
+        {manualEditing ? (
+          <textarea
+            rows={6}
+            value={manualText}
+            onChange={(e) => setManualText(e.target.value)}
+            className="w-full glass-input rounded-2xl p-3 text-[13px] leading-relaxed text-[var(--text)] resize-y"
+          />
+        ) : (
+          <pre className="glass-sub rounded-2xl p-3 text-[13px] leading-relaxed whitespace-pre-wrap font-sans max-h-[22vh] overflow-y-auto text-[var(--text)] select-all">
+            {generatedText}
+          </pre>
+        )}
 
         {/* Actions */}
         <div className="flex items-center gap-2">
@@ -878,7 +1386,7 @@ export const QuotationModal: React.FC<QuotationModalProps> = ({
             className="flex-1 py-3 rounded-2xl bg-[var(--primary)] hover:bg-[var(--primary-dark)] text-white font-bold text-sm flex items-center justify-center gap-1.5 cursor-pointer tactile shadow-md"
           >
             <Copy className="w-4 h-4 shrink-0" />
-            <span className="truncate">{quoteLang === 'bn' ? 'বাংলা কোটেশন কপি' : t('copy')}</span>
+            <span className="truncate">{quoteLang === 'bn' ? 'কপি করুন' : t('copy')}</span>
           </button>
           {enableCreateOrder && (
             <button

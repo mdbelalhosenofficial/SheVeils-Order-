@@ -393,9 +393,6 @@ export const AnalyticsPage: React.FC = () => {
               <h2 className="text-xs font-bold text-[var(--text-soft)]">
                 {t('sales_analytics')}
               </h2>
-              <span className="text-[10.5px] font-medium text-[var(--text-muted)]">
-                {lang === 'bn' ? 'যেকোনো অংশে ট্যাপ করুন' : 'Tap any card for details'}
-              </span>
             </div>
 
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
@@ -923,18 +920,15 @@ export const AnalyticsPage: React.FC = () => {
             </h2>
           </div>
 
-          <div className="space-y-1.5">
-            <p className="text-[11px] font-medium text-[var(--text-soft)] glass-sub px-3 py-1.5 rounded-xl">
-              {t('profit_formula')}
-            </p>
-            {(cancelledTotals.cancelledCount > 0 || cancelledTotals.returnedCount > 0) && (
-              <p className="text-[10.5px] font-semibold text-rose-700 dark:text-rose-300 bg-rose-500/8 border border-rose-500/20 px-3 py-1.5 rounded-xl tabular-nums">
-                {lang === 'bn'
-                  ? `ক্যানসেল (${cancelledTotals.cancelledCount}টি · ${fmtBDT(cancelledTotals.cancelledAmount)})${cancelledTotals.returnedCount > 0 ? ` ও রিটার্ন (${cancelledTotals.returnedCount}টি · ${fmtBDT(cancelledTotals.returnedAmount)})` : ''} লাভ-ক্ষতির হিসাব থেকে বাদ রাখা হয়েছে।`
-                  : `Cancelled (${cancelledTotals.cancelledCount} · ${fmtBDT(cancelledTotals.cancelledAmount)})${cancelledTotals.returnedCount > 0 ? ` & Returned (${cancelledTotals.returnedCount} · ${fmtBDT(cancelledTotals.returnedAmount)})` : ''} excluded from profit & loss.`}
-              </p>
-            )}
-          </div>
+          <p className="text-[11px] font-medium text-[var(--text-soft)] glass-sub px-3 py-1.5 rounded-xl">
+            {t('profit_formula')}
+            {(cancelledTotals.cancelledCount > 0 || cancelledTotals.returnedCount > 0) &&
+              ` · ${
+                lang === 'bn'
+                  ? `ক্যানসেল (${cancelledTotals.cancelledCount}টি · ${fmtBDT(cancelledTotals.cancelledAmount)}) বাদ`
+                  : `Cancelled (${cancelledTotals.cancelledCount} · ${fmtBDT(cancelledTotals.cancelledAmount)}) excluded`
+              }`}
+          </p>
 
           {profitLoading && !profit ? (
             <div className="h-32 rounded-2xl glass-sub" />

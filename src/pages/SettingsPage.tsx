@@ -30,6 +30,7 @@ import {
   Truck,
   Users,
   Vibrate,
+  Volume2,
   Wallet,
   X,
   Palette,
@@ -90,7 +91,7 @@ import {
   uploadProductThumbnail,
 } from '@/lib/image';
 import { exportFullBackup } from '@/lib/exportData';
-import { triggerHaptic, useHapticSetting } from '@/lib/haptics';
+import { triggerHaptic, useHapticSetting, useSoundSetting } from '@/lib/haptics';
 import { fmtBDT, formatDateShort, formatDateTime, getProductSizes } from '@/lib/format';
 import {
   APP_VERSION,
@@ -142,6 +143,7 @@ export const SettingsPage: React.FC = () => {
   const { lang, setLang, t } = useI18n();
   const { theme, themeId, setThemeId, toggleTheme } = useTheme();
   const { hapticEnabled, toggleHaptic } = useHapticSetting();
+  const { soundEnabled, toggleSound } = useSoundSetting();
   const { user, staff, isOwner, signOut } = useAuth();
   const ownAccess = usePermissions();
   const canManageDuty = isOwner || ownAccess.perms.manage_team_duty;
@@ -2045,13 +2047,13 @@ export const SettingsPage: React.FC = () => {
               <span className="block text-[11px] text-[var(--text-soft)] truncate">
                 {lang === 'bn' ? activeThemeObj.nameBn : activeThemeObj.nameEn} ·{' '}
                 {lang === 'bn' ? 'বাংলা' : 'EN'} ·{' '}
-                {hapticEnabled
+                {soundEnabled
                   ? lang === 'bn'
-                    ? 'ভাইব্রেশন চালু'
-                    : 'Haptics ON'
+                    ? 'সাউন্ড চালু'
+                    : 'Sound ON'
                   : lang === 'bn'
-                    ? 'ভাইব্রেশন বন্ধ'
-                    : 'Haptics OFF'}
+                    ? 'সাউন্ড বন্ধ'
+                    : 'Sound OFF'}
               </span>
             </span>
           </span>
@@ -2233,6 +2235,65 @@ export const SettingsPage: React.FC = () => {
             <span
               className={`w-10 h-5.5 rounded-full p-0.5 flex items-center ${
                 hapticEnabled ? 'bg-[var(--primary)] justify-end' : 'bg-slate-400/40 dark:bg-slate-600/60 justify-start'
+              }`}
+            >
+              <span className="w-4.5 h-4.5 rounded-full bg-white shadow-sm" />
+            </span>
+          </span>
+        </button>
+
+        {/* Touch Sound Effect On/Off Toggle */}
+        <button
+          type="button"
+          role="switch"
+          aria-checked={soundEnabled}
+          onClick={() => {
+            const next = toggleSound();
+            showToast(
+              next
+                ? lang === 'bn'
+                  ? 'টাচ সাউন্ড চালু হয়েছে'
+                  : 'Touch sound enabled'
+                : lang === 'bn'
+                  ? 'টাচ সাউন্ড বন্ধ হয়েছে'
+                  : 'Touch sound disabled',
+              { durationMs: 1600 },
+            );
+          }}
+          className="w-full py-2.5 px-3.5 rounded-2xl glass-sub flex items-center justify-between gap-3 cursor-pointer tactile"
+        >
+          <span className="inline-flex items-center gap-2.5 text-xs font-bold text-[var(--text)]">
+            <span
+              className={`w-7 h-7 rounded-xl flex items-center justify-center ${
+                soundEnabled
+                  ? 'bg-[var(--primary)]/14 text-[var(--primary)]'
+                  : 'bg-slate-500/12 text-[var(--text-soft)]'
+              }`}
+            >
+              <Volume2 className="w-4 h-4" />
+            </span>
+            <span>
+              {lang === 'bn' ? 'টাচ ও অ্যাকশন সাউন্ড' : 'Touch & Action Sounds'}
+            </span>
+          </span>
+
+          <span className="inline-flex items-center gap-2 shrink-0">
+            <span
+              className={`text-[11px] font-bold ${
+                soundEnabled ? 'text-[var(--primary)]' : 'text-[var(--text-soft)]'
+              }`}
+            >
+              {soundEnabled
+                ? lang === 'bn'
+                  ? 'চালু (ON)'
+                  : 'ON'
+                : lang === 'bn'
+                  ? 'বন্ধ (OFF)'
+                  : 'OFF'}
+            </span>
+            <span
+              className={`w-10 h-5.5 rounded-full p-0.5 flex items-center ${
+                soundEnabled ? 'bg-[var(--primary)] justify-end' : 'bg-slate-400/40 dark:bg-slate-600/60 justify-start'
               }`}
             >
               <span className="w-4.5 h-4.5 rounded-full bg-white shadow-sm" />

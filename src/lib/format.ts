@@ -7,6 +7,7 @@ import type {
   OrderItem,
   PaymentStatus,
   Product,
+  QuoteTemplateConfig,
   SizeOption,
 } from '@/types';
 import type { Lang } from '@/i18n';
@@ -450,6 +451,8 @@ export function buildQuotationText(params: {
   advance: number;
   isExchange?: boolean;
   lang: Lang;
+  template?: QuoteTemplateConfig;
+  customAppends?: string[];
 }): string {
   const {
     items,
@@ -461,10 +464,19 @@ export function buildQuotationText(params: {
     advance,
     isExchange,
     lang,
+    template,
+    customAppends = [],
   } = params;
   const isBn = lang === 'bn';
+  const cleanAppends = customAppends.map((s) => s.trim()).filter(Boolean);
+
   if (items.length === 0) {
-    return isBn ? 'প্রথমে একটি প্রোডাক্ট সিলেক্ট করুন।' : 'Please select a product first.';
+    if (cleanAppends.length > 0) {
+      const introOnly = (isBn ? template?.introBn : template?.introEn)?.trim();
+      const footerOnly = (isBn ? template?.footerBn : template?.footerEn)?.trim();
+      return [introOnly, ...cleanAppends, footerOnly].filter(Boolean).join('\n\n');
+    }
+    return isBn ? 'প্রথমে একটি প্রোডাক্ট বা মেসেজ সিলেক্ট করুন।' : 'Please select a product or message first.';
   }
 
   const sendItems = items.filter((i) => i.kind !== 'return');
@@ -480,7 +492,8 @@ export function buildQuotationText(params: {
   const effectiveAdv = Math.min(advance, finalTotal);
   const dueAmt = Math.max(0, finalTotal - effectiveAdv);
 
-  const prefix = isBn ? 'ম্যাম, ' : "Ma'am, ";
+  const customPrefixRaw = (isBn ? template?.prefixBn : template?.prefixEn)?.trim();
+  const prefix = customPrefixRaw ? `${customPrefixRaw} ` : isBn ? 'ম্যাম, ' : "Ma'am, ";
   const formatLine = (it: { name: string; qty: number; subtotal: number }) => {
     const qStr = isBn
       ? `${fmtBnDigits(it.qty, true).replace('৳', '')}টা`
@@ -514,7 +527,8 @@ export function buildQuotationText(params: {
     ? `ডেলিভারি চার্জ: ${locName} ${fmtBnDigits(origDel, true)}`
     : `Delivery Charge: ${locName} ${fmtBnDigits(origDel, false)}`;
 
-  let msg = bodyItems + '\n' + delLine + '\n\n';
+  const introLine = (isBn ? template?.introBn : template?.introEn)?.trim();
+  let msg = (introLine ? `${introLine}\n\n` : '') + bodyItems + '\n' + delLine + '\n\n';
 
   if (discount <= 0 && !isFreeDelivery) {
     msg += isBn
@@ -547,9 +561,21 @@ export function buildQuotationText(params: {
     msg += isBn ? `\n\n✅ সম্পূর্ণ পেমেন্ট সম্পন্ন।` : `\n\n✅ Fully paid.`;
   }
 
-  msg += isBn
-    ? `\n\nম্যাম, আপনি কি ${isExchange ? 'এক্সচেঞ্জটি' : 'অর্ডারটি'} কনফার্ম করতে চাচ্ছেন?`
-    : `\n\nMa'am, would you like to confirm this ${isExchange ? 'exchange' : 'order'}?`;
+  const customClosing = (isBn ? template?.closingBn : template?.closingEn)?.trim();
+  msg += customClosing
+    ? `\n\n${customClosing}`
+    : isBn
+      ? `\n\nম্যাম, আপনি কি ${isExchange ? 'এক্সচেঞ্জটি' : 'অর্ডারটি'} কনফার্ম করতে চাচ্ছেন?`
+      : `\n\nMa'am, would you like to confirm this ${isExchange ? 'exchange' : 'order'}?`;
+
+  if (cleanAppends.length > 0) {
+    msg += `\n\n${cleanAppends.join('\n\n')}`;
+  }
+
+  const footerNote = (isBn ? template?.footerBn : template?.footerEn)?.trim();
+  if (footerNote) {
+    msg += `\n\n${footerNote}`;
+  }
 
   return msg;
 }

@@ -13,6 +13,8 @@ interface MirrorBucket {
   orders: Order[];
   hydratedFromIdb: boolean;
   lastSyncedCount: number;
+  mirrorSyncedFull: boolean;
+  lastMutationTs: number;
 }
 
 const EMPTY_ORDERS: Order[] = [];
@@ -22,6 +24,8 @@ let currentBucket: MirrorBucket = {
   orders: EMPTY_ORDERS,
   hydratedFromIdb: false,
   lastSyncedCount: 0,
+  mirrorSyncedFull: false,
+  lastMutationTs: 0,
 };
 
 const listeners = new Set<() => void>();
@@ -82,6 +86,8 @@ function ensureScopeInitialized(userId?: string | null, isOwner?: boolean): stri
       orders: syncSnap.length > 0 ? dedupeOrders(syncSnap) : EMPTY_ORDERS,
       hydratedFromIdb: false,
       lastSyncedCount: 0,
+      mirrorSyncedFull: false,
+      lastMutationTs: syncSnap.length > 0 ? Date.now() : 0,
     };
   }
 
@@ -97,6 +103,7 @@ function ensureScopeInitialized(userId?: string | null, isOwner?: boolean): stri
             ...currentBucket,
             orders: merged,
             hydratedFromIdb: true,
+            lastMutationTs: Date.now(),
           };
           if (userId) {
             writeCachedOrdersSnapshot(merged, userId);
@@ -148,6 +155,23 @@ export function useOrdersMirror(userId?: string | null, isOwner?: boolean): Orde
   );
 }
 
+export function isMirrorReadyForLocalAnalytics(
+  userId?: string | null,
+  isOwner?: boolean,
+): boolean {
+  const scopeKey = getMirrorScopeKey(userId, isOwner);
+  return Boolean(scopeKey && currentBucket.scopeKey === scopeKey && currentBucket.mirrorSyncedFull);
+}
+
+export function getLastMirrorMutationTs(
+  userId?: string | null,
+  isOwner?: boolean,
+): number {
+  const scopeKey = getMirrorScopeKey(userId, isOwner);
+  if (!scopeKey || currentBucket.scopeKey !== scopeKey) return 0;
+  return currentBucket.lastMutationTs;
+}
+
 export function setOrdersMirror(
   userId: string,
   isOwner: boolean,
@@ -161,6 +185,8 @@ export function setOrdersMirror(
     orders: cleaned,
     hydratedFromIdb: true,
     lastSyncedCount: cleaned.length,
+    mirrorSyncedFull: true,
+    lastMutationTs: Date.now(),
   };
   writeCachedOrdersSnapshot(cleaned, userId);
   if (options?.persistIdb !== false) {
@@ -191,6 +217,7 @@ export function mergePageIntoOrdersMirror(
     ...currentBucket,
     scopeKey,
     orders: merged,
+    lastMutationTs: Date.now(),
   };
   writeCachedOrdersSnapshot(merged, userId);
   void set(getIdbKey(scopeKey), merged).catch(() => {});
@@ -214,6 +241,7 @@ export function upsertOrderInMirror(
     ...currentBucket,
     scopeKey,
     orders: next,
+    lastMutationTs: Date.now(),
   };
   writeCachedOrdersSnapshot(next, userId);
   void set(getIdbKey(scopeKey), next).catch(() => {});
@@ -245,6 +273,7 @@ export function patchOrderInMirror(
     ...currentBucket,
     scopeKey,
     orders: next,
+    lastMutationTs: Date.now(),
   };
   writeCachedOrdersSnapshot(next, userId);
   void set(getIdbKey(scopeKey), next).catch(() => {});
@@ -264,6 +293,7 @@ export function removeOrderFromMirror(
     ...currentBucket,
     scopeKey,
     orders: next,
+    lastMutationTs: Date.now(),
   };
   writeCachedOrdersSnapshot(next, userId);
   void set(getIdbKey(scopeKey), next).catch(() => {});
@@ -277,6 +307,8 @@ export function clearOrdersMirror(): void {
     orders: EMPTY_ORDERS,
     hydratedFromIdb: false,
     lastSyncedCount: 0,
+    mirrorSyncedFull: false,
+    lastMutationTs: 0,
   };
   if (prevKey) {
     void del(getIdbKey(prevKey)).catch(() => {});

@@ -35,7 +35,9 @@ import {
   type PendingOrderAction,
 } from '@/lib/offlineQueue';
 import {
+  getLastMirrorMutationTs,
   getOrdersMirrorSnapshot,
+  isMirrorReadyForLocalAnalytics,
   mergePageIntoOrdersMirror,
   patchOrderInMirror,
   removeOrderFromMirror,
@@ -977,6 +979,9 @@ export async function syncFullOrdersMirror(
       const withPending = applyPendingActionsToOrders(allRows, syncSnapshot.pendingActions);
       return setOrdersMirror(userId, isOwner, withPending);
     }
+    if (offset === 0) {
+      return setOrdersMirror(userId, isOwner, []);
+    }
     return getOrdersMirrorSnapshot(userId, isOwner);
   } finally {
     mirrorSyncInFlight.delete(scopeKey);
@@ -1213,7 +1218,7 @@ export function prefetchCriticalData(
       getNextPageParam: (lastPage: { nextPage?: number }) => lastPage.nextPage,
       staleTime: 30_000,
     }),
-    syncFullOrdersMirror(userId, canViewAllOrders),
+    syncFullOrdersMirror(userId, canViewAllOrders).then(() => recomputeSummaryCachesFromMirror(qc)),
     qc.prefetchQuery({
       queryKey: ['sales_summary', userId, canViewAllOrders ? 'owner' : 'staff', monthStart, stableEnd],
       queryFn: async () => {
@@ -1550,11 +1555,13 @@ export function useSalesSummary(pFrom: string | null, pTo: string | null) {
 
   const hasOfflinePending = sync.pendingOrdersCount > 0 || sync.pendingActionsCount > 0;
   const hasLocalOrders = mirrorOrders.length > 0 || sync.pendingOrders.length > 0;
+  const mirrorFull = isMirrorReadyForLocalAnalytics(userId, canViewAllOrders);
+  const lastMirrorTs = getLastMirrorMutationTs(userId, canViewAllOrders);
 
-  return useQuery({
+  const query = useQuery({
     queryKey: ['sales_summary', userId, canViewAllOrders ? 'owner' : 'staff', pFrom, pTo],
     enabled: Boolean(user && staff) && isSupabaseConfigured,
-    staleTime: 60_000,
+    staleTime: 15_000,
     initialData: hasLocalOrders || !sync.online ? localSummary : undefined,
     initialDataUpdatedAt: 0,
     placeholderData: localSummary,
@@ -1635,6 +1642,15 @@ export function useSalesSummary(pFrom: string | null, pTo: string | null) {
       }
     },
   });
+
+  const shouldPreferLocal =
+    hasOfflinePending ||
+    (hasLocalOrders && (mirrorFull || lastMirrorTs > query.dataUpdatedAt));
+
+  return {
+    ...query,
+    data: shouldPreferLocal ? localSummary : (query.data ?? localSummary),
+  };
 }
 
 export function useOrdersInRange(pFrom: string | null, pTo: string | null) {
@@ -1657,10 +1673,14 @@ export function useOrdersInRange(pFrom: string | null, pTo: string | null) {
     );
   }, [canViewAllOrders, mirrorOrders, pFrom, pTo, sync.pendingActions, sync.pendingOrders, userId]);
 
-  return useQuery({
+  const hasOfflinePending = sync.pendingOrdersCount > 0 || sync.pendingActionsCount > 0;
+  const mirrorFull = isMirrorReadyForLocalAnalytics(userId, canViewAllOrders);
+  const lastMirrorTs = getLastMirrorMutationTs(userId, canViewAllOrders);
+
+  const query = useQuery({
     queryKey: ['orders_range', userId, canViewAllOrders ? 'owner' : 'staff', pFrom, pTo],
     enabled: Boolean(user && staff) && isSupabaseConfigured,
-    staleTime: 60_000,
+    staleTime: 15_000,
     initialData: localRanged.length > 0 || !sync.online ? localRanged : undefined,
     initialDataUpdatedAt: 0,
     placeholderData: localRanged,
@@ -1701,6 +1721,16 @@ export function useOrdersInRange(pFrom: string | null, pTo: string | null) {
       }
     },
   });
+
+  const shouldPreferLocal =
+    hasOfflinePending ||
+    mirrorFull ||
+    (localRanged.length > 0 && lastMirrorTs > query.dataUpdatedAt);
+
+  return {
+    ...query,
+    data: shouldPreferLocal ? localRanged : (query.data ?? localRanged),
+  };
 }
 
 export function useProfitSummary(pFrom: string | null, pTo: string | null) {
@@ -1729,11 +1759,13 @@ export function useProfitSummary(pFrom: string | null, pTo: string | null) {
 
   const hasOfflinePending = sync.pendingOrdersCount > 0 || sync.pendingActionsCount > 0;
   const hasLocalData = mirrorOrders.length > 0 || sync.pendingOrders.length > 0;
+  const mirrorFull = isMirrorReadyForLocalAnalytics(userId, canViewAllOrders);
+  const lastMirrorTs = getLastMirrorMutationTs(userId, canViewAllOrders);
 
-  return useQuery({
+  const query = useQuery({
     queryKey: ['profit_summary', pFrom, pTo],
     enabled: canViewProfit && isSupabaseConfigured,
-    staleTime: 60_000,
+    staleTime: 15_000,
     initialData: hasLocalData || !sync.online ? localProfit : undefined,
     initialDataUpdatedAt: 0,
     placeholderData: localProfit,
@@ -1754,6 +1786,15 @@ export function useProfitSummary(pFrom: string | null, pTo: string | null) {
       }
     },
   });
+
+  const shouldPreferLocal =
+    hasOfflinePending ||
+    (hasLocalData && (mirrorFull || lastMirrorTs > query.dataUpdatedAt));
+
+  return {
+    ...query,
+    data: shouldPreferLocal ? localProfit : (query.data ?? localProfit),
+  };
 }
 
 // ============================================================================
@@ -3621,18 +3662,66 @@ export function useRealtimeAndOfflineSync() {
   useEffect(() => {
     if (!user || !staff || !isSupabaseConfigured) return;
 
-    const scheduleInvalidation = () => {
+    const scheduleInvalidation = (needsMirrorSync = false) => {
       if (realtimeTimerRef.current) window.clearTimeout(realtimeTimerRef.current);
       realtimeTimerRef.current = window.setTimeout(() => {
-        void syncFullOrdersMirror(user.id, canViewAllOrders).then(() => {
+        if (needsMirrorSync) {
+          void syncFullOrdersMirror(user.id, canViewAllOrders).then(() => {
+            recomputeSummaryCachesFromMirror(qc);
+          });
+        } else {
           recomputeSummaryCachesFromMirror(qc);
-        });
+        }
         qc.invalidateQueries({ queryKey: ['orders'] });
         qc.invalidateQueries({ queryKey: ['followup_orders'] });
         qc.invalidateQueries({ queryKey: ['orders_range'] });
         qc.invalidateQueries({ queryKey: ['sales_summary'] });
         qc.invalidateQueries({ queryKey: ['profit_summary'] });
-      }, 180);
+      }, 650);
+    };
+
+    const syncSingleRealtimeOrder = async (rowId: string, eventType: string) => {
+      try {
+        const firstRes = await supabase
+          .from('orders')
+          .select(getOrderSelectColumns())
+          .eq('id', rowId)
+          .maybeSingle();
+        let rowData: unknown = firstRes.data;
+        let rowError = firstRes.error;
+        if (rowError && supportsReviewColumns && isMissingReviewColumnError(rowError)) {
+          supportsReviewColumns = false;
+          const retry = await supabase
+            .from('orders')
+            .select(ORDER_SELECT_BASE)
+            .eq('id', rowId)
+            .maybeSingle();
+          rowData = retry.data;
+          rowError = retry.error;
+        }
+        if (rowError) {
+          scheduleInvalidation(true);
+          return;
+        }
+        const rowRecord =
+          rowData && typeof rowData === 'object' ? (rowData as Record<string, unknown>) : null;
+        if (!rowRecord || rowRecord.deleted_at) {
+          removeOrderFromInfiniteCaches(qc, rowId);
+          return;
+        }
+        const [mapped] = applyPendingActionsToOrders(
+          mapOrderRows([rowRecord]),
+          syncSnapshot.pendingActions,
+        );
+        if (!mapped) return;
+        if (eventType === 'INSERT') {
+          prependOrderToDefaultCache(qc, mapped);
+        } else {
+          patchOrderInInfiniteCaches(qc, mapped);
+        }
+      } catch {
+        scheduleInvalidation(true);
+      }
     };
 
     const channel = supabase
@@ -3643,6 +3732,7 @@ export function useRealtimeAndOfflineSync() {
         (payload) => {
           const newRow = payload.new as Record<string, unknown> | undefined;
           const oldRow = payload.old as Record<string, unknown> | undefined;
+          const rowId = (newRow?.id || oldRow?.id) as string | undefined;
           const createdBy = (newRow?.created_by || oldRow?.created_by) as string | undefined;
           const actorId = (newRow?.updated_by || newRow?.created_by) as string | undefined;
           const orderNo = (newRow?.order_no as number | undefined) || 0;
@@ -3651,7 +3741,46 @@ export function useRealtimeAndOfflineSync() {
             return;
           }
 
-          scheduleInvalidation();
+          if (rowId) {
+            if (payload.eventType === 'DELETE' || newRow?.deleted_at) {
+              removeOrderFromInfiniteCaches(qc, rowId);
+            } else {
+              if (payload.eventType === 'UPDATE' && newRow) {
+                const existing = findOrderInCaches(qc, rowId);
+                if (existing) {
+                  patchOrderFieldsInInfiniteCaches(qc, rowId, (o) => ({
+                    ...o,
+                    status: newRow.status
+                      ? normalizeOrderStatus(String(newRow.status))
+                      : o.status,
+                    payment_status:
+                      (newRow.payment_status as Order['payment_status']) ?? o.payment_status,
+                    total:
+                      newRow.total !== undefined ? Number(newRow.total) || 0 : o.total,
+                    advance_amount:
+                      newRow.advance_amount !== undefined
+                        ? Number(newRow.advance_amount) || 0
+                        : o.advance_amount,
+                    discount:
+                      newRow.discount !== undefined ? Number(newRow.discount) || 0 : o.discount,
+                    delivery_charge:
+                      newRow.delivery_charge !== undefined
+                        ? Number(newRow.delivery_charge) || 0
+                        : o.delivery_charge,
+                    is_free_delivery:
+                      newRow.is_free_delivery !== undefined
+                        ? Boolean(newRow.is_free_delivery)
+                        : o.is_free_delivery,
+                  }));
+                }
+              }
+              void syncSingleRealtimeOrder(rowId, payload.eventType);
+            }
+            scheduleInvalidation(false);
+          } else {
+            scheduleInvalidation(true);
+          }
+
           updateSyncSnapshot({ lastSyncedAt: new Date().toISOString() });
 
           if (canViewAllOrders && actorId && actorId !== user.id && orderNo > 0) {

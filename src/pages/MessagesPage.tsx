@@ -2,6 +2,7 @@ import React, { useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
+  Calculator,
   ChevronDown,
   Copy,
   Lock,
@@ -21,6 +22,7 @@ import { enqueuePendingAppAction } from '@/lib/offlineQueue';
 import { supabase } from '@/lib/supabase';
 import { copyTextNativeOrWeb } from '@/lib/native';
 import { triggerHaptic } from '@/lib/haptics';
+import { QuotationModal } from '@/components/QuotationModal';
 import type { SavedMessage } from '@/types';
 
 export const MessagesPage: React.FC = () => {
@@ -42,6 +44,7 @@ export const MessagesPage: React.FC = () => {
   const [savingEdit, setSavingEdit] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [quoteOpen, setQuoteOpen] = useState(false);
   const swapVersionRef = useRef(0);
 
   const quickSnippets = useMemo(
@@ -323,36 +326,41 @@ export const MessagesPage: React.FC = () => {
     <div className="space-y-3 pb-4">
       {/* Header + Collapsible New Saved Message Composer */}
       {canManageMessages ? (
-        <section className="glass-panel rounded-3xl p-3.5 space-y-2.5">
-          <button
-            type="button"
-            onClick={() => {
-              triggerHaptic('light');
-              setComposerOpen((v) => !v);
-            }}
-            className="w-full flex items-center justify-between gap-2 cursor-pointer"
-          >
-            <div className="flex items-center gap-2 min-w-0">
+        <section className="glass-panel rounded-3xl p-3 space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic('light');
+                setComposerOpen((v) => !v);
+              }}
+              className="flex-1 min-w-0 flex items-center gap-2 cursor-pointer text-left"
+            >
               <span className="w-7 h-7 rounded-xl bg-[var(--primary)]/12 text-[var(--primary)] flex items-center justify-center shrink-0">
                 <Plus className="w-4 h-4" />
               </span>
-              <div className="text-left min-w-0">
-                <h2 className="text-xs font-extrabold text-[var(--text)] uppercase tracking-wider truncate">
-                  {t('saved_messages')}
-                </h2>
-                <p className="text-[11px] text-[var(--text-soft)] truncate">
-                  {lang === 'bn'
-                    ? 'নতুন মেসেজ যোগ বা দ্রুত সাজান'
-                    : 'Add or organize quick message templates'}
-                </p>
-              </div>
-            </div>
-            <ChevronDown
-              className={`w-4 h-4 text-[var(--text-soft)] shrink-0 ${
-                composerOpen ? 'rotate-180' : ''
-              }`}
-            />
-          </button>
+              <span className="text-xs font-extrabold text-[var(--text)] uppercase tracking-wider truncate">
+                {t('saved_messages')}
+              </span>
+              <ChevronDown
+                className={`w-4 h-4 text-[var(--text-soft)] shrink-0 ${
+                  composerOpen ? 'rotate-180' : ''
+                }`}
+              />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic('medium');
+                setQuoteOpen(true);
+              }}
+              className="h-8 px-2.5 rounded-xl bg-[var(--primary)] text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer tactile shrink-0 shadow-xs"
+            >
+              <Calculator className="w-3.5 h-3.5" />
+              <span>{t('quick_quote')}</span>
+            </button>
+          </div>
 
           {composerOpen && (
             <form onSubmit={handleAdd} className="space-y-2.5 pt-1 border-t border-[var(--border-subtle)]">
@@ -399,21 +407,27 @@ export const MessagesPage: React.FC = () => {
           )}
         </section>
       ) : (
-        <section className="glass-panel rounded-3xl px-3.5 py-3 flex items-center justify-between gap-2">
-          <div className="min-w-0">
+        <section className="glass-panel rounded-3xl px-3.5 py-2.5 flex items-center justify-between gap-2">
+          <div className="min-w-0 flex items-center gap-2">
             <h2 className="text-xs font-extrabold text-[var(--text)] uppercase tracking-wider truncate">
               {t('saved_messages')}
             </h2>
-            <p className="text-[11px] text-[var(--text-soft)] truncate">
-              {lang === 'bn'
-                ? 'মেসেজ কপি করে ব্যবহার করুন — এডিট অনুমতি সীমিত'
-                : 'Quick reply templates (read-only access)'}
-            </p>
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full glass-sub text-[10px] font-bold text-[var(--text-soft)] shrink-0">
+              <Lock className="w-2.5 h-2.5 text-[var(--primary)]" />
+              <span>{lang === 'bn' ? 'রিড-অনলি' : 'Read-only'}</span>
+            </span>
           </div>
-          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full glass-sub text-[10.5px] font-bold text-[var(--text-soft)] shrink-0">
-            <Lock className="w-3 h-3 text-[var(--primary)]" />
-            <span>{lang === 'bn' ? 'রিড-অনলি' : 'Read-only'}</span>
-          </span>
+          <button
+            type="button"
+            onClick={() => {
+              triggerHaptic('medium');
+              setQuoteOpen(true);
+            }}
+            className="h-8 px-2.5 rounded-xl bg-[var(--primary)] text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer tactile shrink-0 shadow-xs"
+          >
+            <Calculator className="w-3.5 h-3.5" />
+            <span>{t('quick_quote')}</span>
+          </button>
         </section>
       )}
 
@@ -633,6 +647,12 @@ export const MessagesPage: React.FC = () => {
             </button>
           </div>
         </div>
+      )}
+      {quoteOpen && (
+        <QuotationModal
+          open={quoteOpen}
+          onClose={() => setQuoteOpen(false)}
+        />
       )}
     </div>
   );

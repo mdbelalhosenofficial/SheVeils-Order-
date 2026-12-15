@@ -898,38 +898,41 @@ export const OrdersPage: React.FC = () => {
           style={isListSwiping ? { x: listDragX } : undefined}
           className={`space-y-2.5 ${isListSwiping ? 'will-change-transform' : ''}`}
         >
-          {/* Live Filtered Orders Summary Strip (Full Dataset & Cancelled Breakdown) */}
+          {/* Live Filtered Orders Summary Strip (Single-Line Compact) */}
           {combinedVisibleOrders.length > 0 && (
-            <div className="px-1.5 py-0.5 flex flex-wrap items-center justify-between gap-2 text-[11.5px] font-semibold text-[var(--text-soft)] tabular-nums">
-              <div className="flex items-center gap-1.5 flex-wrap">
+            <div
+              data-no-swipe="true"
+              className="px-1 py-0.5 flex items-center justify-between gap-2 text-[11px] font-semibold text-[var(--text-soft)] tabular-nums whitespace-nowrap"
+            >
+              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar min-w-0 flex-1">
                 {statusFilter === 'order_cancelled' ? (
                   <>
-                    <span className="font-bold text-rose-600 dark:text-rose-400">
+                    <span className="font-bold text-rose-600 dark:text-rose-400 shrink-0">
                       {lang === 'bn'
-                        ? `${filteredSummary.cancelledCount}টি ক্যানসেল অর্ডার`
-                        : `${filteredSummary.cancelledCount} cancelled orders`}
+                        ? `${filteredSummary.cancelledCount}টি ক্যানসেল`
+                        : `${filteredSummary.cancelledCount} cancelled`}
                     </span>
-                    <span>·</span>
-                    <span>
-                      {lang === 'bn' ? 'মোট ক্যানসেল' : 'Cancelled'}{' '}
+                    <span className="shrink-0">·</span>
+                    <span className="shrink-0">
+                      {lang === 'bn' ? 'মোট' : 'Total'}{' '}
                       <strong className="text-rose-600 dark:text-rose-400">
                         {fmtBDT(filteredSummary.cancelledAmount)}
                       </strong>
                     </span>
-                    <span className="text-[10.5px] opacity-80">
-                      ({lang === 'bn' ? 'মোট বিক্রিতে যুক্ত নয়' : 'excluded from sales'})
+                    <span className="text-[10px] opacity-80 shrink-0">
+                      ({lang === 'bn' ? 'বিক্রিতে যুক্ত নয়' : 'excluded'})
                     </span>
                   </>
                 ) : statusFilter === 'order_returned' ? (
                   <>
-                    <span className="font-bold text-slate-600 dark:text-slate-300">
+                    <span className="font-bold text-slate-600 dark:text-slate-300 shrink-0">
                       {lang === 'bn'
-                        ? `${filteredSummary.returnedCount}টি রিটার্ন অর্ডার`
-                        : `${filteredSummary.returnedCount} returned orders`}
+                        ? `${filteredSummary.returnedCount}টি রিটার্ন`
+                        : `${filteredSummary.returnedCount} returned`}
                     </span>
-                    <span>·</span>
-                    <span>
-                      {lang === 'bn' ? 'মোট রিটার্ন' : 'Returned'}{' '}
+                    <span className="shrink-0">·</span>
+                    <span className="shrink-0">
+                      {lang === 'bn' ? 'মোট' : 'Total'}{' '}
                       <strong className="text-[var(--text)]">
                         {fmtBDT(filteredSummary.returnedAmount)}
                       </strong>
@@ -937,20 +940,20 @@ export const OrdersPage: React.FC = () => {
                   </>
                 ) : (
                   <>
-                    <span className="font-bold text-[var(--text)]">
+                    <span className="font-bold text-[var(--text)] shrink-0">
                       {lang === 'bn'
-                        ? `${filteredSummary.totalCount}টি অর্ডার`
+                        ? `${filteredSummary.totalCount} অর্ডার`
                         : `${filteredSummary.totalCount} orders`}
                     </span>
-                    <span>·</span>
-                    <span>
+                    <span className="shrink-0">·</span>
+                    <span className="shrink-0">
                       {lang === 'bn' ? 'বিক্রি' : 'Sales'}{' '}
                       <strong className="text-[var(--text)]">{fmtBDT(filteredSummary.activeAmount)}</strong>
                     </span>
                     {filteredSummary.activeDue > 0 && (
                       <>
-                        <span>·</span>
-                        <span className="text-amber-700 dark:text-amber-400">
+                        <span className="shrink-0">·</span>
+                        <span className="text-amber-700 dark:text-amber-400 shrink-0">
                           {lang === 'bn' ? 'বাকি' : 'Due'}{' '}
                           <strong>{fmtBDT(filteredSummary.activeDue)}</strong>
                         </span>
@@ -958,8 +961,8 @@ export const OrdersPage: React.FC = () => {
                     )}
                     {filteredSummary.cancelledCount > 0 && (
                       <>
-                        <span>·</span>
-                        <span className="text-rose-600 dark:text-rose-400">
+                        <span className="shrink-0">·</span>
+                        <span className="text-rose-600 dark:text-rose-400 shrink-0">
                           {lang === 'bn' ? 'ক্যানসেল' : 'Cancel'}{' '}
                           <strong>
                             {filteredSummary.cancelledCount} ({fmtBDT(filteredSummary.cancelledAmount)})
@@ -969,8 +972,8 @@ export const OrdersPage: React.FC = () => {
                     )}
                     {filteredSummary.returnedCount > 0 && (
                       <>
-                        <span>·</span>
-                        <span className="text-[var(--text-muted)]">
+                        <span className="shrink-0">·</span>
+                        <span className="text-[var(--text-muted)] shrink-0">
                           {lang === 'bn' ? 'রিটার্ন' : 'Return'}{' '}
                           <strong>
                             {filteredSummary.returnedCount} ({fmtBDT(filteredSummary.returnedAmount)})
@@ -991,9 +994,9 @@ export const OrdersPage: React.FC = () => {
                     setSourceFilter('all');
                     setStaffFilter('all');
                   }}
-                  className="text-[11px] font-bold text-[var(--primary)] hover:underline cursor-pointer"
+                  className="text-[11px] font-bold text-[var(--primary)] hover:underline cursor-pointer shrink-0 whitespace-nowrap"
                 >
-                  {lang === 'bn' ? 'সব ফিল্টার মুছুন' : 'Clear filters'}
+                  {lang === 'bn' ? 'মুছুন' : 'Clear'}
                 </button>
               )}
             </div>
