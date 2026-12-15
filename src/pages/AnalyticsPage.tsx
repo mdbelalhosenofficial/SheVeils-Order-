@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   ChevronDown,
@@ -40,11 +40,8 @@ import {
   type AnalyticsDrilldownTarget,
 } from '@/components/AnalyticsDrilldownModal';
 import { OrderDetailModal } from '@/components/OrderDetailModal';
+import { ExpenseManagerPanel } from '@/components/ExpenseManagerPanel';
 import type { Order } from '@/types';
-
-const ExpenseManagerPanel = lazy(() =>
-  import('@/components/ExpenseManagerPanel').then((m) => ({ default: m.ExpenseManagerPanel })),
-);
 
 type PeriodKind = 'today' | 'week' | 'month' | 'year' | 'all' | 'custom';
 
@@ -1072,9 +1069,7 @@ export const AnalyticsPage: React.FC = () => {
 
               {canManageExpenses ? (
                 <div className="pt-3 border-t border-[var(--border-subtle)]">
-                  <Suspense fallback={null}>
-                    <ExpenseManagerPanel pFrom={pFrom} pTo={pTo} compact />
-                  </Suspense>
+                  <ExpenseManagerPanel pFrom={pFrom} pTo={pTo} compact />
                 </div>
               ) : (
                 <div className="pt-2 border-t border-[var(--border-subtle)] flex items-center gap-1.5 text-[11px] font-semibold text-[var(--text-soft)]">

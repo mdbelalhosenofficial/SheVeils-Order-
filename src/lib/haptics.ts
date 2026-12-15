@@ -39,13 +39,17 @@ function bindAudioUnlocker(): void {
   if (audioUnlockerBound || typeof window === 'undefined') return;
   audioUnlockerBound = true;
   const unlock = () => {
-    const ctx = getAudioContext();
-    if (ctx && ctx.state === 'suspended') {
-      void ctx.resume().catch(() => {});
-    }
+    window.removeEventListener('pointerdown', unlock);
+    window.removeEventListener('keydown', unlock);
+    window.setTimeout(() => {
+      const ctx = getAudioContext();
+      if (ctx && ctx.state === 'suspended') {
+        void ctx.resume().catch(() => {});
+      }
+    }, 0);
   };
-  window.addEventListener('pointerdown', unlock, { passive: true });
-  window.addEventListener('keydown', unlock, { passive: true });
+  window.addEventListener('pointerdown', unlock, { passive: true, once: true });
+  window.addEventListener('keydown', unlock, { passive: true, once: true });
 }
 
 bindAudioUnlocker();
@@ -201,47 +205,52 @@ function scheduleTone(
 
   osc.connect(gain);
   gain.connect(ctx.destination);
+  osc.onended = () => {
+    try {
+      osc.disconnect();
+      gain.disconnect();
+    } catch {
+      // ignore cleanup errors
+    }
+  };
   osc.start(startAt);
   osc.stop(startAt + durationSec + 0.005);
 }
 
 /**
- * Plays subtle, crisp Web Audio UI sounds with ~0ms latency (zero external audio files needed).
+ * Plays subtle, crisp Web Audio UI sounds asynchronously so tap handlers never stall.
  */
 export function playUiSound(kind: HapticKind = 'light'): void {
   if (!isSoundEnabled()) return;
 
   const nowMs = Date.now();
-  if (nowMs - lastSoundAtMs < 35) return;
+  if (nowMs - lastSoundAtMs < 40) return;
   lastSoundAtMs = nowMs;
 
-  const ctx = getAudioContext();
-  if (!ctx) return;
+  window.setTimeout(() => {
+    const ctx = getAudioContext();
+    if (!ctx) return;
+    try {
+      if (ctx.state === 'suspended') {
+        void ctx.resume().catch(() => {});
+      }
+      const t0 = ctx.currentTime + 0.002;
 
-  try {
-    if (ctx.state === 'suspended') {
-      void ctx.resume().catch(() => {});
+      if (kind === 'light') {
+        scheduleTone(ctx, t0, 1280, 760, 0.022, 0.032, 'sine');
+      } else if (kind === 'medium') {
+        scheduleTone(ctx, t0, 680, 420, 0.032, 0.044, 'triangle');
+      } else if (kind === 'success') {
+        scheduleTone(ctx, t0, 880, 932, 0.045, 0.036, 'sine');
+        scheduleTone(ctx, t0 + 0.042, 1175, 1318, 0.075, 0.042, 'sine');
+      } else {
+        scheduleTone(ctx, t0, 440, 320, 0.042, 0.04, 'triangle');
+        scheduleTone(ctx, t0 + 0.055, 350, 260, 0.048, 0.036, 'triangle');
+      }
+    } catch {
+      // Ignore audio context restrictions
     }
-    const t0 = ctx.currentTime + 0.002;
-
-    if (kind === 'light') {
-      // Soft crystal glass tap
-      scheduleTone(ctx, t0, 1280, 760, 0.022, 0.032, 'sine');
-    } else if (kind === 'medium') {
-      // Warm tactile bubble pop
-      scheduleTone(ctx, t0, 680, 420, 0.032, 0.044, 'triangle');
-    } else if (kind === 'success') {
-      // Pleasant rising two-note chime
-      scheduleTone(ctx, t0, 880, 932, 0.045, 0.036, 'sine');
-      scheduleTone(ctx, t0 + 0.042, 1175, 1318, 0.075, 0.042, 'sine');
-    } else {
-      // Soft low double warning pip
-      scheduleTone(ctx, t0, 440, 320, 0.042, 0.04, 'triangle');
-      scheduleTone(ctx, t0 + 0.055, 350, 260, 0.048, 0.036, 'triangle');
-    }
-  } catch {
-    // Ignore audio context restrictions
-  }
+  }, 0);
 }
 
 function vibrateWebFallback(kind: HapticKind): void {
@@ -258,43 +267,42 @@ function vibrateWebFallback(kind: HapticKind): void {
 }
 
 /**
- * Triggers crisp haptic + tactile audio feedback across Android APK & web browsers,
- * respecting both independent user ON/OFF toggles.
+ * Triggers crisp haptic + tactile audio feedback across Android APK & web browsers
+ * without blocking synchronous React tap/navigation handlers.
  */
 export function triggerHaptic(kind: HapticKind = 'light'): void {
   playUiSound(kind);
   if (!isHapticEnabled()) return;
 
-  try {
-    // 1. Direct native Android Vibrator bridge (works reliably across Android 8-15 regardless of touch-feedback setting)
-    if (typeof window !== 'undefined' && typeof window.AndroidHaptics?.trigger === 'function') {
-      window.AndroidHaptics.trigger(kind);
-      return;
-    }
+  window.setTimeout(() => {
+    try {
+      if (typeof window !== 'undefined' && typeof window.AndroidHaptics?.trigger === 'function') {
+        window.AndroidHaptics.trigger(kind);
+        return;
+      }
 
-    // 2. Capacitor Haptics plugin on native iOS/Android with vibrate fallback
-    if (isNativeApp()) {
-      const durationMs = kind === 'light' ? 18 : kind === 'medium' ? 28 : kind === 'success' ? 36 : 55;
-      const pluginPromise =
-        kind === 'light'
-          ? Haptics.impact({ style: ImpactStyle.Light })
-          : kind === 'medium'
-            ? Haptics.impact({ style: ImpactStyle.Medium })
-            : kind === 'success'
-              ? Haptics.notification({ type: NotificationType.Success })
-              : Haptics.notification({ type: NotificationType.Warning });
+      if (isNativeApp()) {
+        const durationMs = kind === 'light' ? 18 : kind === 'medium' ? 28 : kind === 'success' ? 36 : 55;
+        const pluginPromise =
+          kind === 'light'
+            ? Haptics.impact({ style: ImpactStyle.Light })
+            : kind === 'medium'
+              ? Haptics.impact({ style: ImpactStyle.Medium })
+              : kind === 'success'
+                ? Haptics.notification({ type: NotificationType.Success })
+                : Haptics.notification({ type: NotificationType.Warning });
 
-      void pluginPromise.catch(() => {
-        void Haptics.vibrate({ duration: durationMs }).catch(() => {
-          vibrateWebFallback(kind);
+        void pluginPromise.catch(() => {
+          void Haptics.vibrate({ duration: durationMs }).catch(() => {
+            vibrateWebFallback(kind);
+          });
         });
-      });
-      return;
-    }
+        return;
+      }
 
-    // 3. Mobile web / PWA Vibration API
-    vibrateWebFallback(kind);
-  } catch {
-    // Never fail caller when haptics are unavailable
-  }
+      vibrateWebFallback(kind);
+    } catch {
+      // Never fail caller when haptics are unavailable
+    }
+  }, 0);
 }

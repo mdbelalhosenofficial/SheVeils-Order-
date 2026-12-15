@@ -53,22 +53,7 @@ export const OrderCard = React.memo<OrderCardProps>(({
   const { showToast } = useToast();
   const pressTimerRef = useRef<number | null>(null);
   const longPressedRef = useRef(false);
-  const lastActivatedAtRef = useRef(0);
-  const pointerStateRef = useRef<{
-    active: boolean;
-    pointerId: number | null;
-    startX: number;
-    startY: number;
-    moved: boolean;
-    startedOnAction: boolean;
-  }>({
-    active: false,
-    pointerId: null,
-    startX: 0,
-    startY: 0,
-    moved: false,
-    startedOnAction: false,
-  });
+  const touchStartRef = useRef<{ x: number; y: number } | null>(null);
 
   const sendItems = (order.items || []).filter((i) => i.kind !== 'return');
   const displayItems = sendItems.length > 0 ? sendItems : order.items || [];
@@ -100,87 +85,46 @@ export const OrderCard = React.memo<OrderCardProps>(({
       window.clearTimeout(pressTimerRef.current);
       pressTimerRef.current = null;
     }
+    touchStartRef.current = null;
   };
 
   const isInteractiveTarget = (target: EventTarget | null): boolean =>
     target instanceof Element &&
     Boolean(target.closest('button, a, input, select, textarea, [data-card-action="true"]'));
 
-  const activateCard = () => {
-    const now = Date.now();
-    if (now - lastActivatedAtRef.current < 350) return;
-    lastActivatedAtRef.current = now;
+  const handlePointerDown = (e: React.PointerEvent<HTMLElement>) => {
+    if ((e.pointerType === 'mouse' && e.button !== 0) || isInteractiveTarget(e.target)) return;
+    longPressedRef.current = false;
+    touchStartRef.current = { x: e.clientX, y: e.clientY };
+    cancelLongPress();
+    touchStartRef.current = { x: e.clientX, y: e.clientY };
+    pressTimerRef.current = window.setTimeout(() => {
+      longPressedRef.current = true;
+      onLongPressSelect(order.id);
+    }, 520);
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLElement>) => {
+    const start = touchStartRef.current;
+    if (!start) return;
+    if (Math.abs(e.clientX - start.x) > 12 || Math.abs(e.clientY - start.y) > 12) {
+      cancelLongPress();
+    }
+  };
+
+  const handleCardClick = (e: React.MouseEvent<HTMLElement>) => {
+    cancelLongPress();
+    if (isInteractiveTarget(e.target)) return;
+    if (longPressedRef.current) {
+      longPressedRef.current = false;
+      return;
+    }
     triggerHaptic('light');
     if (selectionMode) {
       onToggleSelect(order.id);
       return;
     }
     onOpenDetail(order);
-  };
-
-  const handlePointerDown = (e: React.PointerEvent<HTMLElement>) => {
-    if (e.pointerType === 'mouse' && e.button !== 0) return;
-    const onAction = isInteractiveTarget(e.target);
-    longPressedRef.current = false;
-    pointerStateRef.current = {
-      active: !onAction,
-      pointerId: e.pointerId,
-      startX: e.clientX,
-      startY: e.clientY,
-      moved: false,
-      startedOnAction: onAction,
-    };
-    cancelLongPress();
-    if (onAction) return;
-    pressTimerRef.current = window.setTimeout(() => {
-      if (pointerStateRef.current.active && !pointerStateRef.current.moved) {
-        longPressedRef.current = true;
-        onLongPressSelect(order.id);
-      }
-    }, 480);
-  };
-
-  const handlePointerMove = (e: React.PointerEvent<HTMLElement>) => {
-    const st = pointerStateRef.current;
-    if (!st.active || st.pointerId !== e.pointerId) return;
-    const dx = Math.abs(e.clientX - st.startX);
-    const dy = Math.abs(e.clientY - st.startY);
-    if (dx > 10 || dy > 10) {
-      st.moved = true;
-      cancelLongPress();
-    }
-  };
-
-  const handlePointerUp = (e: React.PointerEvent<HTMLElement>) => {
-    cancelLongPress();
-    const st = pointerStateRef.current;
-    const wasCleanTap =
-      st.active &&
-      st.pointerId === e.pointerId &&
-      !st.moved &&
-      !st.startedOnAction &&
-      !longPressedRef.current;
-    st.active = false;
-    st.pointerId = null;
-
-    if (wasCleanTap) {
-      activateCard();
-    }
-  };
-
-  const handlePointerCancel = () => {
-    cancelLongPress();
-    pointerStateRef.current.active = false;
-    pointerStateRef.current.pointerId = null;
-  };
-
-  const handleCardClick = (e: React.MouseEvent<HTMLElement>) => {
-    if (isInteractiveTarget(e.target)) return;
-    if (longPressedRef.current) {
-      longPressedRef.current = false;
-      return;
-    }
-    activateCard();
   };
 
   const handleCopyPhone = async (e: React.MouseEvent) => {
@@ -214,8 +158,8 @@ export const OrderCard = React.memo<OrderCardProps>(({
     <article
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
-      onPointerUp={handlePointerUp}
-      onPointerCancel={handlePointerCancel}
+      onPointerUp={cancelLongPress}
+      onPointerCancel={cancelLongPress}
       onClick={handleCardClick}
       className={`relative glass-card order-card-perf rounded-2xl p-2.5 sm:p-3 space-y-1.5 cursor-pointer select-none touch-manipulation hover:border-[var(--border-strong)] ${
         selected ? 'ring-2 ring-[var(--primary)] border-[var(--primary)]/60' : ''

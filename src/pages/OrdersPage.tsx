@@ -1,8 +1,7 @@
-import React, { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
 import { useQueryClient, type InfiniteData } from '@tanstack/react-query';
-import { motion, useMotionValue, useTransform } from 'motion/react';
 import {
   Calendar,
   Check,
@@ -29,15 +28,12 @@ import {
   useStaffList,
 } from '@/hooks/useAppData';
 import {
-  SwipePreviewContext,
   useHorizontalSwipeHandler,
   useIsSwipePreview,
 } from '@/hooks/useSwipeNav';
 import { fmtBDT, getPaymentBreakdown } from '@/lib/format';
 import {
   ORDER_STATUSES,
-  getOrderStatusLabel,
-  getOrderStatusMeta,
   isExcludedFromRevenueStatus,
   normalizeOrderStatus,
 } from '@/lib/orderStatus';
@@ -55,8 +51,7 @@ import { triggerHaptic } from '@/lib/haptics';
 import type { Order, OrderSource, OrderStatus } from '@/types';
 
 import { OrderDetailModal } from '@/components/OrderDetailModal';
-
-const NativePrintPreviewModal = lazy(() => import('@/components/NativePrintPreviewModal'));
+import NativePrintPreviewModal from '@/components/NativePrintPreviewModal';
 
 const DEFAULT_COMPANY = {
   name: 'SheVeils',
@@ -91,13 +86,6 @@ export const OrdersPage: React.FC = () => {
   const statusChangedRef = useRef(false);
 
   const isPreview = useIsSwipePreview();
-  const listViewportRef = useRef<HTMLDivElement | null>(null);
-  const listDragX = useMotionValue(0);
-  const [isListSwiping, setIsListSwiping] = useState(false);
-  const [peekStatus, setPeekStatus] = useState<{ dir: 1 | -1; width: number } | null>(null);
-  const peekListX = useTransform(listDragX, (v) =>
-    peekStatus ? v + peekStatus.dir * peekStatus.width : 10000,
-  );
 
   const selectStatusFilter = useCallback(
     (next: OrderStatus | 'all') => {
@@ -107,12 +95,6 @@ export const OrdersPage: React.FC = () => {
     },
     [statusFilter],
   );
-
-  useLayoutEffect(() => {
-    listDragX.set(0);
-    setPeekStatus(null);
-    setIsListSwiping(false);
-  }, [listDragX, statusFilter]);
 
   useEffect(() => {
     const container = statusScrollRef.current;
@@ -125,42 +107,12 @@ export const OrdersPage: React.FC = () => {
     });
   }, [statusFilter]);
 
-  // Smooth Telegram-style live edge-peek horizontal swipe across status categories on OrdersPage
+  // Instant horizontal swipe across status categories without duplicate DOM rendering
   useHorizontalSwipeHandler({
     canHandle: (dir) => {
       const idx = statusOrder.indexOf(statusFilter);
       if (dir === 1) return idx >= 0 && idx < statusOrder.length - 1;
       return idx > 0;
-    },
-    onDragMove: (dx, containerWidth) => {
-      const w =
-        listViewportRef.current?.clientWidth ||
-        containerWidth ||
-        (typeof window !== 'undefined' ? window.innerWidth - 24 : 360);
-      if (dx === 0) {
-        listDragX.set(0);
-        setPeekStatus(null);
-        setIsListSwiping(false);
-        return;
-      }
-      const dir: 1 | -1 = dx < 0 ? 1 : -1;
-      setIsListSwiping(true);
-      listDragX.set(Math.max(-w, Math.min(w, dx)));
-      setPeekStatus((prev) =>
-        prev && prev.dir === dir && prev.width === w ? prev : { dir, width: w },
-      );
-    },
-    onDragEnd: (committed, dir) => {
-      listDragX.set(0);
-      setPeekStatus(null);
-      setIsListSwiping(false);
-      if (committed) {
-        const idx = statusOrder.indexOf(statusFilter);
-        const nextIdx = Math.max(0, Math.min(statusOrder.length - 1, idx + dir));
-        if (nextIdx !== idx) {
-          selectStatusFilter(statusOrder[nextIdx]);
-        }
-      }
     },
     onCommit: (dir) => {
       const idx = statusOrder.indexOf(statusFilter);
@@ -340,8 +292,8 @@ export const OrdersPage: React.FC = () => {
     );
   }, [allCachedOrders, canViewAllOrders, data, dateFilter, debouncedSearch, filteredQueueOrders, qc, searchInput, serverItems, sourceFilter, staffFilter, statusFilter, user?.id]);
 
-  // Unified full-dataset counts & financial summary (never limited to infinite scroll page 1; excludes cancelled/returned from active revenue & due)
-  const { statusCounts, filteredSummary } = useMemo(() => {
+  // Split base matching dataset from status-tab summary so switching status tabs runs in <1ms
+  const { baseMatchingOrders, baseStatusCounts } = useMemo(() => {
     const userId = user?.id || '';
     const defaultCached = userId
       ? qc.getQueryData<InfiniteData<{ items: Order[] }>>([...getDefaultOrdersQueryKey(userId, canViewAllOrders)])
@@ -394,6 +346,11 @@ export const OrdersPage: React.FC = () => {
       counts[norm] = (counts[norm] || 0) + 1;
     }
 
+    return { baseMatchingOrders: filteredAllStatuses, baseStatusCounts: counts };
+  }, [allCachedOrders, canViewAllOrders, dateFilter, qc, queueOrders, searchInput, serverItems, sourceFilter, staffFilter, user?.id]);
+
+  const { statusCounts, filteredSummary } = useMemo(() => {
+    const counts = { ...baseStatusCounts };
     const activeVisibleCount = orders.length + filteredQueueOrders.length;
     if (statusFilter !== 'all' && activeVisibleCount > (counts[statusFilter] || 0)) {
       counts[statusFilter] = activeVisibleCount;
@@ -404,8 +361,8 @@ export const OrdersPage: React.FC = () => {
 
     const activeTabOrders =
       statusFilter === 'all'
-        ? filteredAllStatuses
-        : filteredAllStatuses.filter((o) => normalizeOrderStatus(o.status) === statusFilter);
+        ? baseMatchingOrders
+        : baseMatchingOrders.filter((o) => normalizeOrderStatus(o.status) === statusFilter);
 
     let activeCount = 0;
     let activeAmount = 0;
@@ -449,7 +406,7 @@ export const OrdersPage: React.FC = () => {
         returnedAmount,
       },
     };
-  }, [allCachedOrders, canViewAllOrders, dateFilter, filteredQueueOrders.length, orders.length, qc, queueOrders, searchInput, serverItems, sourceFilter, staffFilter, statusFilter, user?.id]);
+  }, [baseMatchingOrders, baseStatusCounts, filteredQueueOrders.length, orders.length, statusFilter]);
 
   // Keep detail modal synchronized at 0ms even if order moves out of active status-filtered tab or is offline queued
   const activeDetailOrder = useMemo(() => {
@@ -551,81 +508,6 @@ export const OrdersPage: React.FC = () => {
     if (dateFilter === 'month') return t('this_month');
     return t('all_orders');
   }, [dateFilter, t]);
-
-  const peekStatusTarget = useMemo<OrderStatus | 'all' | null>(() => {
-    if (!peekStatus) return null;
-    const idx = statusOrder.indexOf(statusFilter);
-    const nextIdx = idx + peekStatus.dir;
-    if (nextIdx < 0 || nextIdx >= statusOrder.length) return null;
-    return statusOrder[nextIdx];
-  }, [peekStatus, statusFilter, statusOrder]);
-
-  const peekStatusData = useMemo(() => {
-    if (!peekStatusTarget) return null;
-    const userId = user?.id || '';
-    const defaultCached = userId
-      ? qc.getQueryData<InfiniteData<{ items: Order[] }>>([
-          ...getDefaultOrdersQueryKey(userId, canViewAllOrders),
-        ])
-      : undefined;
-
-    const byId = new Map<string, Order>();
-    const byClientId = new Map<string, string>();
-    const putOrder = (o: Order) => {
-      if (!o?.id || o.deleted_at) return;
-      if (o.client_id) {
-        const existingId = byClientId.get(o.client_id);
-        if (existingId && existingId !== o.id) {
-          if (existingId.startsWith('local-') && !o.id.startsWith('local-')) {
-            byId.delete(existingId);
-            byClientId.set(o.client_id, o.id);
-            byId.set(o.id, o);
-          } else if (!existingId.startsWith('local-') && o.id.startsWith('local-')) {
-            return;
-          }
-        } else {
-          byClientId.set(o.client_id, o.id);
-        }
-      }
-      byId.set(o.id, o);
-    };
-
-    for (const o of allCachedOrders) putOrder(o);
-    for (const o of defaultCached?.pages.flatMap((p) => p.items) || []) putOrder(o);
-    for (const o of serverItems) putOrder(o);
-    for (const qo of queueOrders) putOrder(qo);
-
-    const matched = filterOrdersLocally(
-      Array.from(byId.values()),
-      {
-        search: searchInput,
-        dateFilter,
-        statusFilter: peekStatusTarget,
-        sourceFilter,
-        staffFilter: canViewAllOrders ? staffFilter : 'all',
-      },
-      { userId, isOwner: canViewAllOrders },
-    ).sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')));
-
-    return {
-      status: peekStatusTarget,
-      count: statusCounts[peekStatusTarget] ?? matched.length,
-      orders: matched.slice(0, 6),
-    };
-  }, [
-    allCachedOrders,
-    canViewAllOrders,
-    dateFilter,
-    peekStatusTarget,
-    qc,
-    queueOrders,
-    searchInput,
-    serverItems,
-    sourceFilter,
-    staffFilter,
-    statusCounts,
-    user?.id,
-  ]);
 
   // Direct A4 Portrait Print (Android PrintManager on APK, window.print on Web; Preview Modal fallback if bridge absent)
   const handleDirectPrint = () => {
@@ -838,9 +720,7 @@ export const OrdersPage: React.FC = () => {
             className={`h-8 px-3 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
               statusFilter === 'all'
                 ? 'bg-[var(--primary)] text-white border-[var(--primary)] shadow-xs'
-                : peekStatusTarget === 'all'
-                  ? 'bg-[var(--primary)]/12 border-[var(--primary)]/45 text-[var(--primary)] ring-1 ring-[var(--primary)]/25'
-                  : 'bg-[var(--surface-2)] border-[var(--border-subtle)] text-[var(--text-soft)] hover:text-[var(--text)]'
+                : 'bg-[var(--surface-2)] border-[var(--border-subtle)] text-[var(--text-soft)] hover:text-[var(--text)]'
             }`}
           >
             {statusFilter === 'all' && <Check className="w-3 h-3 shrink-0 stroke-[3]" />}
@@ -856,7 +736,6 @@ export const OrdersPage: React.FC = () => {
 
           {ORDER_STATUSES.map((st) => {
             const isActive = statusFilter === st.value;
-            const isPeekTarget = peekStatusTarget === st.value;
             const count = statusCounts[st.value] ?? 0;
             return (
               <button
@@ -872,9 +751,7 @@ export const OrdersPage: React.FC = () => {
                 className={`h-8 px-3 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
                   isActive
                     ? `${st.activeClass} ring-1 ring-black/10 dark:ring-white/20`
-                    : isPeekTarget
-                      ? `${st.pillClass} ring-2 ring-[var(--primary)]/35`
-                      : st.pillClass
+                    : st.pillClass
                 }`}
               >
                 {isActive ? (
@@ -892,12 +769,8 @@ export const OrdersPage: React.FC = () => {
         </div>
       </div>
 
-      {/* Swipeable Status Content Viewport (Search & Status Strip stay pinned above) */}
-      <div ref={listViewportRef} className="relative w-full overflow-x-clip">
-        <motion.div
-          style={isListSwiping ? { x: listDragX } : undefined}
-          className={`space-y-2.5 ${isListSwiping ? 'will-change-transform' : ''}`}
-        >
+      {/* Status Content Viewport */}
+      <div className="relative w-full space-y-2.5">
           {/* Live Filtered Orders Summary Strip (Single-Line Compact) */}
           {combinedVisibleOrders.length > 0 && (
             <div
@@ -1085,71 +958,6 @@ export const OrdersPage: React.FC = () => {
               </>
             )}
           </div>
-        </motion.div>
-
-        {/* Live Telegram Edge-Peek Target Status Panel */}
-        {peekStatus && peekStatusData && (
-          <motion.div
-            style={{ x: peekListX }}
-            aria-hidden="true"
-            className={`absolute inset-x-0 top-0 z-10 pointer-events-none select-none bg-[var(--bg-color)] min-h-[340px] space-y-2.5 ${
-              peekStatus.dir === 1
-                ? 'shadow-[-12px_0_24px_-14px_rgba(0,0,0,0.22)]'
-                : 'shadow-[12px_0_24px_-14px_rgba(0,0,0,0.22)]'
-            }`}
-          >
-            <SwipePreviewContext.Provider value={true}>
-              <div className="px-3 py-2 rounded-2xl glass-panel flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2 min-w-0">
-                  <span
-                    className={`w-2.5 h-2.5 rounded-full shrink-0 ${
-                      peekStatusData.status === 'all'
-                        ? 'bg-[var(--primary)]'
-                        : getOrderStatusMeta(peekStatusData.status).dotClass
-                    }`}
-                  />
-                  <span className="text-xs font-extrabold text-[var(--text)] truncate">
-                    {peekStatusData.status === 'all'
-                      ? lang === 'bn'
-                        ? 'সব অর্ডার'
-                        : 'All Orders'
-                      : getOrderStatusLabel(peekStatusData.status, lang)}
-                  </span>
-                </div>
-                <span className="text-[11px] font-extrabold text-[var(--primary)] tabular-nums shrink-0">
-                  {lang === 'bn'
-                    ? `${peekStatusData.count}টি অর্ডার`
-                    : `${peekStatusData.count} orders`}
-                </span>
-              </div>
-
-              {peekStatusData.orders.length === 0 ? (
-                <div className="glass-panel rounded-2xl p-8 text-center">
-                  <div className="text-sm font-bold text-[var(--text)]">{t('no_orders')}</div>
-                  <div className="text-xs text-[var(--text-soft)] mt-1">
-                    {t('no_orders_helper')}
-                  </div>
-                </div>
-              ) : (
-                <div className="grid grid-cols-1 lg:grid-cols-2 gap-2">
-                  {peekStatusData.orders.map((order) => (
-                    <OrderCard
-                      key={`peek-${order.id}`}
-                      order={order}
-                      creatorName={order.created_by ? staffNameMap.get(order.created_by) : undefined}
-                      maskPhone={maskPhone}
-                      selectionMode={false}
-                      selected={false}
-                      onToggleSelect={handleNoop}
-                      onLongPressSelect={handleNoop}
-                      onOpenDetail={handleNoop}
-                    />
-                  ))}
-                </div>
-              )}
-            </SwipePreviewContext.Provider>
-          </motion.div>
-        )}
       </div>
 
       {/* Order Detail Modal (Instant 0ms Mount + Spring Exit) */}
@@ -1462,15 +1270,13 @@ export const OrdersPage: React.FC = () => {
           document.body,
         )}
 
-      {/* Lazy Native Android Print Preview Modal */}
+      {/* Native Print Preview Modal (eagerly bundled for 0ms open) */}
       {!isPreview && nativePrintHtml && (
-        <Suspense fallback={null}>
-          <NativePrintPreviewModal
-            html={nativePrintHtml}
-            onClose={() => setNativePrintHtml(null)}
-            onShareFallback={handleShareNativePrint}
-          />
-        </Suspense>
+        <NativePrintPreviewModal
+          html={nativePrintHtml}
+          onClose={() => setNativePrintHtml(null)}
+          onShareFallback={handleShareNativePrint}
+        />
       )}
     </div>
   );

@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useMemo, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
   Calculator,
@@ -67,11 +67,8 @@ import type { Order } from '@/types';
 
 import { OrderDetailModal } from '@/components/OrderDetailModal';
 import { QuotationModal } from '@/components/QuotationModal';
-
-const NativePrintPreviewModal = lazy(() => import('@/components/NativePrintPreviewModal'));
-const DutyStatusModal = lazy(() =>
-  import('@/components/DutyStatusModal').then((m) => ({ default: m.DutyStatusModal })),
-);
+import NativePrintPreviewModal from '@/components/NativePrintPreviewModal';
+import { DutyStatusModal } from '@/components/DutyStatusModal';
 
 const DEFAULT_COMPANY = {
   name: 'SheVeils',
@@ -146,6 +143,12 @@ export const HomePage: React.FC = () => {
 
   const allOrders = useMemo(() => {
     const userId = user?.id || '';
+    if (queueOrders.length === 0 && allCachedOrders.length > 0) {
+      return canViewAllOrders
+        ? allCachedOrders
+        : allCachedOrders.filter((o) => !o.deleted_at && o.created_by === userId);
+    }
+
     const byId = new Map<string, Order>();
     const clientToId = new Map<string, string>();
 
@@ -770,30 +773,26 @@ export const HomePage: React.FC = () => {
       />
 
       {nativePrintHtml && (
-        <Suspense fallback={null}>
-          <NativePrintPreviewModal
-            html={nativePrintHtml}
-            onClose={() => setNativePrintHtml(null)}
-            onShareFallback={async () => {
-              await shareOrdersPrintSheetNative({
-                orders: todayOrdersForActions,
-                company,
-                dateFilterLabel: t('today'),
-                lang,
-                maskPhone: !perms.view_customer_phone,
-              });
-            }}
-          />
-        </Suspense>
+        <NativePrintPreviewModal
+          html={nativePrintHtml}
+          onClose={() => setNativePrintHtml(null)}
+          onShareFallback={async () => {
+            await shareOrdersPrintSheetNative({
+              orders: todayOrdersForActions,
+              company,
+              dateFilterLabel: t('today'),
+              lang,
+              maskPhone: !perms.view_customer_phone,
+            });
+          }}
+        />
       )}
 
       {dutyModalOpen && (
-        <Suspense fallback={null}>
-          <DutyStatusModal
-            open={dutyModalOpen}
-            onClose={() => setDutyModalOpen(false)}
-          />
-        </Suspense>
+        <DutyStatusModal
+          open={dutyModalOpen}
+          onClose={() => setDutyModalOpen(false)}
+        />
       )}
 
       {quoteOpen && (

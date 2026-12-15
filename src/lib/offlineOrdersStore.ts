@@ -30,6 +30,20 @@ let currentBucket: MirrorBucket = {
 
 const listeners = new Set<() => void>();
 const hydratingScopes = new Set<string>();
+let idbPersistTimer: number | null = null;
+
+function scheduleIdbPersist(scopeKey: string, orders: Order[]): void {
+  if (!scopeKey) return;
+  if (idbPersistTimer !== null) {
+    window.clearTimeout(idbPersistTimer);
+  }
+  idbPersistTimer = window.setTimeout(() => {
+    idbPersistTimer = null;
+    if (currentBucket.scopeKey === scopeKey) {
+      void set(getIdbKey(scopeKey), orders).catch(() => {});
+    }
+  }, 250);
+}
 
 function emitChange() {
   listeners.forEach((fn) => fn());
@@ -190,7 +204,7 @@ export function setOrdersMirror(
   };
   writeCachedOrdersSnapshot(cleaned, userId);
   if (options?.persistIdb !== false) {
-    void set(getIdbKey(scopeKey), cleaned).catch(() => {});
+    scheduleIdbPersist(scopeKey, cleaned);
   }
   emitChange();
   return cleaned;
@@ -207,11 +221,25 @@ export function mergePageIntoOrdersMirror(
   for (const existing of currentBucket.orders) {
     if (existing?.id && !existing.deleted_at) map.set(existing.id, existing);
   }
+  let changed = false;
   for (const incoming of pageOrders) {
     if (incoming?.id && !incoming.deleted_at) {
+      const prev = map.get(incoming.id);
+      if (
+        !prev ||
+        prev.status !== incoming.status ||
+        prev.payment_status !== incoming.payment_status ||
+        prev.total !== incoming.total ||
+        prev.advance_amount !== incoming.advance_amount ||
+        prev.updated_at !== incoming.updated_at ||
+        (prev.items?.length || 0) !== (incoming.items?.length || 0)
+      ) {
+        changed = true;
+      }
       map.set(incoming.id, incoming);
     }
   }
+  if (!changed) return;
   const merged = dedupeOrders(Array.from(map.values()));
   currentBucket = {
     ...currentBucket,
@@ -220,7 +248,7 @@ export function mergePageIntoOrdersMirror(
     lastMutationTs: Date.now(),
   };
   writeCachedOrdersSnapshot(merged, userId);
-  void set(getIdbKey(scopeKey), merged).catch(() => {});
+  scheduleIdbPersist(scopeKey, merged);
   emitChange();
 }
 
@@ -244,7 +272,7 @@ export function upsertOrderInMirror(
     lastMutationTs: Date.now(),
   };
   writeCachedOrdersSnapshot(next, userId);
-  void set(getIdbKey(scopeKey), next).catch(() => {});
+  scheduleIdbPersist(scopeKey, next);
   emitChange();
 }
 
@@ -276,7 +304,7 @@ export function patchOrderInMirror(
     lastMutationTs: Date.now(),
   };
   writeCachedOrdersSnapshot(next, userId);
-  void set(getIdbKey(scopeKey), next).catch(() => {});
+  scheduleIdbPersist(scopeKey, next);
   emitChange();
 }
 
@@ -296,11 +324,15 @@ export function removeOrderFromMirror(
     lastMutationTs: Date.now(),
   };
   writeCachedOrdersSnapshot(next, userId);
-  void set(getIdbKey(scopeKey), next).catch(() => {});
+  scheduleIdbPersist(scopeKey, next);
   emitChange();
 }
 
 export function clearOrdersMirror(): void {
+  if (idbPersistTimer !== null) {
+    window.clearTimeout(idbPersistTimer);
+    idbPersistTimer = null;
+  }
   const prevKey = currentBucket.scopeKey;
   currentBucket = {
     scopeKey: '',

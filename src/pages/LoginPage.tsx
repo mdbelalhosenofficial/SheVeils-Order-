@@ -17,6 +17,7 @@ import { useTheme } from '@/hooks/useTheme';
 import { isSupabaseConfigured } from '@/lib/supabase';
 import { isNativeApp } from '@/lib/native';
 import { triggerHaptic } from '@/lib/haptics';
+import { PWAInstallButton } from '@/components/PWAInstallButton';
 
 export const LoginPage: React.FC = () => {
   const { user, staff, loading, authError, signIn } = useAuth();
@@ -37,6 +38,9 @@ export const LoginPage: React.FC = () => {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
     triggerHaptic('light');
     if (!isSupabaseConfigured) {
       setErrorMsg(
@@ -62,7 +66,7 @@ export const LoginPage: React.FC = () => {
 
   return (
     <div className="min-h-[100dvh] w-full flex flex-col items-center justify-center p-4 overflow-y-auto text-[var(--text)] relative">
-      {/* Top-Right Corner Compact Frosted Controls */}
+      {/* Top-Right Compact Controls */}
       <div
         style={{
           top: native
@@ -79,7 +83,7 @@ export const LoginPage: React.FC = () => {
           }}
           title={lang === 'en' ? 'বাংলায় পরিবর্তন করুন' : 'Switch to English'}
           aria-label={lang === 'en' ? 'Switch language to Bangla' : 'Switch language to English'}
-          className="h-9 min-w-[44px] px-3 rounded-2xl glass-panel text-xs font-extrabold text-[var(--primary)] flex items-center justify-center cursor-pointer tactile"
+          className="h-9 min-w-[44px] px-3 rounded-2xl bg-[var(--surface)] border border-[var(--border)] text-xs font-extrabold text-[var(--primary)] flex items-center justify-center cursor-pointer tactile"
         >
           {lang === 'en' ? 'BN' : 'EN'}
         </button>
@@ -91,16 +95,16 @@ export const LoginPage: React.FC = () => {
             toggleTheme();
           }}
           aria-label="Toggle Theme"
-          className="w-9 h-9 rounded-2xl glass-panel flex items-center justify-center text-[var(--text-soft)] cursor-pointer tactile"
+          className="w-9 h-9 rounded-2xl bg-[var(--surface)] border border-[var(--border)] flex items-center justify-center text-[var(--text-soft)] cursor-pointer tactile"
         >
           {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
         </button>
       </div>
 
-      {/* Clean Google Material Login Card */}
-      <div className="w-full max-w-sm glass-panel rounded-3xl p-6 sm:p-7 shadow-md">
+      {/* Clean Login Card */}
+      <div className="w-full max-w-sm bg-[var(--surface)] border border-[var(--border)] rounded-3xl p-6 sm:p-7 shadow-sm">
         <div className="flex flex-col items-center text-center mb-6">
-          <div className="w-20 h-20 rounded-2xl overflow-hidden bg-black border border-white/25 mb-3 shadow-lg">
+          <div className="w-20 h-20 rounded-2xl overflow-hidden bg-black border border-[var(--border)] mb-3">
             <img
               src="/brand-logo.png"
               alt="SheVeils"
@@ -183,10 +187,7 @@ export const LoginPage: React.FC = () => {
           <button
             type="submit"
             disabled={submitting}
-            style={{
-              background: 'linear-gradient(135deg, var(--primary), var(--accent-indigo))',
-            }}
-            className="w-full py-3 rounded-full text-white font-bold text-sm flex items-center justify-center gap-2 cursor-pointer tactile disabled:opacity-60 mt-2 shadow-lg"
+            className="w-full py-3 rounded-2xl bg-[var(--primary)] hover:bg-[var(--primary-dark)] text-white font-bold text-sm flex items-center justify-center gap-2 cursor-pointer tactile disabled:opacity-60 mt-2"
           >
             {submitting ? (
               <Loader2 className="w-4 h-4" />
@@ -196,6 +197,10 @@ export const LoginPage: React.FC = () => {
             <span>{submitting ? t('logging_in') : t('login')}</span>
           </button>
         </form>
+
+        <div className="mt-4 empty:hidden">
+          <PWAInstallButton />
+        </div>
       </div>
     </div>
   );

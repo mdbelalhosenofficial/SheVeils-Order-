@@ -1,10 +1,9 @@
-import React, { Suspense, lazy, useEffect, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Activity,
   AlertTriangle,
   BadgeCheck,
-  Building2,
   Check,
   ChevronDown,
   ChevronRight,
@@ -13,11 +12,13 @@ import {
   ExternalLink,
   Eye,
   GitMerge,
+  Globe,
   HardDrive,
   ImagePlus,
   Loader2,
   Lock,
   LogOut,
+  Moon,
   Pencil,
   Plus,
   RefreshCw,
@@ -26,6 +27,7 @@ import {
   ShieldCheck,
   ShoppingBag,
   Smartphone,
+  Sun,
   Trash2,
   Truck,
   Users,
@@ -33,13 +35,10 @@ import {
   Volume2,
   Wallet,
   X,
-  Palette,
-  Moon,
-  Sun,
 } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useI18n } from '@/i18n';
-import { APP_THEMES, useTheme } from '@/hooks/useTheme';
+import { useTheme } from '@/hooks/useTheme';
 import { useAuth } from '@/hooks/useAuth';
 import { usePermissions } from '@/hooks/usePermissions';
 import { useToast } from '@/hooks/useToast';
@@ -107,6 +106,9 @@ import {
 } from '@/lib/appUpdater';
 import { isNativeApp } from '@/lib/native';
 import { PWAInstallButton } from '@/components/PWAInstallButton';
+import { ExpenseManagerPanel } from '@/components/ExpenseManagerPanel';
+import { DutyStatusModal } from '@/components/DutyStatusModal';
+import { AboutDeveloperModal, DEFAULT_DEVELOPER_PHOTO } from '@/components/AboutDeveloperModal';
 import type {
   AppSettings,
   DutyManualMode,
@@ -119,15 +121,6 @@ import type {
   WageItem,
 } from '@/types';
 
-import { AboutDeveloperModal, DEFAULT_DEVELOPER_PHOTO } from '@/components/AboutDeveloperModal';
-
-const ExpenseManagerPanel = lazy(() =>
-  import('@/components/ExpenseManagerPanel').then((m) => ({ default: m.ExpenseManagerPanel })),
-);
-const DutyStatusModal = lazy(() =>
-  import('@/components/DutyStatusModal').then((m) => ({ default: m.DutyStatusModal })),
-);
-
 function parseCommaList(raw: string): string[] {
   return Array.from(
     new Set(
@@ -139,9 +132,21 @@ function parseCommaList(raw: string): string[] {
   );
 }
 
+const SwitchPill: React.FC<{ checked: boolean }> = ({ checked }) => (
+  <span
+    className={`w-10 h-5.5 rounded-full p-0.5 flex items-center shrink-0 ${
+      checked
+        ? 'bg-[var(--primary)] justify-end'
+        : 'bg-slate-300 dark:bg-slate-600 justify-start'
+    }`}
+  >
+    <span className="w-4.5 h-4.5 rounded-full bg-white shadow-xs" />
+  </span>
+);
+
 export const SettingsPage: React.FC = () => {
   const { lang, setLang, t } = useI18n();
-  const { theme, themeId, setThemeId, toggleTheme } = useTheme();
+  const { theme, toggleTheme } = useTheme();
   const { hapticEnabled, toggleHaptic } = useHapticSetting();
   const { soundEnabled, toggleSound } = useSoundSetting();
   const { user, staff, isOwner, signOut } = useAuth();
@@ -152,18 +157,22 @@ export const SettingsPage: React.FC = () => {
   const { showToast } = useToast();
   const qc = useQueryClient();
 
+  const [openSection, setOpenSection] = useState<
+    'duty' | 'delivery' | 'expenses' | 'products' | 'sizes' | 'backup' | 'audit' | null
+  >(null);
+
   const { data: settings } = useSettings();
   const { data: products = [] } = useProducts();
   const { data: sizes = [] } = useSizes();
   const { data: productCosts = [] } = useProductCosts();
   const { data: ownerSettings } = useOwnerSettings();
   const { data: staffList = [] } = useStaffList();
-  const { data: teamAdminList } = useTeamMembersWithEmail();
+  const { data: teamAdminList } = useTeamMembersWithEmail(isOwner && openSection === 'duty');
   const {
     data: auditLogs = [],
     isFetching: auditFetching,
     refetch: refetchAuditLogs,
-  } = useOwnerActivityLogs(60);
+  } = useOwnerActivityLogs(60, isOwner && openSection === 'audit');
   const updateDuty = useUpdateStaffDutySchedule();
   const updateStaffAccess = useUpdateStaffAccess();
   const mergeRemoveStaff = useMergeAndRemoveStaff();
@@ -205,7 +214,7 @@ export const SettingsPage: React.FC = () => {
   const [newSizeName, setNewSizeName] = useState('');
   const [busy, setBusy] = useState(false);
 
-  // App Update Checker state (Google/Meta-style cache hydration + background smart check)
+  // App Update Checker state
   const [currentVersion, setCurrentVersion] = useState<string>(APP_VERSION);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(() =>
@@ -226,15 +235,13 @@ export const SettingsPage: React.FC = () => {
   const [accessPermsDraft, setAccessPermsDraft] = useState<StaffPermissions>(() =>
     getDefaultPermissionsForPreset('moderator'),
   );
+  const [orgDetailsOpen, setOrgDetailsOpen] = useState(false);
   const [showMyPerms, setShowMyPerms] = useState(false);
   const [removingStaffId, setRemovingStaffId] = useState<string | null>(null);
   const [mergeTargetStaffId, setMergeTargetStaffId] = useState<string>('');
-  const [openSection, setOpenSection] = useState<
-    'duty' | 'appearance' | 'company' | 'delivery' | 'expenses' | 'products' | 'sizes' | 'backup' | 'audit' | null
-  >(null);
 
   const toggleSection = (
-    id: 'duty' | 'appearance' | 'company' | 'delivery' | 'expenses' | 'products' | 'sizes' | 'backup' | 'audit',
+    id: 'duty' | 'delivery' | 'expenses' | 'products' | 'sizes' | 'backup' | 'audit',
   ) => {
     triggerHaptic('light');
     setOpenSection((prev) => (prev === id ? null : id));
@@ -287,7 +294,7 @@ export const SettingsPage: React.FC = () => {
           showToast(
             lang === 'bn'
               ? 'এই রিলিজে APK ফাইল পাওয়া যায়নি (বিল্ড চলতে পারে) — রিলিজ পেজ খুলুন'
-              : 'APK not uploaded to this release yet — open GitHub Release',
+              : 'APK not uploaded to this release yet — open Release page',
             { variant: 'error', durationMs: 4500 },
           );
           setUpdateFallbackModalOpen(true);
@@ -555,7 +562,9 @@ export const SettingsPage: React.FC = () => {
     if (!file || !isOwner) return;
     if (!navigator.onLine) {
       showToast(
-        lang === 'bn' ? 'ছবি আপলোড করতে ইন্টারনেট সংযোগ প্রয়োজন' : 'Internet connection required to upload logo',
+        lang === 'bn'
+          ? 'ছবি আপলোড করতে ইন্টারনেট সংযোগ প্রয়োজন'
+          : 'Internet connection required to upload logo',
         { variant: 'error' },
       );
       return;
@@ -597,14 +606,18 @@ export const SettingsPage: React.FC = () => {
     try {
       if (!navigator.onLine) {
         await persistSettingsPatchOffline(patch, nextSettings);
-        showToast(lang === 'bn' ? 'ডেলিভারি চার্জ অফলাইনে সেভ হয়েছে' : 'Delivery charges saved offline');
+        showToast(
+          lang === 'bn' ? 'ডেলিভারি চার্জ অফলাইনে সেভ হয়েছে' : 'Delivery charges saved offline',
+        );
         return;
       }
       const { error } = await supabase.from('settings').update(patch).eq('id', 1);
       if (error) {
         if (isNetworkError(error)) {
           await persistSettingsPatchOffline(patch, nextSettings);
-          showToast(lang === 'bn' ? 'ডেলিভারি চার্জ অফলাইনে সেভ হয়েছে' : 'Delivery charges saved offline');
+          showToast(
+            lang === 'bn' ? 'ডেলিভারি চার্জ অফলাইনে সেভ হয়েছে' : 'Delivery charges saved offline',
+          );
           return;
         }
         throw error;
@@ -616,7 +629,9 @@ export const SettingsPage: React.FC = () => {
     } catch (err) {
       if (isNetworkError(err)) {
         await persistSettingsPatchOffline(patch, nextSettings);
-        showToast(lang === 'bn' ? 'ডেলিভারি চার্জ অফলাইনে সেভ হয়েছে' : 'Delivery charges saved offline');
+        showToast(
+          lang === 'bn' ? 'ডেলিভারি চার্জ অফলাইনে সেভ হয়েছে' : 'Delivery charges saved offline',
+        );
       } else {
         showToast((err as Error).message, { variant: 'error' });
       }
@@ -646,7 +661,9 @@ export const SettingsPage: React.FC = () => {
         createdAt: new Date().toISOString(),
       });
       await refreshPendingQueueStats();
-      showToast(lang === 'bn' ? 'খরচের সেটিংস অফলাইনে সেভ হয়েছে' : 'Expense settings saved offline');
+      showToast(
+        lang === 'bn' ? 'খরচের সেটিংস অফলাইনে সেভ হয়েছে' : 'Expense settings saved offline',
+      );
     };
 
     try {
@@ -915,1253 +932,283 @@ export const SettingsPage: React.FC = () => {
 
   const logoUrl = getMediaUrl(compLogo);
   const devPhotoUrl = getMediaUrl(settings?.company?.developer_photo_path);
-  const activeThemeObj = APP_THEMES.find((o) => o.id === themeId) || APP_THEMES[0];
+  const selfMember = staffList.find((m) => m.id === (user?.id || staff?.id)) || staff;
+  const selfSched = resolveStaffDutySchedule(selfMember, settings);
+  const selfEval = evaluateDutyStatus(selfSched, clock);
 
   return (
-    <div className="space-y-2.5 pb-4">
-      {/* Staff Profile & My Permissions Card */}
-      <section className="glass-panel rounded-3xl p-3.5 space-y-2.5">
-        <div className="flex items-center justify-between gap-3">
-          <div className="min-w-0">
-            <div className="flex items-center gap-1.5 flex-wrap">
-              <span className="text-sm font-extrabold text-[var(--text)] truncate">
-                {staff?.name || user?.email}
-              </span>
-              {isOwner && (
-                <span
-                  className={`px-2.5 py-0.5 rounded-full border text-[10.5px] font-bold shrink-0 ${ownAccess.badgeClass}`}
-                >
-                  {lang === 'bn' ? ownAccess.positionLabelBn : ownAccess.positionLabelEn}
-                </span>
-              )}
-            </div>
-            <div className="text-xs text-[var(--text-soft)] truncate mt-0.5">{user?.email}</div>
-          </div>
+    <div className="space-y-3 pb-6">
+      {/* 1. Organization Logo Header (Tap logo or header to expand Organization & Account Details) */}
+      <section className="bg-[var(--surface)] border border-[var(--border)] rounded-2xl overflow-hidden">
+        <div className="p-3.5 flex items-center gap-3">
+          <button
+            type="button"
+            onClick={() => {
+              triggerHaptic('light');
+              setOrgDetailsOpen((prev) => !prev);
+            }}
+            aria-expanded={orgDetailsOpen}
+            aria-label={lang === 'bn' ? 'প্রতিষ্ঠানের তথ্য দেখুন' : 'Show organization details'}
+            className="w-14 h-14 rounded-2xl bg-[var(--surface-2)] border border-[var(--border)] overflow-hidden flex items-center justify-center shrink-0 relative cursor-pointer tactile"
+          >
+            <img
+              src={logoUrl || '/brand-logo.png'}
+              alt={compName || 'SheVeils'}
+              className={`w-full h-full ${logoUrl ? 'object-contain' : 'object-cover bg-black'}`}
+            />
+          </button>
 
           <button
             type="button"
             onClick={() => {
               triggerHaptic('light');
-              setShowMyPerms((prev) => !prev);
+              setOrgDetailsOpen((prev) => !prev);
             }}
-            className="px-2.5 py-1.5 rounded-2xl glass-sub border border-[var(--border-subtle)] text-[11px] font-bold text-[var(--primary)] inline-flex items-center gap-1 shrink-0 cursor-pointer tactile"
+            className="flex-1 min-w-0 text-left cursor-pointer"
           >
-            <BadgeCheck className="w-3.5 h-3.5" />
-            <span>{lang === 'bn' ? 'আমার অনুমতি' : 'My Access'}</span>
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <span className="text-[15px] font-extrabold text-[var(--text)] truncate">
+                {compName || 'SheVeils'}
+              </span>
+              <span
+                className={`px-2 py-0.5 rounded-full border text-[10px] font-bold shrink-0 ${ownAccess.badgeClass}`}
+              >
+                {lang === 'bn' ? ownAccess.positionLabelBn : ownAccess.positionLabelEn}
+              </span>
+            </div>
+            <div className="text-xs font-semibold text-[var(--text-soft)] truncate mt-0.5">
+              {staff?.name || user?.email}
+            </div>
+            <div className="text-[11px] text-[var(--text-muted)] truncate tabular-nums">
+              {compPhone || compAddr || user?.email}
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              triggerHaptic('light');
+              setOrgDetailsOpen((prev) => !prev);
+            }}
+            aria-label={lang === 'bn' ? 'বিস্তারিত' : 'Details'}
+            className="w-8 h-8 rounded-xl bg-[var(--surface-2)] text-[var(--text-soft)] flex items-center justify-center shrink-0 cursor-pointer"
+          >
             <ChevronDown
-              className={`w-3 h-3 ${showMyPerms ? 'rotate-180' : ''}`}
+              className={`w-4 h-4 ${orgDetailsOpen ? 'rotate-180 text-[var(--primary)]' : ''}`}
             />
           </button>
         </div>
 
-        {showMyPerms && (() => {
-          const allowedView = PERMISSION_DEFINITIONS.filter(
-            (d) => d.group === 'view' && ownAccess.perms[d.key],
-          );
-          const allowedEdit = PERMISSION_DEFINITIONS.filter(
-            (d) => d.group === 'edit' && ownAccess.perms[d.key],
-          );
-          return (
-            <div className="p-2.5 rounded-2xl glass-sub space-y-2 border border-[var(--border-subtle)]">
-              <div>
-                <div className="text-[10.5px] font-bold text-[var(--text-soft)] flex items-center gap-1 mb-1">
-                  <Eye className="w-3 h-3 text-[var(--primary)]" />
-                  <span>
-                    {lang === 'bn'
-                      ? `দেখার অনুমতি (${allowedView.length}/6)`
-                      : `View Access (${allowedView.length}/6)`}
-                  </span>
-                </div>
-                <div className="flex flex-wrap gap-1">
-                  {PERMISSION_DEFINITIONS.filter((d) => d.group === 'view').map((d) => {
-                    const ok = ownAccess.perms[d.key];
-                    return (
-                      <span
-                        key={d.key}
-                        className={`px-2 py-0.5 rounded-full border text-[10px] font-bold ${
-                          ok
-                            ? 'bg-emerald-500/12 border-emerald-500/30 text-emerald-700 dark:text-emerald-300'
-                            : 'bg-slate-500/8 border-slate-300/60 dark:border-slate-700 text-slate-400 line-through'
-                        }`}
-                      >
-                        {lang === 'bn' ? d.labelBn : d.labelEn}
-                      </span>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <div>
-                <div className="text-[10.5px] font-bold text-[var(--text-soft)] flex items-center gap-1 mb-1">
-                  <Pencil className="w-3 h-3 text-[var(--primary)]" />
-                  <span>
-                    {lang === 'bn'
-                      ? `এডিট ও কন্ট্রোল অনুমতি (${allowedEdit.length}/10)`
-                      : `Edit & Control Access (${allowedEdit.length}/10)`}
-                  </span>
-                </div>
-                <div className="flex flex-wrap gap-1">
-                  {PERMISSION_DEFINITIONS.filter((d) => d.group === 'edit').map((d) => {
-                    const ok = ownAccess.perms[d.key];
-                    return (
-                      <span
-                        key={d.key}
-                        className={`px-2 py-0.5 rounded-full border text-[10px] font-bold ${
-                          ok
-                            ? 'bg-[var(--primary)]/12 border-[var(--primary)]/30 text-[var(--primary)]'
-                            : 'bg-slate-500/8 border-slate-300/60 dark:border-slate-700 text-slate-400 line-through'
-                        }`}
-                      >
-                        {lang === 'bn' ? d.labelBn : d.labelEn}
-                      </span>
-                    );
-                  })}
-                </div>
-              </div>
-            </div>
-          );
-        })()}
-      </section>
-
-      {/* Smart App Updater Card (Compact 1-row, auto-expands when update available) */}
-      <section className="glass-panel rounded-3xl p-2 space-y-2">
-        <button
-          type="button"
-          disabled={checkingUpdate || downloadingUpdate}
-          onClick={handleCheckUpdates}
-          className="w-full p-2 rounded-2xl flex items-center justify-between gap-2.5 cursor-pointer tactile disabled:opacity-70 text-left"
-        >
-          <span className="flex items-center gap-3 min-w-0">
-            <span
-              className={`w-9 h-9 rounded-2xl flex items-center justify-center shrink-0 ${
-                updateInfo?.hasUpdate
-                  ? 'bg-[var(--primary)]/14 text-[var(--primary)]'
-                  : updateInfo && !updateInfo.hasUpdate
-                    ? 'bg-emerald-500/14 text-emerald-600 dark:text-emerald-400'
-                    : 'bg-[var(--primary)]/12 text-[var(--primary)]'
-              }`}
-            >
-              {checkingUpdate ? (
-                <Loader2 className="w-4.5 h-4.5" />
-              ) : updateInfo && !updateInfo.hasUpdate ? (
-                <ShieldCheck className="w-4.5 h-4.5" />
-              ) : (
-                <Smartphone className="w-4.5 h-4.5" />
-              )}
-            </span>
-            <span className="min-w-0">
-              <span className="block text-[13.5px] font-bold text-[var(--text)] truncate">
-                {lang === 'bn' ? 'অ্যাপ আপডেট ও ভার্সন' : 'App Updates & Version'}
-              </span>
-              <span className="block text-[11px] text-[var(--text-soft)] truncate tabular-nums">
-                {checkingUpdate
-                  ? lang === 'bn'
-                    ? 'সর্বশেষ ভার্সন যাচাই করা হচ্ছে...'
-                    : 'Checking latest release...'
-                  : updateInfo?.hasUpdate
-                    ? lang === 'bn'
-                      ? `নতুন আপডেট v${updateInfo.latestVersion} প্রস্তুত (বর্তমান: v${currentVersion})`
-                      : `Update v${updateInfo.latestVersion} available (Current: v${currentVersion})`
-                    : updateInfo && !updateInfo.hasUpdate
-                      ? lang === 'bn'
-                        ? `সর্বশেষ ভার্সনে আছেন · v${currentVersion}`
-                        : `Up to date · v${currentVersion}`
-                      : lang === 'bn'
-                        ? `বর্তমান ভার্সন v${currentVersion} · ট্যাপ করে চেক করুন`
-                        : `Installed v${currentVersion} · Tap to check`}
-              </span>
-            </span>
-          </span>
-
-          <span className="inline-flex items-center gap-1.5 shrink-0">
-            <span
-              className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold tabular-nums ${
-                updateInfo?.hasUpdate
-                  ? 'bg-[var(--primary)]/14 text-[var(--primary)] border border-[var(--primary)]/35'
-                  : updateInfo && !updateInfo.hasUpdate
-                    ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/35'
-                    : 'bg-[var(--primary)]/12 text-[var(--primary)]'
-              }`}
-            >
-              {updateInfo?.hasUpdate
-                ? `New • v${updateInfo.latestVersion}`
-                : `v${currentVersion}`}
-            </span>
-            <ChevronRight className="w-4 h-4 text-[var(--text-soft)]" />
-          </span>
-        </button>
-
-        {updateInfo?.hasUpdate && (
-          <div className="p-3 rounded-2xl glass-sub space-y-2.5">
+        {orgDetailsOpen && (
+          <div className="px-3.5 pb-3.5 pt-3 border-t border-[var(--border-subtle)] space-y-3 bg-[var(--surface-2)]/40">
+            {/* Organization Details & Logo Editor */}
             <div className="flex items-center justify-between gap-2">
-              <div className="min-w-0">
-                <span className="block text-xs font-extrabold text-emerald-700 dark:text-emerald-300 truncate">
-                  {updateInfo.releaseName}
-                </span>
-                <span className="block text-[10.5px] font-semibold text-[var(--text-soft)] tabular-nums">
-                  {lang === 'bn'
-                    ? `ইনস্টলড: v${currentVersion} → নতুন: v${updateInfo.latestVersion}`
-                    : `Installed: v${currentVersion} → New: v${updateInfo.latestVersion}`}
-                </span>
-              </div>
-              {updateInfo.apkSize && (
-                <span className="text-[11px] font-semibold text-[var(--text-soft)] tabular-nums shrink-0">
-                  {(updateInfo.apkSize / (1024 * 1024)).toFixed(1)} MB
-                </span>
+              <span className="text-xs font-bold text-[var(--text)]">
+                {t('company_info')}
+              </span>
+              {isOwner && (
+                <label className="px-3 py-1.5 rounded-xl bg-[var(--surface)] border border-[var(--border)] text-[11px] font-bold text-[var(--text)] inline-flex items-center gap-1.5 cursor-pointer tactile">
+                  <ImagePlus className="w-3.5 h-3.5 text-[var(--primary)]" />
+                  <span>{t('upload_logo')}</span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    onChange={handleLogoUpload}
+                    className="hidden"
+                  />
+                </label>
               )}
             </div>
 
-            {updateInfo.releaseNotes && (
-              <p className="text-[11px] text-[var(--text-soft)] whitespace-pre-line line-clamp-4 m-0">
-                {updateInfo.releaseNotes}
-              </p>
-            )}
-
-            {downloadingUpdate && (
-              <div className="space-y-1">
-                <div className="flex justify-between text-[11px] font-bold text-[var(--primary)] tabular-nums">
-                  <span>{lang === 'bn' ? 'ডাউনলোড হচ্ছে...' : 'Downloading update...'}</span>
-                  <span>{downloadProgress}%</span>
-                </div>
-                <div className="h-2 rounded-full glass-card overflow-hidden">
-                  <div
-                    className="h-full rounded-full bg-[var(--primary)]"
-                    style={{ width: `${Math.max(8, downloadProgress)}%` }}
-                  />
-                </div>
-              </div>
-            )}
-
-            {isNativeApp() && !updateInfo.apkUrl ? (
-              <div className="space-y-2">
-                <p className="text-[11px] font-semibold text-amber-700 dark:text-amber-300 m-0">
-                  {lang === 'bn'
-                    ? 'রিলিজ তৈরি হয়েছে, তবে APK ফাইল এখনো আপলোড হয়নি (GitHub Actions-এ বিল্ড চলতে পারে)। কয়েক মিনিট পর আবার চেক করুন অথবা রিলিজ পেজ দেখুন।'
-                    : 'Release is published, but the APK file is not attached yet (build may still be running). Check again shortly or open the release page.'}
-                </p>
+            <div className="space-y-2">
+              <input
+                type="text"
+                disabled={!isOwner}
+                value={compName}
+                onChange={(e) => setCompName(e.target.value)}
+                placeholder={t('company_name')}
+                className="w-full px-3 py-2 rounded-xl glass-input text-sm text-[var(--text)] disabled:opacity-70"
+              />
+              <input
+                type="text"
+                disabled={!isOwner}
+                value={compAddr}
+                onChange={(e) => setCompAddr(e.target.value)}
+                placeholder={t('company_address')}
+                className="w-full px-3 py-2 rounded-xl glass-input text-xs text-[var(--text)] disabled:opacity-70"
+              />
+              <input
+                type="text"
+                disabled={!isOwner}
+                value={compPhone}
+                onChange={(e) => setCompPhone(e.target.value)}
+                placeholder={t('company_phone')}
+                className="w-full px-3 py-2 rounded-xl glass-input text-xs tabular-nums text-[var(--text)] disabled:opacity-70"
+              />
+              {isOwner && (
                 <button
                   type="button"
-                  onClick={() => openLatestReleaseInBrowser()}
-                  className="w-full py-2.5 rounded-2xl bg-[var(--primary)] hover:bg-[var(--primary-dark)] text-white text-xs font-bold flex items-center justify-center gap-2 cursor-pointer tactile shadow-sm"
+                  disabled={busy}
+                  onClick={saveCompanySettings}
+                  className="w-full py-2.5 rounded-xl bg-[var(--primary)] text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer tactile"
                 >
-                  <ExternalLink className="w-4 h-4" />
-                  <span>
-                    {lang === 'bn' ? 'GitHub Release পেজ দেখুন' : 'View GitHub Release'}
-                  </span>
+                  <Save className="w-4 h-4" />
+                  <span>{t('save_company')}</span>
+                </button>
+              )}
+            </div>
+
+            {/* Logged-in Account & Permissions */}
+            <div className="pt-2.5 border-t border-[var(--border-subtle)] space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="text-xs font-bold text-[var(--text)] truncate">
+                    {staff?.name || user?.email}
+                  </div>
+                  <div className="text-[11px] text-[var(--text-soft)] truncate">{user?.email}</div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    triggerHaptic('light');
+                    setShowMyPerms((prev) => !prev);
+                  }}
+                  className="px-2.5 py-1.5 rounded-xl bg-[var(--surface)] border border-[var(--border)] text-[11px] font-bold text-[var(--primary)] inline-flex items-center gap-1 shrink-0 cursor-pointer tactile"
+                >
+                  <BadgeCheck className="w-3.5 h-3.5" />
+                  <span>{lang === 'bn' ? 'আমার অনুমতি' : 'My Access'}</span>
+                  <ChevronDown className={`w-3 h-3 ${showMyPerms ? 'rotate-180' : ''}`} />
                 </button>
               </div>
-            ) : (
-              <button
-                type="button"
-                disabled={downloadingUpdate}
-                onClick={handleInstallUpdate}
-                className="w-full py-2.5 rounded-2xl bg-[var(--primary)] hover:bg-[var(--primary-dark)] text-white text-xs font-bold flex items-center justify-center gap-2 cursor-pointer tactile shadow-sm disabled:opacity-60"
-              >
-                {downloadingUpdate ? (
-                  <Loader2 className="w-4 h-4" />
-                ) : isNativeApp() ? (
-                  <Download className="w-4 h-4" />
-                ) : (
-                  <RefreshCw className="w-4 h-4" />
-                )}
-                <span>
-                  {downloadingUpdate
-                    ? lang === 'bn'
-                      ? `ডাউনলোড হচ্ছে (${downloadProgress}%)...`
-                      : `Downloading (${downloadProgress}%)...`
-                    : isNativeApp()
-                      ? lang === 'bn'
-                        ? `v${updateInfo.latestVersion} ডাউনলোড ও ইনস্টল করুন`
-                        : `Download & Install v${updateInfo.latestVersion}`
-                      : lang === 'bn'
-                        ? 'এখনই আপডেট ও রিলোড করুন'
-                        : 'Update & Reload Now'}
-                </span>
-              </button>
-            )}
+
+              {showMyPerms && (() => {
+                const allowedView = PERMISSION_DEFINITIONS.filter(
+                  (d) => d.group === 'view' && ownAccess.perms[d.key],
+                );
+                const allowedEdit = PERMISSION_DEFINITIONS.filter(
+                  (d) => d.group === 'edit' && ownAccess.perms[d.key],
+                );
+                return (
+                  <div className="p-2.5 rounded-xl bg-[var(--surface)] border border-[var(--border-subtle)] space-y-2">
+                    <div>
+                      <div className="text-[10.5px] font-bold text-[var(--text-soft)] flex items-center gap-1 mb-1">
+                        <Eye className="w-3 h-3 text-[var(--primary)]" />
+                        <span>
+                          {lang === 'bn'
+                            ? `দেখার অনুমতি (${allowedView.length}/6)`
+                            : `View Access (${allowedView.length}/6)`}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap gap-1">
+                        {PERMISSION_DEFINITIONS.filter((d) => d.group === 'view').map((d) => {
+                          const ok = ownAccess.perms[d.key];
+                          return (
+                            <span
+                              key={d.key}
+                              className={`px-2 py-0.5 rounded-full border text-[10px] font-bold ${
+                                ok
+                                  ? 'bg-emerald-500/12 border-emerald-500/30 text-emerald-700 dark:text-emerald-300'
+                                  : 'bg-slate-500/8 border-slate-300/60 dark:border-slate-700 text-slate-400 line-through'
+                              }`}
+                            >
+                              {lang === 'bn' ? d.labelBn : d.labelEn}
+                            </span>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <div>
+                      <div className="text-[10.5px] font-bold text-[var(--text-soft)] flex items-center gap-1 mb-1">
+                        <Pencil className="w-3 h-3 text-[var(--primary)]" />
+                        <span>
+                          {lang === 'bn'
+                            ? `এডিট ও কন্ট্রোল অনুমতি (${allowedEdit.length}/10)`
+                            : `Edit & Control Access (${allowedEdit.length}/10)`}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap gap-1">
+                        {PERMISSION_DEFINITIONS.filter((d) => d.group === 'edit').map((d) => {
+                          const ok = ownAccess.perms[d.key];
+                          return (
+                            <span
+                              key={d.key}
+                              className={`px-2 py-0.5 rounded-full border text-[10px] font-bold ${
+                                ok
+                                  ? 'bg-[var(--primary)]/12 border-[var(--primary)]/30 text-[var(--primary)]'
+                                  : 'bg-slate-500/8 border-slate-300/60 dark:border-slate-700 text-slate-400 line-through'
+                              }`}
+                            >
+                              {lang === 'bn' ? d.labelBn : d.labelEn}
+                            </span>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
+            </div>
           </div>
         )}
       </section>
 
-      {/* 1. Duty Time & Team Schedule (Collapsible) */}
-      {(() => {
-        const selfMember = staffList.find((m) => m.id === (user?.id || staff?.id)) || staff;
-        const selfSched = resolveStaffDutySchedule(selfMember, settings);
-        const selfEval = evaluateDutyStatus(selfSched, clock);
-        const isOpen = openSection === 'duty';
-
-        return (
-          <section className="glass-panel rounded-3xl overflow-hidden">
-            <button
-              type="button"
-              aria-expanded={isOpen}
-              onClick={() => toggleSection('duty')}
-              className="w-full min-h-[56px] px-3.5 py-2.5 flex items-center justify-between gap-3 cursor-pointer text-left tactile"
-            >
-              <span className="flex items-center gap-3 min-w-0">
-                <span
-                  className={`w-9 h-9 rounded-2xl border flex items-center justify-center shrink-0 ${
-                    selfEval.isOnDuty
-                      ? 'bg-emerald-500/14 border-emerald-500/35'
-                      : 'glass-sub border-[var(--border-subtle)]'
-                  }`}
-                >
-                  <span
-                    className={`w-3 h-3 rounded-full ${
-                      selfEval.isOnDuty
-                        ? 'bg-emerald-500 shadow-[0_0_8px_2px_rgba(16,185,129,0.55)]'
-                        : 'bg-slate-400 dark:bg-slate-500'
-                    }`}
-                  />
-                </span>
-                <span className="min-w-0">
-                  <span className="block text-[13.5px] font-bold text-[var(--text)] truncate">
-                    {lang === 'bn' ? 'ডিউটি টাইম ও টিম শিডিউল' : 'Duty Time & Team Schedule'}
-                  </span>
-                  <span className="block text-[11px] text-[var(--text-soft)] tabular-nums truncate">
-                    {selfSched.enabled ? `${formatDutyWindow(selfSched, lang)} · ` : ''}
-                    {getDutySummaryText(selfEval, lang)}
-                  </span>
-                </span>
-              </span>
-
-              <ChevronDown
-                className={`w-4 h-4 text-[var(--text-soft)] shrink-0 ${
-                  isOpen ? 'rotate-180 text-[var(--primary)]' : ''
-                }`}
-              />
-            </button>
-
-            {isOpen && (
-              <div className="px-3.5 pb-3.5 pt-2.5 border-t border-[var(--border-subtle)] space-y-3">
-                <div className="flex items-center justify-between gap-2 p-2.5 rounded-2xl glass-sub">
-                  <div className="min-w-0">
-                    <div className="text-xs font-bold text-[var(--text)]">
-                      {lang === 'bn' ? 'আপনার নিজের ডিউটি' : 'Your Duty Schedule'}
-                    </div>
-                    <div className="text-[11px] text-[var(--text-soft)] tabular-nums truncate">
-                      {getDutySummaryText(selfEval, lang)}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      triggerHaptic('light');
-                      setDutyModalOpen(true);
-                    }}
-                    className="px-3 py-2 rounded-2xl bg-[var(--primary)]/12 text-[var(--primary)] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer tactile shrink-0"
-                  >
-                    <Clock className="w-3.5 h-3.5" />
-                    <span>{lang === 'bn' ? 'সেট / পরিবর্তন' : 'Manage'}</span>
-                  </button>
-                </div>
-
-            {canManageDuty && staffList.length > 0 && (() => {
-              const adminEmailMap = new Map(
-                (teamAdminList || []).map((m) => [m.id, m]),
-              );
-              const rawMerged = staffList.map((m) => ({
-                ...m,
-                email: adminEmailMap.get(m.id)?.email || m.email || null,
-                created_at: adminEmailMap.get(m.id)?.created_at || m.created_at,
-              }));
-              const sortedEvals = sortTeamEvaluationsSmart(
-                rawMerged.map((member) => {
-                  const sched = resolveStaffDutySchedule(member, settings);
-                  const ev = evaluateDutyStatus(sched, clock);
-                  return { member, sched, ev };
-                }),
-                settings,
-                isOwner,
-              );
-              const mergedTeam = sortedEvals.map((x) => x.member);
-              const nameCounts = new Map<string, number>();
-              for (const m of mergedTeam) {
-                const key = (m.name || '').trim().toLowerCase();
-                nameCounts.set(key, (nameCounts.get(key) || 0) + 1);
-              }
-              const hasDuplicateNames = Array.from(nameCounts.values()).some((c) => c > 1);
-
-              return (
-              <div className="pt-2.5 border-t border-dashed border-[var(--border-subtle)] space-y-2">
-                <div className="flex items-center justify-between text-[11.5px] font-bold text-[var(--text-soft)]">
-                  <span className="inline-flex items-center gap-1.5">
-                    <Users className="w-3.5 h-3.5 text-[var(--primary)]" />
-                    <span>
-                      {isOwner
-                        ? lang === 'bn'
-                          ? 'টিম পদবী, অনুমতি ও ডিউটি'
-                          : 'Team Positions, Access & Duty'
-                        : lang === 'bn'
-                          ? 'টিম ডিউটি শিডিউল'
-                          : 'Team Duty Schedule'}
-                    </span>
-                  </span>
-                  <span className="tabular-nums text-[10.5px]">
-                    {mergedTeam.length} {lang === 'bn' ? 'জন' : 'members'}
-                  </span>
-                </div>
-
-                {isOwner && hasDuplicateNames && (
-                  <div className="p-2.5 rounded-2xl bg-amber-500/12 border border-amber-500/35 text-[11px] text-amber-900 dark:text-amber-200 flex items-start gap-2">
-                    <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
-                    <span>
-                      {lang === 'bn'
-                        ? 'একই নামে একাধিক অ্যাকাউন্ট আছে। পুরাতন ডুপ্লিকেট অ্যাকাউন্টের পাশে ডিলিট বাটনে চেপে সব পুরাতন অর্ডার আসল অ্যাকাউন্টে মার্জ করে সরিয়ে ফেলতে পারেন।'
-                        : 'Duplicate team names detected. Tap the delete icon on any old duplicate account to merge its orders into the active account and remove it.'}
-                    </span>
-                  </div>
-                )}
-
-                <div className="space-y-1.5">
-                  {sortedEvals.map(({ member, sched, ev }) => {
-                    const memberProf = resolveStaffProfile(member, settings);
-                    const isEditingMember = editingStaffDutyId === member.id;
-                    const isRemovingMember = removingStaffId === member.id;
-                    const isSelf = member.id === user?.id;
-                    const isDuplicateName = (nameCounts.get((member.name || '').trim().toLowerCase()) || 0) > 1;
-                    const otherMembers = mergedTeam.filter((x) => x.id !== member.id);
-
-                    const openMemberEditor = (tab: 'access' | 'duty') => {
-                      triggerHaptic('light');
-                      setRemovingStaffId(null);
-                      if (isEditingMember && (!isOwner || memberEditorTab === tab)) {
-                        setEditingStaffDutyId(null);
-                      } else {
-                        setEditingStaffDutyId(member.id);
-                        setMemberEditorTab(isOwner ? tab : 'duty');
-                        setStaffDutyDraft(normalizeDutySchedule(sched));
-                        setAccessPresetDraft(memberProf.presetId);
-                        setAccessTitleDraft(member.position || '');
-                        setAccessPermsDraft(memberProf.permissions);
-                      }
-                    };
-
-                    return (
-                      <div key={member.id} className="rounded-2xl glass-sub p-2.5 space-y-2">
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="flex items-center gap-2 min-w-0">
-                            <span
-                              className={`w-2.5 h-2.5 rounded-full shrink-0 ${
-                                ev.isOnDuty
-                                  ? 'bg-emerald-500 shadow-[0_0_8px_2px_rgba(16,185,129,0.6)]'
-                                  : 'bg-slate-400 dark:bg-slate-500'
-                              }`}
-                            />
-                            <div className="min-w-0">
-                              <div className="text-xs font-bold text-[var(--text)] flex items-center gap-1.5 flex-wrap">
-                                <span className="truncate">{member.name}</span>
-                                {isOwner && (
-                                  <span
-                                    className={`px-1.5 py-0.2 rounded-full border text-[9.5px] font-bold shrink-0 ${memberProf.badgeClass}`}
-                                  >
-                                    {lang === 'bn' ? memberProf.positionLabelBn : memberProf.positionLabelEn}
-                                  </span>
-                                )}
-                                {isSelf && (
-                                  <span className="text-[10px] font-extrabold text-[var(--primary)] shrink-0">
-                                    · {lang === 'bn' ? 'আপনি' : 'You'}
-                                  </span>
-                                )}
-                              </div>
-                              {(member.email || isDuplicateName) && (
-                                <div className="text-[10px] font-semibold text-[var(--text-soft)] tabular-nums truncate">
-                                  {member.email
-                                    ? member.email
-                                    : `${member.created_at ? formatDateShort(member.created_at, lang) : ''} · ID: ${member.id.slice(0, 6)}`}
-                                </div>
-                              )}
-                              <div className="text-[10.5px] text-[var(--text-soft)] tabular-nums truncate flex items-center gap-1.5">
-                                <span className="truncate">
-                                  {sched.enabled
-                                    ? `${formatDutyWindow(sched, lang)} · ${getDutySummaryText(ev, lang)}`
-                                    : getDutySummaryText(ev, lang)}
-                                </span>
-                                {sched.enabled && getDutySlots(sched).length > 1 && (
-                                  <span className="px-1.5 py-0.2 rounded-md bg-[var(--primary)]/12 text-[var(--primary)] text-[9.5px] font-extrabold shrink-0">
-                                    {getDutySlots(sched).length}×
-                                  </span>
-                                )}
-                              </div>
-                            </div>
-                          </div>
-
-                          <div className="flex items-center gap-1 shrink-0">
-                            {isOwner && member.role !== 'owner' && (
-                              <button
-                                type="button"
-                                onClick={() => openMemberEditor('access')}
-                                className={`px-2 py-1 rounded-xl text-[10.5px] font-bold cursor-pointer tactile shrink-0 ${
-                                  isEditingMember && memberEditorTab === 'access'
-                                    ? 'bg-[var(--primary)] text-white'
-                                    : 'glass-card text-[var(--primary)]'
-                                }`}
-                              >
-                                {lang === 'bn' ? 'পদবী ও অনুমতি' : 'Access'}
-                              </button>
-                            )}
-
-                            <button
-                              type="button"
-                              onClick={() => openMemberEditor('duty')}
-                              className={`px-2 py-1 rounded-xl text-[10.5px] font-bold cursor-pointer tactile shrink-0 ${
-                                isEditingMember && memberEditorTab === 'duty'
-                                  ? 'bg-[var(--primary)] text-white'
-                                  : 'glass-card text-[var(--text)]'
-                              }`}
-                            >
-                              {isEditingMember && memberEditorTab === 'duty'
-                                ? t('cancel')
-                                : lang === 'bn'
-                                  ? 'শিফট'
-                                  : 'Shift'}
-                            </button>
-
-                            {isOwner && !isSelf && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  triggerHaptic('warning');
-                                  setEditingStaffDutyId(null);
-                                  if (isRemovingMember) {
-                                    setRemovingStaffId(null);
-                                  } else {
-                                    const sameNameMatch = otherMembers.find(
-                                      (x) =>
-                                        (x.name || '').trim().toLowerCase() ===
-                                        (member.name || '').trim().toLowerCase(),
-                                    );
-                                    setRemovingStaffId(member.id);
-                                    setMergeTargetStaffId(sameNameMatch?.id || otherMembers[0]?.id || '');
-                                  }
-                                }}
-                                title={lang === 'bn' ? 'ডুপ্লিকেট সরান / মার্জ' : 'Merge & Remove'}
-                                aria-label={lang === 'bn' ? 'ডুপ্লিকেট সরান' : 'Remove member'}
-                                className={`w-7 h-7 rounded-xl flex items-center justify-center cursor-pointer tactile shrink-0 ${
-                                  isRemovingMember
-                                    ? 'bg-red-600 text-white'
-                                    : isDuplicateName
-                                      ? 'bg-red-500/15 text-[var(--danger)] border border-red-500/30'
-                                      : 'bg-red-500/10 text-[var(--danger)]'
-                                }`}
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            )}
-                          </div>
-                        </div>
-
-                        {isOwner && isRemovingMember && !isSelf && (
-                          <div className="p-2.5 rounded-xl bg-red-500/8 border border-red-500/30 space-y-2">
-                            <div className="text-[11px] font-bold text-[var(--danger)] flex items-center gap-1.5">
-                              <GitMerge className="w-3.5 h-3.5 shrink-0" />
-                              <span>
-                                {lang === 'bn'
-                                  ? `${member.name}-এর এই ডুপ্লিকেট অ্যাকাউন্টটি সরাবেন?`
-                                  : `Remove this ${member.name} account?`}
-                              </span>
-                            </div>
-
-                            {otherMembers.length > 0 && (
-                              <div className="space-y-1">
-                                <label className="block text-[10.5px] font-semibold text-[var(--text-soft)]">
-                                  {lang === 'bn'
-                                    ? 'পুরাতন অর্ডারগুলো কোন অ্যাকাউন্টে মার্জ হবে:'
-                                    : 'Transfer existing orders to:'}
-                                </label>
-                                <select
-                                  value={mergeTargetStaffId}
-                                  onChange={(e) => setMergeTargetStaffId(e.target.value)}
-                                  className="w-full px-2.5 py-1.5 rounded-xl glass-input text-xs font-bold text-[var(--text)]"
-                                >
-                                  {otherMembers.map((opt) => (
-                                    <option key={opt.id} value={opt.id}>
-                                      {opt.name} ({opt.role === 'owner' ? 'Owner' : 'Staff'})
-                                      {opt.email ? ` · ${opt.email}` : ` · ${opt.id.slice(0, 6)}`}
-                                    </option>
-                                  ))}
-                                </select>
-                              </div>
-                            )}
-
-                            <div className="flex items-center gap-1.5">
-                              <button
-                                type="button"
-                                disabled={mergeRemoveStaff.isPending}
-                                onClick={() => {
-                                  triggerHaptic('warning');
-                                  mergeRemoveStaff.mutate(
-                                    {
-                                      removeId: member.id,
-                                      keepId: mergeTargetStaffId || null,
-                                    },
-                                    {
-                                      onSuccess: () => {
-                                        setRemovingStaffId(null);
-                                        triggerHaptic('success');
-                                        showToast(
-                                          lang === 'bn'
-                                            ? 'অর্ডার মার্জ করে ডুপ্লিকেট অ্যাকাউন্ট সরানো হয়েছে'
-                                            : 'Orders merged and duplicate account removed',
-                                        );
-                                      },
-                                      onError: (err) =>
-                                        showToast((err as Error).message, { variant: 'error' }),
-                                    },
-                                  );
-                                }}
-                                className="flex-1 py-2 rounded-xl bg-red-600 text-white text-[11px] font-bold cursor-pointer tactile disabled:opacity-60"
-                              >
-                                {mergeRemoveStaff.isPending
-                                  ? '...'
-                                  : lang === 'bn'
-                                    ? 'মার্জ করে ডিলিট করুন'
-                                    : 'Merge & Remove'}
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setRemovingStaffId(null)}
-                                className="px-3 py-2 rounded-xl glass-card text-[11px] font-bold text-[var(--text-soft)] cursor-pointer tactile"
-                              >
-                                {t('cancel')}
-                              </button>
-                            </div>
-                          </div>
-                        )}
-
-                        {isEditingMember && isOwner && memberEditorTab === 'access' && (
-                          <div className="p-2.5 rounded-xl glass-card border border-[var(--primary)]/25 space-y-3">
-                            {member.role === 'owner' ? (
-                              <div className="p-2.5 rounded-xl bg-indigo-500/10 border border-indigo-500/30 text-xs font-bold text-indigo-700 dark:text-indigo-300">
-                                {lang === 'bn'
-                                  ? 'ওনার অ্যাকাউন্টে সবকিছু দেখা ও এডিট করার পূর্ণ অনুমতি সবসময় সক্রিয় থাকে।'
-                                  : 'Owner account always has full view & edit access across the app.'}
-                              </div>
-                            ) : (
-                              <>
-                                {/* Position Presets */}
-                                <div className="space-y-1.5">
-                                  <div className="text-[10.5px] font-bold text-[var(--text-soft)]">
-                                    {lang === 'bn'
-                                      ? 'পদবী ও রোল প্রিসেট বেছে নিন:'
-                                      : 'Choose Position Preset:'}
-                                  </div>
-                                  <div className="flex flex-wrap gap-1.5">
-                                    {ASSIGNABLE_PRESET_IDS.map((pid) => {
-                                      const def = POSITION_PRESETS[pid];
-                                      const active = accessPresetDraft === pid;
-                                      return (
-                                        <button
-                                          key={pid}
-                                          type="button"
-                                          onClick={() => {
-                                            triggerHaptic('light');
-                                            setAccessPresetDraft(pid);
-                                            setAccessPermsDraft(getDefaultPermissionsForPreset(pid));
-                                          }}
-                                          className={`px-2.5 py-1 rounded-xl border text-[11px] font-bold cursor-pointer tactile ${
-                                            active
-                                              ? 'bg-[var(--primary)] text-white border-[var(--primary)] shadow-xs'
-                                              : 'glass-sub border-[var(--border-subtle)] text-[var(--text)]'
-                                          }`}
-                                        >
-                                          {lang === 'bn' ? def.labelBn : def.labelEn}
-                                        </button>
-                                      );
-                                    })}
-                                  </div>
-                                </div>
-
-                                {/* Custom Position Title */}
-                                <div className="space-y-1">
-                                  <label className="block text-[10.5px] font-bold text-[var(--text-soft)]">
-                                    {lang === 'bn'
-                                      ? 'কাস্টম পদবীর নাম (ঐচ্ছিক)'
-                                      : 'Custom Position Title (Optional)'}
-                                  </label>
-                                  <input
-                                    type="text"
-                                    value={accessTitleDraft}
-                                    onChange={(e) => setAccessTitleDraft(e.target.value)}
-                                    placeholder={
-                                      lang === 'bn'
-                                        ? POSITION_PRESETS[accessPresetDraft]?.labelBn
-                                        : POSITION_PRESETS[accessPresetDraft]?.labelEn
-                                    }
-                                    className="w-full px-3 py-1.5 rounded-xl glass-input text-xs font-bold text-[var(--text)]"
-                                  />
-                                </div>
-
-                                {/* View Permissions */}
-                                <div className="space-y-1.5">
-                                  <div className="text-[11px] font-extrabold text-[var(--text)] flex items-center gap-1.5">
-                                    <Eye className="w-3.5 h-3.5 text-[var(--primary)]" />
-                                    <span>
-                                      {lang === 'bn'
-                                        ? 'কে কী দেখতে পারবে (View)'
-                                        : 'What They Can View'}
-                                    </span>
-                                  </div>
-                                  <div className="space-y-1">
-                                    {PERMISSION_DEFINITIONS.filter((d) => d.group === 'view').map((def) => {
-                                      const enabled = Boolean(accessPermsDraft[def.key]);
-                                      return (
-                                        <label
-                                          key={def.key}
-                                          className={`flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl border cursor-pointer ${
-                                            enabled
-                                              ? 'bg-emerald-500/8 border-emerald-500/30'
-                                              : 'glass-sub border-[var(--border-subtle)] opacity-85'
-                                          }`}
-                                        >
-                                          <span className="min-w-0">
-                                            <span className="block text-[11.5px] font-bold text-[var(--text)]">
-                                              {lang === 'bn' ? def.labelBn : def.labelEn}
-                                            </span>
-                                            <span className="block text-[10px] text-[var(--text-soft)] leading-tight">
-                                              {lang === 'bn' ? def.hintBn : def.hintEn}
-                                            </span>
-                                          </span>
-                                          <input
-                                            type="checkbox"
-                                            checked={enabled}
-                                            onChange={(e) => {
-                                              triggerHaptic('light');
-                                              const checked = e.target.checked;
-                                              setAccessPermsDraft((prev) =>
-                                                normalizePermissions(accessPresetDraft, {
-                                                  ...prev,
-                                                  [def.key]: checked,
-                                                }),
-                                              );
-                                            }}
-                                            className="w-4 h-4 accent-emerald-600 shrink-0"
-                                          />
-                                        </label>
-                                      );
-                                    })}
-                                  </div>
-                                </div>
-
-                                {/* Edit & Action Permissions */}
-                                <div className="space-y-1.5">
-                                  <div className="text-[11px] font-extrabold text-[var(--text)] flex items-center gap-1.5">
-                                    <Pencil className="w-3.5 h-3.5 text-[var(--primary)]" />
-                                    <span>
-                                      {lang === 'bn'
-                                        ? 'কে কী এডিট ও নিয়ন্ত্রণ করতে পারবে (Edit)'
-                                        : 'What They Can Edit & Control'}
-                                    </span>
-                                  </div>
-                                  <div className="space-y-1">
-                                    {PERMISSION_DEFINITIONS.filter((d) => d.group === 'edit').map((def) => {
-                                      const enabled = Boolean(accessPermsDraft[def.key]);
-                                      return (
-                                        <label
-                                          key={def.key}
-                                          className={`flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl border cursor-pointer ${
-                                            enabled
-                                              ? 'bg-[var(--primary)]/8 border-[var(--primary)]/30'
-                                              : 'glass-sub border-[var(--border-subtle)] opacity-85'
-                                          }`}
-                                        >
-                                          <span className="min-w-0">
-                                            <span className="block text-[11.5px] font-bold text-[var(--text)]">
-                                              {lang === 'bn' ? def.labelBn : def.labelEn}
-                                            </span>
-                                            <span className="block text-[10px] text-[var(--text-soft)] leading-tight">
-                                              {lang === 'bn' ? def.hintBn : def.hintEn}
-                                            </span>
-                                          </span>
-                                          <input
-                                            type="checkbox"
-                                            checked={enabled}
-                                            onChange={(e) => {
-                                              triggerHaptic('light');
-                                              const checked = e.target.checked;
-                                              setAccessPermsDraft((prev) =>
-                                                normalizePermissions(accessPresetDraft, {
-                                                  ...prev,
-                                                  [def.key]: checked,
-                                                }),
-                                              );
-                                            }}
-                                            className="w-4 h-4 accent-[var(--primary)] shrink-0"
-                                          />
-                                        </label>
-                                      );
-                                    })}
-                                  </div>
-                                </div>
-
-                                <div className="flex items-center gap-2 pt-1">
-                                  <button
-                                    type="button"
-                                    disabled={updateStaffAccess.isPending}
-                                    onClick={() => {
-                                      triggerHaptic('success');
-                                      updateStaffAccess.mutate(
-                                        {
-                                          staffId: member.id,
-                                          position: accessTitleDraft.trim() || null,
-                                          positionPreset: accessPresetDraft,
-                                          permissions: accessPermsDraft,
-                                        },
-                                        {
-                                          onSuccess: () => {
-                                            setEditingStaffDutyId(null);
-                                            showToast(
-                                              lang === 'bn'
-                                                ? `${member.name}-এর পদবী ও অনুমতি সেভ হয়েছে`
-                                                : `Updated position & access for ${member.name}`,
-                                            );
-                                          },
-                                          onError: (err) =>
-                                            showToast((err as Error).message, { variant: 'error' }),
-                                        },
-                                      );
-                                    }}
-                                    className="flex-1 py-2 rounded-xl bg-[var(--primary)] text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer tactile disabled:opacity-60"
-                                  >
-                                    <Save className="w-3.5 h-3.5" />
-                                    <span>
-                                      {lang === 'bn' ? 'পদবী ও অনুমতি সেভ করুন' : 'Save Access'}
-                                    </span>
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => setEditingStaffDutyId(null)}
-                                    className="px-3 py-2 rounded-xl glass-sub text-xs font-bold text-[var(--text-soft)] cursor-pointer"
-                                  >
-                                    {t('cancel')}
-                                  </button>
-                                </div>
-                              </>
-                            )}
-                          </div>
-                        )}
-
-                        {isEditingMember && memberEditorTab === 'duty' && (() => {
-                          const memberDraftSlots = getDutySlots(staffDutyDraft);
-                          const memberTotalMins = getTotalDutyMinutes(memberDraftSlots);
-                          const applyMemberSlots = (nextSlots: DutySlot[]) => {
-                            const safe =
-                              nextSlots.length > 0
-                                ? nextSlots.slice(0, 6)
-                                : [{ startTime: '08:00', endTime: '15:00' }];
-                            setStaffDutyDraft((prev) => ({
-                              ...prev,
-                              enabled: true,
-                              manualMode: 'auto',
-                              startTime: safe[0].startTime,
-                              endTime: safe[0].endTime,
-                              slots: safe,
-                            }));
-                          };
-                          return (
-                            <div className="p-2.5 rounded-xl glass-card border border-[var(--primary)]/25 space-y-2.5">
-                              <div className="grid grid-cols-3 gap-1 p-1 rounded-xl glass-sub">
-                                {(
-                                  [
-                                    ['auto', lang === 'bn' ? 'অটো' : 'Auto'],
-                                    ['on', lang === 'bn' ? 'অন' : 'Force ON'],
-                                    ['off', lang === 'bn' ? 'অফ' : 'Force OFF'],
-                                  ] as Array<[DutyManualMode, string]>
-                                ).map(([m, label]) => (
-                                  <button
-                                    key={m}
-                                    type="button"
-                                    onClick={() =>
-                                      setStaffDutyDraft((prev) => ({
-                                        ...prev,
-                                        enabled: true,
-                                        manualMode: m,
-                                      }))
-                                    }
-                                    className={`py-1.5 rounded-lg text-[11px] font-bold cursor-pointer tactile ${
-                                      staffDutyDraft.manualMode === m
-                                        ? m === 'on'
-                                          ? 'bg-emerald-600 text-white'
-                                          : m === 'off'
-                                            ? 'bg-slate-600 text-white'
-                                            : 'bg-[var(--primary)] text-white'
-                                        : 'text-[var(--text-soft)]'
-                                    }`}
-                                  >
-                                    {label}
-                                  </button>
-                                ))}
-                              </div>
-
-                              <div className="flex items-center justify-between gap-2">
-                                <span className="text-[10.5px] font-bold text-[var(--text-soft)]">
-                                  {lang === 'bn'
-                                    ? 'শিফট ট্যাপ করে যোগ/বাদ দিন:'
-                                    : 'Tap to toggle split shifts:'}
-                                </span>
-                                <span className="px-2 py-0.5 rounded-full bg-[var(--primary)]/12 text-[var(--primary)] text-[10px] font-extrabold tabular-nums">
-                                  {memberDraftSlots.length} {lang === 'bn' ? 'শিফট' : 'shifts'} ·{' '}
-                                  {formatDurationShort(memberTotalMins, lang)}
-                                </span>
-                              </div>
-
-                              <div className="flex flex-wrap gap-1">
-                                {DUTY_PRESETS.map((p) => {
-                                  const isPresetActive = memberDraftSlots.some(
-                                    (s) => s.startTime === p.startTime && s.endTime === p.endTime,
-                                  );
-                                  return (
-                                    <button
-                                      key={p.id}
-                                      type="button"
-                                      onClick={() => {
-                                        triggerHaptic('light');
-                                        const idx = memberDraftSlots.findIndex(
-                                          (s) => s.startTime === p.startTime && s.endTime === p.endTime,
-                                        );
-                                        if (idx >= 0) {
-                                          if (memberDraftSlots.length > 1) {
-                                            applyMemberSlots(
-                                              memberDraftSlots.filter((_, i) => i !== idx),
-                                            );
-                                          }
-                                          return;
-                                        }
-                                        const isUntouchedDefault =
-                                          !staffDutyDraft.enabled &&
-                                          memberDraftSlots.length === 1 &&
-                                          memberDraftSlots[0].startTime === '10:00' &&
-                                          memberDraftSlots[0].endTime === '22:00' &&
-                                          p.id !== 'full_day';
-                                        if (isUntouchedDefault || p.id === 'full_day') {
-                                          applyMemberSlots([
-                                            { startTime: p.startTime, endTime: p.endTime },
-                                          ]);
-                                        } else if (memberDraftSlots.length < 6) {
-                                          applyMemberSlots([
-                                            ...memberDraftSlots,
-                                            { startTime: p.startTime, endTime: p.endTime },
-                                          ]);
-                                        }
-                                      }}
-                                      className={`px-2 py-0.5 rounded-lg border text-[10.5px] font-bold inline-flex items-center gap-1 cursor-pointer tactile ${
-                                        isPresetActive
-                                          ? 'bg-[var(--primary)] text-white border-[var(--primary)] shadow-xs'
-                                          : 'bg-white/85 dark:bg-slate-800/75 border-slate-200/90 dark:border-slate-700/80 text-[var(--text)]'
-                                      }`}
-                                    >
-                                      {isPresetActive && <Check className="w-2.5 h-2.5 stroke-[3]" />}
-                                      <span>{lang === 'bn' ? p.labelBn : p.labelEn}</span>
-                                    </button>
-                                  );
-                                })}
-                              </div>
-
-                              <div className="space-y-1.5">
-                                {memberDraftSlots.map((slot, sIdx) => (
-                                  <div
-                                    key={`${sIdx}-${slot.startTime}-${slot.endTime}`}
-                                    className="p-2 rounded-xl glass-sub space-y-1.5"
-                                  >
-                                    <div className="flex items-center justify-between gap-2">
-                                      <span className="text-[10.5px] font-extrabold text-[var(--text)] tabular-nums">
-                                        {lang === 'bn' ? `শিফট ${sIdx + 1}` : `Shift ${sIdx + 1}`} ·{' '}
-                                        <span className="font-semibold text-[var(--text-soft)]">
-                                          {formatSlotWindow(slot, lang)} (
-                                          {formatDurationShort(getSlotDurationMinutes(slot), lang)})
-                                        </span>
-                                      </span>
-                                      {memberDraftSlots.length > 1 && (
-                                        <button
-                                          type="button"
-                                          onClick={() => {
-                                            triggerHaptic('warning');
-                                            applyMemberSlots(
-                                              memberDraftSlots.filter((_, i) => i !== sIdx),
-                                            );
-                                          }}
-                                          aria-label={lang === 'bn' ? 'শিফট মুছুন' : 'Remove shift'}
-                                          className="w-6 h-6 rounded-lg bg-red-500/12 text-[var(--danger)] flex items-center justify-center cursor-pointer tactile shrink-0"
-                                        >
-                                          <Trash2 className="w-3 h-3" />
-                                        </button>
-                                      )}
-                                    </div>
-                                    <div className="grid grid-cols-2 gap-2">
-                                      <input
-                                        type="time"
-                                        value={slot.startTime}
-                                        onChange={(e) => {
-                                          const next = memberDraftSlots.map((it, i) =>
-                                            i === sIdx
-                                              ? { ...it, startTime: e.target.value || '08:00' }
-                                              : it,
-                                          );
-                                          applyMemberSlots(next);
-                                        }}
-                                        className="px-2.5 py-1.5 rounded-xl glass-input text-xs font-bold tabular-nums"
-                                      />
-                                      <input
-                                        type="time"
-                                        value={slot.endTime}
-                                        onChange={(e) => {
-                                          const next = memberDraftSlots.map((it, i) =>
-                                            i === sIdx
-                                              ? { ...it, endTime: e.target.value || '15:00' }
-                                              : it,
-                                          );
-                                          applyMemberSlots(next);
-                                        }}
-                                        className="px-2.5 py-1.5 rounded-xl glass-input text-xs font-bold tabular-nums"
-                                      />
-                                    </div>
-                                  </div>
-                                ))}
-
-                                {memberDraftSlots.length < 6 && (
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      triggerHaptic('light');
-                                      const last = memberDraftSlots[memberDraftSlots.length - 1];
-                                      const nextStart =
-                                        last?.endTime === '15:00'
-                                          ? '18:00'
-                                          : last?.endTime === '18:00'
-                                            ? '21:00'
-                                            : '18:00';
-                                      const nextEnd =
-                                        nextStart === '18:00'
-                                          ? '21:00'
-                                          : nextStart === '21:00'
-                                            ? '00:00'
-                                            : '21:00';
-                                      applyMemberSlots([
-                                        ...memberDraftSlots,
-                                        { startTime: nextStart, endTime: nextEnd },
-                                      ]);
-                                    }}
-                                    className="w-full py-1.5 rounded-xl border border-dashed border-[var(--primary)]/45 bg-[var(--primary)]/6 hover:bg-[var(--primary)]/12 text-[var(--primary)] text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer tactile"
-                                  >
-                                    <Plus className="w-3.5 h-3.5" />
-                                    <span>
-                                      {lang === 'bn' ? 'আরেকটি শিফট যোগ করুন' : 'Add Another Shift'}
-                                    </span>
-                                  </button>
-                                )}
-                              </div>
-
-                              <div className="flex flex-wrap gap-1">
-                                {WEEKDAYS.map((wd) => {
-                                  const isOff = (staffDutyDraft.offDays || []).includes(wd.day);
-                                  return (
-                                    <button
-                                      key={wd.day}
-                                      type="button"
-                                      onClick={() => {
-                                        const s = new Set(staffDutyDraft.offDays || []);
-                                        if (s.has(wd.day)) s.delete(wd.day);
-                                        else s.add(wd.day);
-                                        setStaffDutyDraft((prev) => ({
-                                          ...prev,
-                                          offDays: Array.from(s),
-                                        }));
-                                      }}
-                                      className={`px-2 py-0.5 rounded-lg border text-[10px] font-bold cursor-pointer ${
-                                        isOff
-                                          ? 'bg-rose-500/16 border-rose-500/40 text-rose-700 dark:text-rose-300'
-                                          : 'glass-sub border-[var(--border-subtle)] text-[var(--text-soft)]'
-                                      }`}
-                                    >
-                                      {lang === 'bn' ? wd.bn : wd.en}
-                                    </button>
-                                  );
-                                })}
-                              </div>
-
-                              <button
-                                type="button"
-                                disabled={updateDuty.isPending}
-                                onClick={() => {
-                                  triggerHaptic('success');
-                                  const clean = normalizeDutySchedule({
-                                    ...staffDutyDraft,
-                                    enabled: true,
-                                  });
-                                  updateDuty.mutate(
-                                    {
-                                      staffId: member.id,
-                                      schedule: clean,
-                                    },
-                                    {
-                                      onSuccess: () => {
-                                        setEditingStaffDutyId(null);
-                                        showToast(
-                                          lang === 'bn'
-                                            ? `${member.name}-এর ডিউটি টাইম সেভ হয়েছে`
-                                            : `Saved duty schedule for ${member.name}`,
-                                        );
-                                      },
-                                      onError: (err) =>
-                                        showToast((err as Error).message, { variant: 'error' }),
-                                    },
-                                  );
-                                }}
-                                className="w-full py-2 rounded-xl bg-[var(--primary)] text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer tactile"
-                              >
-                                <Save className="w-3.5 h-3.5" />
-                                <span>{t('save')}</span>
-                              </button>
-                            </div>
-                          );
-                        })()}
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-              );
-            })()}
-              </div>
-            )}
-          </section>
-        );
-      })()}
-
-      {/* 2. Theme, Language, Haptics & Install (Collapsible) */}
-      <section className="glass-panel rounded-3xl overflow-hidden">
+      {/* 2. Preferences Group (Clean List Rows: Dark Mode, Language, Sound, Haptics, Install) */}
+      <section className="bg-[var(--surface)] border border-[var(--border)] rounded-2xl divide-y divide-[var(--border-subtle)] overflow-hidden">
+        {/* Dark Mode Switch */}
         <button
           type="button"
-          aria-expanded={openSection === 'appearance'}
-          onClick={() => toggleSection('appearance')}
-          className="w-full min-h-[56px] px-3.5 py-2.5 flex items-center justify-between gap-3 cursor-pointer text-left tactile"
+          role="switch"
+          aria-checked={theme === 'dark'}
+          onClick={() => {
+            triggerHaptic('light');
+            toggleTheme();
+          }}
+          className="w-full min-h-[52px] px-3.5 py-2.5 flex items-center justify-between gap-3 cursor-pointer text-left"
         >
           <span className="flex items-center gap-3 min-w-0">
-            <span className="w-9 h-9 rounded-2xl bg-[var(--primary)]/12 text-[var(--primary)] flex items-center justify-center shrink-0">
-              <Palette className="w-4.5 h-4.5" />
+            <span className="w-8 h-8 rounded-xl bg-[var(--surface-2)] text-[var(--primary)] flex items-center justify-center shrink-0">
+              {theme === 'dark' ? <Moon className="w-4 h-4" /> : <Sun className="w-4 h-4" />}
             </span>
             <span className="min-w-0">
-              <span className="block text-[13.5px] font-bold text-[var(--text)] truncate">
-                {t('theme_design')}
+              <span className="block text-[13.5px] font-bold text-[var(--text)]">
+                {lang === 'bn' ? 'ডার্ক মোড' : 'Dark Mode'}
               </span>
-              <span className="block text-[11px] text-[var(--text-soft)] truncate">
-                {lang === 'bn' ? activeThemeObj.nameBn : activeThemeObj.nameEn} ·{' '}
-                {lang === 'bn' ? 'বাংলা' : 'EN'} ·{' '}
-                {soundEnabled
-                  ? lang === 'bn'
-                    ? 'সাউন্ড চালু'
-                    : 'Sound ON'
-                  : lang === 'bn'
-                    ? 'সাউন্ড বন্ধ'
-                    : 'Sound OFF'}
+              <span className="block text-[11px] text-[var(--text-soft)]">
+                {theme === 'dark' ? t('dark_status') : t('light_status')}
               </span>
             </span>
           </span>
-          <span className="flex items-center gap-2 shrink-0">
-            <span
-              aria-hidden="true"
-              className="w-5 h-5 rounded-full border border-white/80 shadow-xs"
-              style={{
-                background:
-                  activeThemeObj.id === 'crystal-glass'
-                    ? 'linear-gradient(135deg, #7dd3fc 0%, #c4b5fd 52%, #a7f3d0 100%)'
-                    : activeThemeObj.id === 'crystal-dark'
-                      ? 'linear-gradient(135deg, #0f172a 0%, #0284c7 55%, #7c3aed 100%)'
-                      : `linear-gradient(135deg, ${activeThemeObj.primary}, ${activeThemeObj.accent})`,
-              }}
-            />
-            <ChevronDown
-              className={`w-4 h-4 text-[var(--text-soft)] shrink-0 ${
-                openSection === 'appearance' ? 'rotate-180 text-[var(--primary)]' : ''
-              }`}
-            />
-          </span>
+          <SwitchPill checked={theme === 'dark'} />
         </button>
 
-        {openSection === 'appearance' && (
-          <div className="px-3.5 pb-3.5 pt-2.5 border-t border-[var(--border-subtle)] space-y-3">
+        {/* Language Toggle Row */}
+        <div className="w-full min-h-[52px] px-3.5 py-2.5 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <span className="w-8 h-8 rounded-xl bg-[var(--surface-2)] text-[var(--primary)] flex items-center justify-center shrink-0">
+              <Globe className="w-4 h-4" />
+            </span>
+            <div className="min-w-0">
+              <div className="text-[13.5px] font-bold text-[var(--text)]">
+                {lang === 'bn' ? 'ভাষা' : 'Language'}
+              </div>
+              <div className="text-[11px] text-[var(--text-soft)]">
+                {lang === 'bn' ? 'বাংলা' : 'English'}
+              </div>
+            </div>
+          </div>
 
-        {/* 8 Curated Color & Crystal Glass Themes Grid */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-          {APP_THEMES.map((opt) => {
-            const active = themeId === opt.id;
-            const isCrystal = opt.id === 'crystal-glass' || opt.id === 'crystal-dark';
-            return (
-              <button
-                key={opt.id}
-                type="button"
-                onClick={() => {
-                  triggerHaptic('light');
-                  setThemeId(opt.id);
-                }}
-                aria-pressed={active}
-                className={`px-2.5 py-2 rounded-2xl border flex items-center justify-between gap-2 text-left cursor-pointer tactile ${
-                  active
-                    ? 'bg-[var(--primary)]/12 border-[var(--primary)] ring-1 ring-[var(--primary)]/35 shadow-xs'
-                    : 'glass-sub border-[var(--border-subtle)] hover:border-[var(--primary)]/40'
-                }`}
-              >
-                <span className="flex items-center gap-2 min-w-0">
-                  <span
-                    className={`w-5 h-5 rounded-full shrink-0 border border-white/70 shadow-xs ${
-                      isCrystal ? 'ring-1 ring-sky-400/50' : ''
-                    }`}
-                    style={{
-                      background:
-                        opt.id === 'crystal-glass'
-                          ? 'linear-gradient(135deg, #7dd3fc 0%, #c4b5fd 52%, #a7f3d0 100%)'
-                          : opt.id === 'crystal-dark'
-                            ? 'linear-gradient(135deg, #0f172a 0%, #0284c7 55%, #7c3aed 100%)'
-                            : `linear-gradient(135deg, ${opt.primary}, ${opt.accent})`,
-                    }}
-                  />
-                  <span className="min-w-0">
-                    <span className="block text-[11px] font-bold text-[var(--text)] truncate">
-                      {lang === 'bn' ? opt.nameBn : opt.nameEn}
-                    </span>
-                    <span className="block text-[9.5px] font-semibold text-[var(--text-soft)] uppercase">
-                      {opt.mode === 'dark'
-                        ? lang === 'bn'
-                          ? 'ডার্ক'
-                          : 'Dark'
-                        : lang === 'bn'
-                          ? 'লাইট'
-                          : 'Light'}
-                    </span>
-                  </span>
-                </span>
-                {active && (
-                  <Check className="w-3.5 h-3.5 text-[var(--primary)] shrink-0 stroke-[2.75]" />
-                )}
-              </button>
-            );
-          })}
-        </div>
-
-        <div className="flex items-center justify-between gap-2">
-          <button
-            type="button"
-            onClick={() => {
-              triggerHaptic('light');
-              toggleTheme();
-            }}
-            className="flex-1 py-2.5 px-3 rounded-2xl glass-sub text-xs font-bold flex items-center justify-center gap-2 cursor-pointer tactile"
-          >
-            {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
-            <span>{theme === 'dark' ? t('light_status') : t('dark_status')}</span>
-          </button>
-
-          <div className="flex bg-white/80 dark:bg-slate-800/75 border border-slate-200/90 dark:border-slate-700/80 rounded-full p-1">
+          <div className="flex bg-[var(--surface-2)] border border-[var(--border)] rounded-full p-0.5 shrink-0">
             <button
               type="button"
               onClick={() => {
                 triggerHaptic('light');
                 setLang('bn');
               }}
-              className={`px-3 py-1.5 rounded-full text-xs font-bold cursor-pointer tactile ${
+              className={`px-3 py-1 rounded-full text-xs font-bold cursor-pointer ${
                 lang === 'bn'
-                  ? 'bg-[var(--primary)] text-white shadow-xs'
-                  : 'text-[var(--text-soft)] hover:text-[var(--text)]'
+                  ? 'bg-[var(--primary)] text-white'
+                  : 'text-[var(--text-soft)]'
               }`}
             >
               বাংলা
@@ -2172,10 +1219,10 @@ export const SettingsPage: React.FC = () => {
                 triggerHaptic('light');
                 setLang('en');
               }}
-              className={`px-3 py-1.5 rounded-full text-xs font-bold cursor-pointer tactile ${
+              className={`px-3 py-1 rounded-full text-xs font-bold cursor-pointer ${
                 lang === 'en'
-                  ? 'bg-[var(--primary)] text-white shadow-xs'
-                  : 'text-[var(--text-soft)] hover:text-[var(--text)]'
+                  ? 'bg-[var(--primary)] text-white'
+                  : 'text-[var(--text-soft)]'
               }`}
             >
               EN
@@ -2183,66 +1230,7 @@ export const SettingsPage: React.FC = () => {
           </div>
         </div>
 
-        {/* Haptic Vibration On/Off Toggle */}
-        <button
-          type="button"
-          role="switch"
-          aria-checked={hapticEnabled}
-          onClick={() => {
-            const next = toggleHaptic();
-            showToast(
-              next
-                ? lang === 'bn'
-                  ? 'হ্যাপটিক ভাইব্রেশন চালু হয়েছে'
-                  : 'Haptic vibration enabled'
-                : lang === 'bn'
-                  ? 'হ্যাপটিক ভাইব্রেশন বন্ধ হয়েছে'
-                  : 'Haptic vibration disabled',
-              { durationMs: 1600 },
-            );
-          }}
-          className="w-full py-2.5 px-3.5 rounded-2xl glass-sub flex items-center justify-between gap-3 cursor-pointer tactile"
-        >
-          <span className="inline-flex items-center gap-2.5 text-xs font-bold text-[var(--text)]">
-            <span
-              className={`w-7 h-7 rounded-xl flex items-center justify-center ${
-                hapticEnabled
-                  ? 'bg-[var(--primary)]/14 text-[var(--primary)]'
-                  : 'bg-slate-500/12 text-[var(--text-soft)]'
-              }`}
-            >
-              <Vibrate className="w-4 h-4" />
-            </span>
-            <span>
-              {lang === 'bn' ? 'হ্যাপটিক ভাইব্রেশন' : 'Haptic Vibration'}
-            </span>
-          </span>
-
-          <span className="inline-flex items-center gap-2 shrink-0">
-            <span
-              className={`text-[11px] font-bold ${
-                hapticEnabled ? 'text-[var(--primary)]' : 'text-[var(--text-soft)]'
-              }`}
-            >
-              {hapticEnabled
-                ? lang === 'bn'
-                  ? 'চালু (ON)'
-                  : 'ON'
-                : lang === 'bn'
-                  ? 'বন্ধ (OFF)'
-                  : 'OFF'}
-            </span>
-            <span
-              className={`w-10 h-5.5 rounded-full p-0.5 flex items-center ${
-                hapticEnabled ? 'bg-[var(--primary)] justify-end' : 'bg-slate-400/40 dark:bg-slate-600/60 justify-start'
-              }`}
-            >
-              <span className="w-4.5 h-4.5 rounded-full bg-white shadow-sm" />
-            </span>
-          </span>
-        </button>
-
-        {/* Touch Sound Effect On/Off Toggle */}
+        {/* Touch & Action Sounds */}
         <button
           type="button"
           role="switch"
@@ -2260,160 +1248,935 @@ export const SettingsPage: React.FC = () => {
               { durationMs: 1600 },
             );
           }}
-          className="w-full py-2.5 px-3.5 rounded-2xl glass-sub flex items-center justify-between gap-3 cursor-pointer tactile"
-        >
-          <span className="inline-flex items-center gap-2.5 text-xs font-bold text-[var(--text)]">
-            <span
-              className={`w-7 h-7 rounded-xl flex items-center justify-center ${
-                soundEnabled
-                  ? 'bg-[var(--primary)]/14 text-[var(--primary)]'
-                  : 'bg-slate-500/12 text-[var(--text-soft)]'
-              }`}
-            >
-              <Volume2 className="w-4 h-4" />
-            </span>
-            <span>
-              {lang === 'bn' ? 'টাচ ও অ্যাকশন সাউন্ড' : 'Touch & Action Sounds'}
-            </span>
-          </span>
-
-          <span className="inline-flex items-center gap-2 shrink-0">
-            <span
-              className={`text-[11px] font-bold ${
-                soundEnabled ? 'text-[var(--primary)]' : 'text-[var(--text-soft)]'
-              }`}
-            >
-              {soundEnabled
-                ? lang === 'bn'
-                  ? 'চালু (ON)'
-                  : 'ON'
-                : lang === 'bn'
-                  ? 'বন্ধ (OFF)'
-                  : 'OFF'}
-            </span>
-            <span
-              className={`w-10 h-5.5 rounded-full p-0.5 flex items-center ${
-                soundEnabled ? 'bg-[var(--primary)] justify-end' : 'bg-slate-400/40 dark:bg-slate-600/60 justify-start'
-              }`}
-            >
-              <span className="w-4.5 h-4.5 rounded-full bg-white shadow-sm" />
-            </span>
-          </span>
-        </button>
-
-        <PWAInstallButton />
-          </div>
-        )}
-      </section>
-
-      {/* 3. Company Info (Collapsible) */}
-      <section className="glass-panel rounded-3xl overflow-hidden">
-        <button
-          type="button"
-          aria-expanded={openSection === 'company'}
-          onClick={() => toggleSection('company')}
-          className="w-full min-h-[56px] px-3.5 py-2.5 flex items-center justify-between gap-3 cursor-pointer text-left tactile"
+          className="w-full min-h-[52px] px-3.5 py-2.5 flex items-center justify-between gap-3 cursor-pointer text-left"
         >
           <span className="flex items-center gap-3 min-w-0">
-            <span className="w-9 h-9 rounded-2xl bg-[var(--primary)]/12 text-[var(--primary)] flex items-center justify-center shrink-0">
-              <Building2 className="w-4.5 h-4.5" />
+            <span className="w-8 h-8 rounded-xl bg-[var(--surface-2)] text-[var(--primary)] flex items-center justify-center shrink-0">
+              <Volume2 className="w-4 h-4" />
             </span>
             <span className="min-w-0">
-              <span className="block text-[13.5px] font-bold text-[var(--text)] truncate">
-                {t('company_info')}
-              </span>
-              <span className="block text-[11px] text-[var(--text-soft)] truncate tabular-nums">
-                {compName || 'SheVeils'}
-                {compPhone ? ` · ${compPhone}` : compAddr ? ` · ${compAddr}` : ''}
+              <span className="block text-[13.5px] font-bold text-[var(--text)]">
+                {lang === 'bn' ? 'টাচ ও অ্যাকশন সাউন্ড' : 'Touch & Action Sounds'}
               </span>
             </span>
           </span>
-          <ChevronDown
-            className={`w-4 h-4 text-[var(--text-soft)] shrink-0 ${
-              openSection === 'company' ? 'rotate-180 text-[var(--primary)]' : ''
-            }`}
-          />
+          <SwitchPill checked={soundEnabled} />
         </button>
 
-        {openSection === 'company' && (
-          <div className="px-3.5 pb-3.5 pt-2.5 border-t border-[var(--border-subtle)] space-y-3">
-        <div className="flex items-center gap-3">
-          <div className="w-14 h-14 rounded-2xl glass-sub overflow-hidden flex items-center justify-center shrink-0">
-            {logoUrl ? (
-              <img src={logoUrl} alt={compName} className="w-full h-full object-contain" />
-            ) : (
-              <img src="/brand-logo.png" alt={compName} className="w-full h-full object-cover bg-black" />
-            )}
-          </div>
-          {isOwner && (
-            <label className="px-3.5 py-2 rounded-2xl glass-sub text-xs font-bold text-[var(--text)] inline-flex items-center gap-1.5 cursor-pointer tactile">
-              <ImagePlus className="w-4 h-4 text-[var(--primary)]" />
-              <span>{t('upload_logo')}</span>
-              <input
-                type="file"
-                accept="image/*"
-                onChange={handleLogoUpload}
-                className="hidden"
-              />
-            </label>
-          )}
-        </div>
+        {/* Haptic Vibration */}
+        <button
+          type="button"
+          role="switch"
+          aria-checked={hapticEnabled}
+          onClick={() => {
+            const next = toggleHaptic();
+            showToast(
+              next
+                ? lang === 'bn'
+                  ? 'হ্যাপটিক ভাইব্রেশন চালু হয়েছে'
+                  : 'Haptic vibration enabled'
+                : lang === 'bn'
+                  ? 'হ্যাপটিক ভাইব্রেশন বন্ধ হয়েছে'
+                  : 'Haptic vibration disabled',
+              { durationMs: 1600 },
+            );
+          }}
+          className="w-full min-h-[52px] px-3.5 py-2.5 flex items-center justify-between gap-3 cursor-pointer text-left"
+        >
+          <span className="flex items-center gap-3 min-w-0">
+            <span className="w-8 h-8 rounded-xl bg-[var(--surface-2)] text-[var(--primary)] flex items-center justify-center shrink-0">
+              <Vibrate className="w-4 h-4" />
+            </span>
+            <span className="min-w-0">
+              <span className="block text-[13.5px] font-bold text-[var(--text)]">
+                {lang === 'bn' ? 'হ্যাপটিক ভাইব্রেশন' : 'Haptic Vibration'}
+              </span>
+            </span>
+          </span>
+          <SwitchPill checked={hapticEnabled} />
+        </button>
 
-        <div className="space-y-2">
-          <input
-            type="text"
-            disabled={!isOwner}
-            value={compName}
-            onChange={(e) => setCompName(e.target.value)}
-            placeholder={t('company_name')}
-            className="w-full px-3.5 py-2 rounded-2xl glass-input text-sm text-[var(--text)] disabled:opacity-70"
-          />
-          <input
-            type="text"
-            disabled={!isOwner}
-            value={compAddr}
-            onChange={(e) => setCompAddr(e.target.value)}
-            placeholder={t('company_address')}
-            className="w-full px-3.5 py-2 rounded-2xl glass-input text-xs text-[var(--text)] disabled:opacity-70"
-          />
-          <input
-            type="text"
-            disabled={!isOwner}
-            value={compPhone}
-            onChange={(e) => setCompPhone(e.target.value)}
-            placeholder={t('company_phone')}
-            className="w-full px-3.5 py-2 rounded-2xl glass-input text-xs tabular-nums text-[var(--text)] disabled:opacity-70"
-          />
-          {isOwner && (
-            <button
-              type="button"
-              disabled={busy}
-              onClick={saveCompanySettings}
-              className="w-full py-2.5 rounded-2xl bg-[var(--primary)] text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer tactile"
-            >
-              <Save className="w-4 h-4" />
-              <span>{t('save_company')}</span>
-            </button>
-          )}
+        {/* PWA Install Row (only renders if browser can install or iOS) */}
+        <div className="empty:hidden px-3.5 py-2.5">
+          <PWAInstallButton />
         </div>
-          </div>
-        )}
       </section>
 
-      {/* OWNER-ONLY DELIVERY & VISIBILITY */}
-      {isOwner && (
-        <>
-          {/* 4. Team Visibility + Delivery Charges (Collapsible) */}
-          <section className="glass-panel rounded-3xl overflow-hidden">
+      {/* 3. Workspace & Operations Group */}
+      <section className="bg-[var(--surface)] border border-[var(--border)] rounded-2xl divide-y divide-[var(--border-subtle)] overflow-hidden">
+        {/* Duty Time & Team Schedule */}
+        <div>
+          <button
+            type="button"
+            aria-expanded={openSection === 'duty'}
+            onClick={() => toggleSection('duty')}
+            className="w-full min-h-[54px] px-3.5 py-2.5 flex items-center justify-between gap-3 cursor-pointer text-left"
+          >
+            <span className="flex items-center gap-3 min-w-0">
+              <span
+                className={`w-8 h-8 rounded-xl border flex items-center justify-center shrink-0 ${
+                  selfEval.isOnDuty
+                    ? 'bg-emerald-500/14 border-emerald-500/35'
+                    : 'bg-[var(--surface-2)] border-[var(--border-subtle)]'
+                }`}
+              >
+                <span
+                  className={`w-2.5 h-2.5 rounded-full ${
+                    selfEval.isOnDuty ? 'bg-emerald-500' : 'bg-slate-400 dark:bg-slate-500'
+                  }`}
+                />
+              </span>
+              <span className="min-w-0">
+                <span className="block text-[13.5px] font-bold text-[var(--text)] truncate">
+                  {lang === 'bn' ? 'ডিউটি টাইম ও টিম শিডিউল' : 'Duty Time & Team Schedule'}
+                </span>
+                <span className="block text-[11px] text-[var(--text-soft)] tabular-nums truncate">
+                  {selfSched.enabled ? `${formatDutyWindow(selfSched, lang)} · ` : ''}
+                  {getDutySummaryText(selfEval, lang)}
+                </span>
+              </span>
+            </span>
+            <ChevronDown
+              className={`w-4 h-4 text-[var(--text-soft)] shrink-0 ${
+                openSection === 'duty' ? 'rotate-180 text-[var(--primary)]' : ''
+              }`}
+            />
+          </button>
+
+          {openSection === 'duty' && (
+            <div className="px-3.5 pb-3.5 pt-2.5 border-t border-[var(--border-subtle)] space-y-3 bg-[var(--surface-2)]/35">
+              <div className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-[var(--surface)] border border-[var(--border-subtle)]">
+                <div className="min-w-0">
+                  <div className="text-xs font-bold text-[var(--text)]">
+                    {lang === 'bn' ? 'আপনার নিজের ডিউটি' : 'Your Duty Schedule'}
+                  </div>
+                  <div className="text-[11px] text-[var(--text-soft)] tabular-nums truncate">
+                    {getDutySummaryText(selfEval, lang)}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    triggerHaptic('light');
+                    setDutyModalOpen(true);
+                  }}
+                  className="px-3 py-1.5 rounded-xl bg-[var(--primary)]/12 text-[var(--primary)] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer tactile shrink-0"
+                >
+                  <Clock className="w-3.5 h-3.5" />
+                  <span>{lang === 'bn' ? 'সেট / পরিবর্তন' : 'Manage'}</span>
+                </button>
+              </div>
+
+              {canManageDuty && staffList.length > 0 && (() => {
+                const adminEmailMap = new Map((teamAdminList || []).map((m) => [m.id, m]));
+                const rawMerged = staffList.map((m) => ({
+                  ...m,
+                  email: adminEmailMap.get(m.id)?.email || m.email || null,
+                  created_at: adminEmailMap.get(m.id)?.created_at || m.created_at,
+                }));
+                const sortedEvals = sortTeamEvaluationsSmart(
+                  rawMerged.map((member) => {
+                    const sched = resolveStaffDutySchedule(member, settings);
+                    const ev = evaluateDutyStatus(sched, clock);
+                    return { member, sched, ev };
+                  }),
+                  settings,
+                  isOwner,
+                );
+                const mergedTeam = sortedEvals.map((x) => x.member);
+                const nameCounts = new Map<string, number>();
+                for (const m of mergedTeam) {
+                  const key = (m.name || '').trim().toLowerCase();
+                  nameCounts.set(key, (nameCounts.get(key) || 0) + 1);
+                }
+                const hasDuplicateNames = Array.from(nameCounts.values()).some((c) => c > 1);
+
+                return (
+                  <div className="pt-2.5 border-t border-dashed border-[var(--border-subtle)] space-y-2">
+                    <div className="flex items-center justify-between text-[11.5px] font-bold text-[var(--text-soft)]">
+                      <span className="inline-flex items-center gap-1.5">
+                        <Users className="w-3.5 h-3.5 text-[var(--primary)]" />
+                        <span>
+                          {isOwner
+                            ? lang === 'bn'
+                              ? 'টিম পদবী, অনুমতি ও ডিউটি'
+                              : 'Team Positions, Access & Duty'
+                            : lang === 'bn'
+                              ? 'টিম ডিউটি শিডিউল'
+                              : 'Team Duty Schedule'}
+                        </span>
+                      </span>
+                      <span className="tabular-nums text-[10.5px]">
+                        {mergedTeam.length} {lang === 'bn' ? 'জন' : 'members'}
+                      </span>
+                    </div>
+
+                    {isOwner && hasDuplicateNames && (
+                      <div className="p-2.5 rounded-xl bg-amber-500/12 border border-amber-500/35 text-[11px] text-amber-900 dark:text-amber-200 flex items-start gap-2">
+                        <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                        <span>
+                          {lang === 'bn'
+                            ? 'একই নামে একাধিক অ্যাকাউন্ট আছে। পুরাতন ডুপ্লিকেট অ্যাকাউন্টের পাশে ডিলিট বাটনে চেপে সব পুরাতন অর্ডার আসল অ্যাকাউন্টে মার্জ করে সরিয়ে ফেলতে পারেন।'
+                            : 'Duplicate team names detected. Tap the delete icon on any old duplicate account to merge its orders into the active account and remove it.'}
+                        </span>
+                      </div>
+                    )}
+
+                    <div className="space-y-1.5">
+                      {sortedEvals.map(({ member, sched, ev }) => {
+                        const memberProf = resolveStaffProfile(member, settings);
+                        const isEditingMember = editingStaffDutyId === member.id;
+                        const isRemovingMember = removingStaffId === member.id;
+                        const isSelf = member.id === user?.id;
+                        const isDuplicateName =
+                          (nameCounts.get((member.name || '').trim().toLowerCase()) || 0) > 1;
+                        const otherMembers = mergedTeam.filter((x) => x.id !== member.id);
+
+                        const openMemberEditor = (tab: 'access' | 'duty') => {
+                          triggerHaptic('light');
+                          setRemovingStaffId(null);
+                          if (isEditingMember && (!isOwner || memberEditorTab === tab)) {
+                            setEditingStaffDutyId(null);
+                          } else {
+                            setEditingStaffDutyId(member.id);
+                            setMemberEditorTab(isOwner ? tab : 'duty');
+                            setStaffDutyDraft(normalizeDutySchedule(sched));
+                            setAccessPresetDraft(memberProf.presetId);
+                            setAccessTitleDraft(member.position || '');
+                            setAccessPermsDraft(memberProf.permissions);
+                          }
+                        };
+
+                        return (
+                          <div
+                            key={member.id}
+                            className="rounded-xl bg-[var(--surface)] border border-[var(--border-subtle)] p-2.5 space-y-2"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="flex items-center gap-2 min-w-0">
+                                <span
+                                  className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+                                    ev.isOnDuty
+                                      ? 'bg-emerald-500'
+                                      : 'bg-slate-400 dark:bg-slate-500'
+                                  }`}
+                                />
+                                <div className="min-w-0">
+                                  <div className="text-xs font-bold text-[var(--text)] flex items-center gap-1.5 flex-wrap">
+                                    <span className="truncate">{member.name}</span>
+                                    {isOwner && (
+                                      <span
+                                        className={`px-1.5 py-0.2 rounded-full border text-[9.5px] font-bold shrink-0 ${memberProf.badgeClass}`}
+                                      >
+                                        {lang === 'bn'
+                                          ? memberProf.positionLabelBn
+                                          : memberProf.positionLabelEn}
+                                      </span>
+                                    )}
+                                    {isSelf && (
+                                      <span className="text-[10px] font-extrabold text-[var(--primary)] shrink-0">
+                                        · {lang === 'bn' ? 'আপনি' : 'You'}
+                                      </span>
+                                    )}
+                                  </div>
+                                  {(member.email || isDuplicateName) && (
+                                    <div className="text-[10px] font-semibold text-[var(--text-soft)] tabular-nums truncate">
+                                      {member.email
+                                        ? member.email
+                                        : `${member.created_at ? formatDateShort(member.created_at, lang) : ''} · ID: ${member.id.slice(0, 6)}`}
+                                    </div>
+                                  )}
+                                  <div className="text-[10.5px] text-[var(--text-soft)] tabular-nums truncate flex items-center gap-1.5">
+                                    <span className="truncate">
+                                      {sched.enabled
+                                        ? `${formatDutyWindow(sched, lang)} · ${getDutySummaryText(ev, lang)}`
+                                        : getDutySummaryText(ev, lang)}
+                                    </span>
+                                    {sched.enabled && getDutySlots(sched).length > 1 && (
+                                      <span className="px-1.5 py-0.2 rounded-md bg-[var(--primary)]/12 text-[var(--primary)] text-[9.5px] font-extrabold shrink-0">
+                                        {getDutySlots(sched).length}×
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
+                              </div>
+
+                              <div className="flex items-center gap-1 shrink-0">
+                                {isOwner && member.role !== 'owner' && (
+                                  <button
+                                    type="button"
+                                    onClick={() => openMemberEditor('access')}
+                                    className={`px-2 py-1 rounded-lg text-[10.5px] font-bold cursor-pointer tactile shrink-0 ${
+                                      isEditingMember && memberEditorTab === 'access'
+                                        ? 'bg-[var(--primary)] text-white'
+                                        : 'bg-[var(--surface-2)] text-[var(--primary)]'
+                                    }`}
+                                  >
+                                    {lang === 'bn' ? 'পদবী ও অনুমতি' : 'Access'}
+                                  </button>
+                                )}
+
+                                <button
+                                  type="button"
+                                  onClick={() => openMemberEditor('duty')}
+                                  className={`px-2 py-1 rounded-lg text-[10.5px] font-bold cursor-pointer tactile shrink-0 ${
+                                    isEditingMember && memberEditorTab === 'duty'
+                                      ? 'bg-[var(--primary)] text-white'
+                                      : 'bg-[var(--surface-2)] text-[var(--text)]'
+                                  }`}
+                                >
+                                  {isEditingMember && memberEditorTab === 'duty'
+                                    ? t('cancel')
+                                    : lang === 'bn'
+                                      ? 'শিফট'
+                                      : 'Shift'}
+                                </button>
+
+                                {isOwner && !isSelf && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      triggerHaptic('warning');
+                                      setEditingStaffDutyId(null);
+                                      if (isRemovingMember) {
+                                        setRemovingStaffId(null);
+                                      } else {
+                                        const sameNameMatch = otherMembers.find(
+                                          (x) =>
+                                            (x.name || '').trim().toLowerCase() ===
+                                            (member.name || '').trim().toLowerCase(),
+                                        );
+                                        setRemovingStaffId(member.id);
+                                        setMergeTargetStaffId(
+                                          sameNameMatch?.id || otherMembers[0]?.id || '',
+                                        );
+                                      }
+                                    }}
+                                    title={lang === 'bn' ? 'ডুপ্লিকেট সরান / মার্জ' : 'Merge & Remove'}
+                                    aria-label={lang === 'bn' ? 'ডুপ্লিকেট সরান' : 'Remove member'}
+                                    className={`w-7 h-7 rounded-lg flex items-center justify-center cursor-pointer tactile shrink-0 ${
+                                      isRemovingMember
+                                        ? 'bg-red-600 text-white'
+                                        : isDuplicateName
+                                          ? 'bg-red-500/15 text-[var(--danger)] border border-red-500/30'
+                                          : 'bg-red-500/10 text-[var(--danger)]'
+                                    }`}
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+
+                            {isOwner && isRemovingMember && !isSelf && (
+                              <div className="p-2.5 rounded-xl bg-red-500/8 border border-red-500/30 space-y-2">
+                                <div className="text-[11px] font-bold text-[var(--danger)] flex items-center gap-1.5">
+                                  <GitMerge className="w-3.5 h-3.5 shrink-0" />
+                                  <span>
+                                    {lang === 'bn'
+                                      ? `${member.name}-এর এই ডুপ্লিকেট অ্যাকাউন্টটি সরাবেন?`
+                                      : `Remove this ${member.name} account?`}
+                                  </span>
+                                </div>
+
+                                {otherMembers.length > 0 && (
+                                  <div className="space-y-1">
+                                    <label className="block text-[10.5px] font-semibold text-[var(--text-soft)]">
+                                      {lang === 'bn'
+                                        ? 'পুরাতন অর্ডারগুলো কোন অ্যাকাউন্টে মার্জ হবে:'
+                                        : 'Transfer existing orders to:'}
+                                    </label>
+                                    <select
+                                      value={mergeTargetStaffId}
+                                      onChange={(e) => setMergeTargetStaffId(e.target.value)}
+                                      className="w-full px-2.5 py-1.5 rounded-xl glass-input text-xs font-bold text-[var(--text)]"
+                                    >
+                                      {otherMembers.map((opt) => (
+                                        <option key={opt.id} value={opt.id}>
+                                          {opt.name} ({opt.role === 'owner' ? 'Owner' : 'Staff'})
+                                          {opt.email ? ` · ${opt.email}` : ` · ${opt.id.slice(0, 6)}`}
+                                        </option>
+                                      ))}
+                                    </select>
+                                  </div>
+                                )}
+
+                                <div className="flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    disabled={mergeRemoveStaff.isPending}
+                                    onClick={() => {
+                                      triggerHaptic('warning');
+                                      mergeRemoveStaff.mutate(
+                                        {
+                                          removeId: member.id,
+                                          keepId: mergeTargetStaffId || null,
+                                        },
+                                        {
+                                          onSuccess: () => {
+                                            setRemovingStaffId(null);
+                                            triggerHaptic('success');
+                                            showToast(
+                                              lang === 'bn'
+                                                ? 'অর্ডার মার্জ করে ডুপ্লিকেট অ্যাকাউন্ট সরানো হয়েছে'
+                                                : 'Orders merged and duplicate account removed',
+                                            );
+                                          },
+                                          onError: (err) =>
+                                            showToast((err as Error).message, { variant: 'error' }),
+                                        },
+                                      );
+                                    }}
+                                    className="flex-1 py-2 rounded-xl bg-red-600 text-white text-[11px] font-bold cursor-pointer tactile disabled:opacity-60"
+                                  >
+                                    {mergeRemoveStaff.isPending
+                                      ? '...'
+                                      : lang === 'bn'
+                                        ? 'মার্জ করে ডিলিট করুন'
+                                        : 'Merge & Remove'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setRemovingStaffId(null)}
+                                    className="px-3 py-2 rounded-xl bg-[var(--surface-2)] text-[11px] font-bold text-[var(--text-soft)] cursor-pointer tactile"
+                                  >
+                                    {t('cancel')}
+                                  </button>
+                                </div>
+                              </div>
+                            )}
+
+                            {isEditingMember && isOwner && memberEditorTab === 'access' && (
+                              <div className="p-2.5 rounded-xl bg-[var(--surface-2)] border border-[var(--primary)]/25 space-y-3">
+                                {member.role === 'owner' ? (
+                                  <div className="p-2.5 rounded-xl bg-indigo-500/10 border border-indigo-500/30 text-xs font-bold text-indigo-700 dark:text-indigo-300">
+                                    {lang === 'bn'
+                                      ? 'ওনার অ্যাকাউন্টে সবকিছু দেখা ও এডিট করার পূর্ণ অনুমতি সবসময় সক্রিয় থাকে।'
+                                      : 'Owner account always has full view & edit access across the app.'}
+                                  </div>
+                                ) : (
+                                  <>
+                                    <div className="space-y-1.5">
+                                      <div className="text-[10.5px] font-bold text-[var(--text-soft)]">
+                                        {lang === 'bn'
+                                          ? 'পদবী ও রোল প্রিসেট বেছে নিন:'
+                                          : 'Choose Position Preset:'}
+                                      </div>
+                                      <div className="flex flex-wrap gap-1.5">
+                                        {ASSIGNABLE_PRESET_IDS.map((pid) => {
+                                          const def = POSITION_PRESETS[pid];
+                                          const active = accessPresetDraft === pid;
+                                          return (
+                                            <button
+                                              key={pid}
+                                              type="button"
+                                              onClick={() => {
+                                                triggerHaptic('light');
+                                                setAccessPresetDraft(pid);
+                                                setAccessPermsDraft(
+                                                  getDefaultPermissionsForPreset(pid),
+                                                );
+                                              }}
+                                              className={`px-2.5 py-1 rounded-xl border text-[11px] font-bold cursor-pointer tactile ${
+                                                active
+                                                  ? 'bg-[var(--primary)] text-white border-[var(--primary)]'
+                                                  : 'bg-[var(--surface)] border-[var(--border-subtle)] text-[var(--text)]'
+                                              }`}
+                                            >
+                                              {lang === 'bn' ? def.labelBn : def.labelEn}
+                                            </button>
+                                          );
+                                        })}
+                                      </div>
+                                    </div>
+
+                                    <div className="space-y-1">
+                                      <label className="block text-[10.5px] font-bold text-[var(--text-soft)]">
+                                        {lang === 'bn'
+                                          ? 'কাস্টম পদবীর নাম (ঐচ্ছিক)'
+                                          : 'Custom Position Title (Optional)'}
+                                      </label>
+                                      <input
+                                        type="text"
+                                        value={accessTitleDraft}
+                                        onChange={(e) => setAccessTitleDraft(e.target.value)}
+                                        placeholder={
+                                          lang === 'bn'
+                                            ? POSITION_PRESETS[accessPresetDraft]?.labelBn
+                                            : POSITION_PRESETS[accessPresetDraft]?.labelEn
+                                        }
+                                        className="w-full px-3 py-1.5 rounded-xl glass-input text-xs font-bold text-[var(--text)]"
+                                      />
+                                    </div>
+
+                                    <div className="space-y-1.5">
+                                      <div className="text-[11px] font-extrabold text-[var(--text)] flex items-center gap-1.5">
+                                        <Eye className="w-3.5 h-3.5 text-[var(--primary)]" />
+                                        <span>
+                                          {lang === 'bn'
+                                            ? 'কে কী দেখতে পারবে (View)'
+                                            : 'What They Can View'}
+                                        </span>
+                                      </div>
+                                      <div className="space-y-1">
+                                        {PERMISSION_DEFINITIONS.filter((d) => d.group === 'view').map(
+                                          (def) => {
+                                            const enabled = Boolean(accessPermsDraft[def.key]);
+                                            return (
+                                              <label
+                                                key={def.key}
+                                                className={`flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl border cursor-pointer ${
+                                                  enabled
+                                                    ? 'bg-emerald-500/8 border-emerald-500/30'
+                                                    : 'bg-[var(--surface)] border-[var(--border-subtle)] opacity-85'
+                                                }`}
+                                              >
+                                                <span className="min-w-0">
+                                                  <span className="block text-[11.5px] font-bold text-[var(--text)]">
+                                                    {lang === 'bn' ? def.labelBn : def.labelEn}
+                                                  </span>
+                                                  <span className="block text-[10px] text-[var(--text-soft)] leading-tight">
+                                                    {lang === 'bn' ? def.hintBn : def.hintEn}
+                                                  </span>
+                                                </span>
+                                                <input
+                                                  type="checkbox"
+                                                  checked={enabled}
+                                                  onChange={(e) => {
+                                                    triggerHaptic('light');
+                                                    const checked = e.target.checked;
+                                                    setAccessPermsDraft((prev) =>
+                                                      normalizePermissions(accessPresetDraft, {
+                                                        ...prev,
+                                                        [def.key]: checked,
+                                                      }),
+                                                    );
+                                                  }}
+                                                  className="w-4 h-4 accent-emerald-600 shrink-0"
+                                                />
+                                              </label>
+                                            );
+                                          },
+                                        )}
+                                      </div>
+                                    </div>
+
+                                    <div className="space-y-1.5">
+                                      <div className="text-[11px] font-extrabold text-[var(--text)] flex items-center gap-1.5">
+                                        <Pencil className="w-3.5 h-3.5 text-[var(--primary)]" />
+                                        <span>
+                                          {lang === 'bn'
+                                            ? 'কে কী এডিট ও নিয়ন্ত্রণ করতে পারবে (Edit)'
+                                            : 'What They Can Edit & Control'}
+                                        </span>
+                                      </div>
+                                      <div className="space-y-1">
+                                        {PERMISSION_DEFINITIONS.filter((d) => d.group === 'edit').map(
+                                          (def) => {
+                                            const enabled = Boolean(accessPermsDraft[def.key]);
+                                            return (
+                                              <label
+                                                key={def.key}
+                                                className={`flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl border cursor-pointer ${
+                                                  enabled
+                                                    ? 'bg-[var(--primary)]/8 border-[var(--primary)]/30'
+                                                    : 'bg-[var(--surface)] border-[var(--border-subtle)] opacity-85'
+                                                }`}
+                                              >
+                                                <span className="min-w-0">
+                                                  <span className="block text-[11.5px] font-bold text-[var(--text)]">
+                                                    {lang === 'bn' ? def.labelBn : def.labelEn}
+                                                  </span>
+                                                  <span className="block text-[10px] text-[var(--text-soft)] leading-tight">
+                                                    {lang === 'bn' ? def.hintBn : def.hintEn}
+                                                  </span>
+                                                </span>
+                                                <input
+                                                  type="checkbox"
+                                                  checked={enabled}
+                                                  onChange={(e) => {
+                                                    triggerHaptic('light');
+                                                    const checked = e.target.checked;
+                                                    setAccessPermsDraft((prev) =>
+                                                      normalizePermissions(accessPresetDraft, {
+                                                        ...prev,
+                                                        [def.key]: checked,
+                                                      }),
+                                                    );
+                                                  }}
+                                                  className="w-4 h-4 accent-[var(--primary)] shrink-0"
+                                                />
+                                              </label>
+                                            );
+                                          },
+                                        )}
+                                      </div>
+                                    </div>
+
+                                    <div className="flex items-center gap-2 pt-1">
+                                      <button
+                                        type="button"
+                                        disabled={updateStaffAccess.isPending}
+                                        onClick={() => {
+                                          triggerHaptic('success');
+                                          updateStaffAccess.mutate(
+                                            {
+                                              staffId: member.id,
+                                              position: accessTitleDraft.trim() || null,
+                                              positionPreset: accessPresetDraft,
+                                              permissions: accessPermsDraft,
+                                            },
+                                            {
+                                              onSuccess: () => {
+                                                setEditingStaffDutyId(null);
+                                                showToast(
+                                                  lang === 'bn'
+                                                    ? `${member.name}-এর পদবী ও অনুমতি সেভ হয়েছে`
+                                                    : `Updated position & access for ${member.name}`,
+                                                );
+                                              },
+                                              onError: (err) =>
+                                                showToast((err as Error).message, {
+                                                  variant: 'error',
+                                                }),
+                                            },
+                                          );
+                                        }}
+                                        className="flex-1 py-2 rounded-xl bg-[var(--primary)] text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer tactile disabled:opacity-60"
+                                      >
+                                        <Save className="w-3.5 h-3.5" />
+                                        <span>
+                                          {lang === 'bn' ? 'পদবী ও অনুমতি সেভ করুন' : 'Save Access'}
+                                        </span>
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => setEditingStaffDutyId(null)}
+                                        className="px-3 py-2 rounded-xl bg-[var(--surface)] border border-[var(--border)] text-xs font-bold text-[var(--text-soft)] cursor-pointer"
+                                      >
+                                        {t('cancel')}
+                                      </button>
+                                    </div>
+                                  </>
+                                )}
+                              </div>
+                            )}
+
+                            {isEditingMember && memberEditorTab === 'duty' && (() => {
+                              const memberDraftSlots = getDutySlots(staffDutyDraft);
+                              const memberTotalMins = getTotalDutyMinutes(memberDraftSlots);
+                              const applyMemberSlots = (nextSlots: DutySlot[]) => {
+                                const safe =
+                                  nextSlots.length > 0
+                                    ? nextSlots.slice(0, 6)
+                                    : [{ startTime: '08:00', endTime: '15:00' }];
+                                setStaffDutyDraft((prev) => ({
+                                  ...prev,
+                                  enabled: true,
+                                  manualMode: 'auto',
+                                  startTime: safe[0].startTime,
+                                  endTime: safe[0].endTime,
+                                  slots: safe,
+                                }));
+                              };
+                              return (
+                                <div className="p-2.5 rounded-xl bg-[var(--surface-2)] border border-[var(--primary)]/25 space-y-2.5">
+                                  <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-[var(--surface)]">
+                                    {(
+                                      [
+                                        ['auto', lang === 'bn' ? 'অটো' : 'Auto'],
+                                        ['on', lang === 'bn' ? 'অন' : 'Force ON'],
+                                        ['off', lang === 'bn' ? 'অফ' : 'Force OFF'],
+                                      ] as Array<[DutyManualMode, string]>
+                                    ).map(([m, label]) => (
+                                      <button
+                                        key={m}
+                                        type="button"
+                                        onClick={() =>
+                                          setStaffDutyDraft((prev) => ({
+                                            ...prev,
+                                            enabled: true,
+                                            manualMode: m,
+                                          }))
+                                        }
+                                        className={`py-1.5 rounded-lg text-[11px] font-bold cursor-pointer tactile ${
+                                          staffDutyDraft.manualMode === m
+                                            ? m === 'on'
+                                              ? 'bg-emerald-600 text-white'
+                                              : m === 'off'
+                                                ? 'bg-slate-600 text-white'
+                                                : 'bg-[var(--primary)] text-white'
+                                            : 'text-[var(--text-soft)]'
+                                        }`}
+                                      >
+                                        {label}
+                                      </button>
+                                    ))}
+                                  </div>
+
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span className="text-[10.5px] font-bold text-[var(--text-soft)]">
+                                      {lang === 'bn'
+                                        ? 'শিফট ট্যাপ করে যোগ/বাদ দিন:'
+                                        : 'Tap to toggle split shifts:'}
+                                    </span>
+                                    <span className="px-2 py-0.5 rounded-full bg-[var(--primary)]/12 text-[var(--primary)] text-[10px] font-extrabold tabular-nums">
+                                      {memberDraftSlots.length}{' '}
+                                      {lang === 'bn' ? 'শিফট' : 'shifts'} ·{' '}
+                                      {formatDurationShort(memberTotalMins, lang)}
+                                    </span>
+                                  </div>
+
+                                  <div className="flex flex-wrap gap-1">
+                                    {DUTY_PRESETS.map((p) => {
+                                      const isPresetActive = memberDraftSlots.some(
+                                        (s) =>
+                                          s.startTime === p.startTime && s.endTime === p.endTime,
+                                      );
+                                      return (
+                                        <button
+                                          key={p.id}
+                                          type="button"
+                                          onClick={() => {
+                                            triggerHaptic('light');
+                                            const idx = memberDraftSlots.findIndex(
+                                              (s) =>
+                                                s.startTime === p.startTime &&
+                                                s.endTime === p.endTime,
+                                            );
+                                            if (idx >= 0) {
+                                              if (memberDraftSlots.length > 1) {
+                                                applyMemberSlots(
+                                                  memberDraftSlots.filter((_, i) => i !== idx),
+                                                );
+                                              }
+                                              return;
+                                            }
+                                            const isUntouchedDefault =
+                                              !staffDutyDraft.enabled &&
+                                              memberDraftSlots.length === 1 &&
+                                              memberDraftSlots[0].startTime === '10:00' &&
+                                              memberDraftSlots[0].endTime === '22:00' &&
+                                              p.id !== 'full_day';
+                                            if (isUntouchedDefault || p.id === 'full_day') {
+                                              applyMemberSlots([
+                                                { startTime: p.startTime, endTime: p.endTime },
+                                              ]);
+                                            } else if (memberDraftSlots.length < 6) {
+                                              applyMemberSlots([
+                                                ...memberDraftSlots,
+                                                { startTime: p.startTime, endTime: p.endTime },
+                                              ]);
+                                            }
+                                          }}
+                                          className={`px-2 py-0.5 rounded-lg border text-[10.5px] font-bold inline-flex items-center gap-1 cursor-pointer tactile ${
+                                            isPresetActive
+                                              ? 'bg-[var(--primary)] text-white border-[var(--primary)]'
+                                              : 'bg-[var(--surface)] border-[var(--border)] text-[var(--text)]'
+                                          }`}
+                                        >
+                                          {isPresetActive && (
+                                            <Check className="w-2.5 h-2.5 stroke-[3]" />
+                                          )}
+                                          <span>{lang === 'bn' ? p.labelBn : p.labelEn}</span>
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+
+                                  <div className="space-y-1.5">
+                                    {memberDraftSlots.map((slot, sIdx) => (
+                                      <div
+                                        key={`${sIdx}-${slot.startTime}-${slot.endTime}`}
+                                        className="p-2 rounded-xl bg-[var(--surface)] space-y-1.5"
+                                      >
+                                        <div className="flex items-center justify-between gap-2">
+                                          <span className="text-[10.5px] font-extrabold text-[var(--text)] tabular-nums">
+                                            {lang === 'bn' ? `শিফট ${sIdx + 1}` : `Shift ${sIdx + 1}`}{' '}
+                                            ·{' '}
+                                            <span className="font-semibold text-[var(--text-soft)]">
+                                              {formatSlotWindow(slot, lang)} (
+                                              {formatDurationShort(
+                                                getSlotDurationMinutes(slot),
+                                                lang,
+                                              )}
+                                              )
+                                            </span>
+                                          </span>
+                                          {memberDraftSlots.length > 1 && (
+                                            <button
+                                              type="button"
+                                              onClick={() => {
+                                                triggerHaptic('warning');
+                                                applyMemberSlots(
+                                                  memberDraftSlots.filter((_, i) => i !== sIdx),
+                                                );
+                                              }}
+                                              aria-label={
+                                                lang === 'bn' ? 'শিফট মুছুন' : 'Remove shift'
+                                              }
+                                              className="w-6 h-6 rounded-lg bg-red-500/12 text-[var(--danger)] flex items-center justify-center cursor-pointer tactile shrink-0"
+                                            >
+                                              <Trash2 className="w-3 h-3" />
+                                            </button>
+                                          )}
+                                        </div>
+                                        <div className="grid grid-cols-2 gap-2">
+                                          <input
+                                            type="time"
+                                            value={slot.startTime}
+                                            onChange={(e) => {
+                                              const next = memberDraftSlots.map((it, i) =>
+                                                i === sIdx
+                                                  ? { ...it, startTime: e.target.value || '08:00' }
+                                                  : it,
+                                              );
+                                              applyMemberSlots(next);
+                                            }}
+                                            className="px-2.5 py-1.5 rounded-xl glass-input text-xs font-bold tabular-nums"
+                                          />
+                                          <input
+                                            type="time"
+                                            value={slot.endTime}
+                                            onChange={(e) => {
+                                              const next = memberDraftSlots.map((it, i) =>
+                                                i === sIdx
+                                                  ? { ...it, endTime: e.target.value || '15:00' }
+                                                  : it,
+                                              );
+                                              applyMemberSlots(next);
+                                            }}
+                                            className="px-2.5 py-1.5 rounded-xl glass-input text-xs font-bold tabular-nums"
+                                          />
+                                        </div>
+                                      </div>
+                                    ))}
+
+                                    {memberDraftSlots.length < 6 && (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          triggerHaptic('light');
+                                          const last =
+                                            memberDraftSlots[memberDraftSlots.length - 1];
+                                          const nextStart =
+                                            last?.endTime === '15:00'
+                                              ? '18:00'
+                                              : last?.endTime === '18:00'
+                                                ? '21:00'
+                                                : '18:00';
+                                          const nextEnd =
+                                            nextStart === '18:00'
+                                              ? '21:00'
+                                              : nextStart === '21:00'
+                                                ? '00:00'
+                                                : '21:00';
+                                          applyMemberSlots([
+                                            ...memberDraftSlots,
+                                            { startTime: nextStart, endTime: nextEnd },
+                                          ]);
+                                        }}
+                                        className="w-full py-1.5 rounded-xl border border-dashed border-[var(--primary)]/45 bg-[var(--primary)]/6 text-[var(--primary)] text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer tactile"
+                                      >
+                                        <Plus className="w-3.5 h-3.5" />
+                                        <span>
+                                          {lang === 'bn'
+                                            ? 'আরেকটি শিফট যোগ করুন'
+                                            : 'Add Another Shift'}
+                                        </span>
+                                      </button>
+                                    )}
+                                  </div>
+
+                                  <div className="flex flex-wrap gap-1">
+                                    {WEEKDAYS.map((wd) => {
+                                      const isOff = (staffDutyDraft.offDays || []).includes(wd.day);
+                                      return (
+                                        <button
+                                          key={wd.day}
+                                          type="button"
+                                          onClick={() => {
+                                            const s = new Set(staffDutyDraft.offDays || []);
+                                            if (s.has(wd.day)) s.delete(wd.day);
+                                            else s.add(wd.day);
+                                            setStaffDutyDraft((prev) => ({
+                                              ...prev,
+                                              offDays: Array.from(s),
+                                            }));
+                                          }}
+                                          className={`px-2 py-0.5 rounded-lg border text-[10px] font-bold cursor-pointer ${
+                                            isOff
+                                              ? 'bg-rose-500/16 border-rose-500/40 text-rose-700 dark:text-rose-300'
+                                              : 'bg-[var(--surface)] border-[var(--border-subtle)] text-[var(--text-soft)]'
+                                          }`}
+                                        >
+                                          {lang === 'bn' ? wd.bn : wd.en}
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+
+                                  <button
+                                    type="button"
+                                    disabled={updateDuty.isPending}
+                                    onClick={() => {
+                                      triggerHaptic('success');
+                                      const clean = normalizeDutySchedule({
+                                        ...staffDutyDraft,
+                                        enabled: true,
+                                      });
+                                      updateDuty.mutate(
+                                        {
+                                          staffId: member.id,
+                                          schedule: clean,
+                                        },
+                                        {
+                                          onSuccess: () => {
+                                            setEditingStaffDutyId(null);
+                                            showToast(
+                                              lang === 'bn'
+                                                ? `${member.name}-এর ডিউটি টাইম সেভ হয়েছে`
+                                                : `Saved duty schedule for ${member.name}`,
+                                            );
+                                          },
+                                          onError: (err) =>
+                                            showToast((err as Error).message, {
+                                              variant: 'error',
+                                            }),
+                                        },
+                                      );
+                                    }}
+                                    className="w-full py-2 rounded-xl bg-[var(--primary)] text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer tactile"
+                                  >
+                                    <Save className="w-3.5 h-3.5" />
+                                    <span>{t('save')}</span>
+                                  </button>
+                                </div>
+                              );
+                            })()}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })()}
+            </div>
+          )}
+        </div>
+
+        {/* Delivery Management (Owner Only) */}
+        {isOwner && (
+          <div>
             <button
               type="button"
               aria-expanded={openSection === 'delivery'}
               onClick={() => toggleSection('delivery')}
-              className="w-full min-h-[56px] px-3.5 py-2.5 flex items-center justify-between gap-3 cursor-pointer text-left tactile"
+              className="w-full min-h-[54px] px-3.5 py-2.5 flex items-center justify-between gap-3 cursor-pointer text-left"
             >
               <span className="flex items-center gap-3 min-w-0">
-                <span className="w-9 h-9 rounded-2xl bg-[var(--primary)]/12 text-[var(--primary)] flex items-center justify-center shrink-0">
-                  <Truck className="w-4.5 h-4.5" />
+                <span className="w-8 h-8 rounded-xl bg-[var(--surface-2)] text-[var(--primary)] flex items-center justify-center shrink-0">
+                  <Truck className="w-4 h-4" />
                 </span>
                 <span className="min-w-0">
                   <span className="flex items-center gap-1.5 text-[13.5px] font-bold text-[var(--text)] truncate">
@@ -2435,78 +2198,74 @@ export const SettingsPage: React.FC = () => {
             </button>
 
             {openSection === 'delivery' && (
-              <div className="px-3.5 pb-3.5 pt-2.5 border-t border-[var(--border-subtle)] space-y-3">
-
-            <label
-              className={`flex items-center justify-between gap-2 p-2.5 rounded-2xl border cursor-pointer ${
-                teamVisible
-                  ? 'bg-blue-500/12 border-[var(--primary)]/40 text-[var(--text)]'
-                  : 'glass-sub border-[var(--border-subtle)] text-[var(--text)]'
-              }`}
-            >
-              <span className="text-xs font-semibold">
-                {t('team_visibility')}
-              </span>
-              <input
-                type="checkbox"
-                checked={teamVisible}
-                onChange={(e) => handleToggleTeamVisible(e.target.checked)}
-                className="w-4 h-4 accent-[var(--primary)]"
-              />
-            </label>
-
-            <div className="grid grid-cols-2 gap-2.5">
-              <div>
-                <label className="block text-[11px] font-semibold text-[var(--text-soft)] mb-1">
-                  {t('inside_dhaka')} (৳)
+              <div className="px-3.5 pb-3.5 pt-2.5 border-t border-[var(--border-subtle)] space-y-3 bg-[var(--surface-2)]/35">
+                <label
+                  className={`flex items-center justify-between gap-2 p-2.5 rounded-xl border cursor-pointer ${
+                    teamVisible
+                      ? 'bg-blue-500/10 border-[var(--primary)]/40 text-[var(--text)]'
+                      : 'bg-[var(--surface)] border-[var(--border-subtle)] text-[var(--text)]'
+                  }`}
+                >
+                  <span className="text-xs font-semibold">{t('team_visibility')}</span>
+                  <input
+                    type="checkbox"
+                    checked={teamVisible}
+                    onChange={(e) => handleToggleTeamVisible(e.target.checked)}
+                    className="w-4 h-4 accent-[var(--primary)]"
+                  />
                 </label>
-                <input
-                  type="number"
-                  value={delInside}
-                  onChange={(e) => setDelInside(Math.max(0, Number(e.target.value) || 0))}
-                  className="w-full px-3 py-2 rounded-2xl glass-input text-sm font-bold tabular-nums"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] font-semibold text-[var(--text-soft)] mb-1">
-                  {t('outside_dhaka')} (৳)
-                </label>
-                <input
-                  type="number"
-                  value={delOutside}
-                  onChange={(e) => setDelOutside(Math.max(0, Number(e.target.value) || 0))}
-                  className="w-full px-3 py-2 rounded-2xl glass-input text-sm font-bold tabular-nums"
-                />
-              </div>
-            </div>
 
-            <button
-              type="button"
-              disabled={busy}
-              onClick={handleSaveDelivery}
-              className="w-full py-2.5 rounded-2xl bg-[var(--primary)] text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer tactile"
-            >
-              <Save className="w-4 h-4" />
-              <span>{t('save')}</span>
-            </button>
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-[var(--text-soft)] mb-1">
+                      {t('inside_dhaka')} (৳)
+                    </label>
+                    <input
+                      type="number"
+                      value={delInside}
+                      onChange={(e) => setDelInside(Math.max(0, Number(e.target.value) || 0))}
+                      className="w-full px-3 py-2 rounded-xl glass-input text-sm font-bold tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-[var(--text-soft)] mb-1">
+                      {t('outside_dhaka')} (৳)
+                    </label>
+                    <input
+                      type="number"
+                      value={delOutside}
+                      onChange={(e) => setDelOutside(Math.max(0, Number(e.target.value) || 0))}
+                      className="w-full px-3 py-2 rounded-xl glass-input text-sm font-bold tabular-nums"
+                    />
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={handleSaveDelivery}
+                  className="w-full py-2.5 rounded-xl bg-[var(--primary)] text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer tactile"
+                >
+                  <Save className="w-4 h-4" />
+                  <span>{t('save')}</span>
+                </button>
               </div>
             )}
-          </section>
-        </>
-      )}
+          </div>
+        )}
 
-      {/* 5. Expense Settings (Owner or manage_expenses) */}
-      {canManageExpenses && (
-        <section className="glass-panel rounded-3xl overflow-hidden">
+        {/* Expenses & Ad Spend */}
+        {canManageExpenses && (
+          <div>
             <button
               type="button"
               aria-expanded={openSection === 'expenses'}
               onClick={() => toggleSection('expenses')}
-              className="w-full min-h-[56px] px-3.5 py-2.5 flex items-center justify-between gap-3 cursor-pointer text-left tactile"
+              className="w-full min-h-[54px] px-3.5 py-2.5 flex items-center justify-between gap-3 cursor-pointer text-left"
             >
               <span className="flex items-center gap-3 min-w-0">
-                <span className="w-9 h-9 rounded-2xl bg-[var(--primary)]/12 text-[var(--primary)] flex items-center justify-center shrink-0">
-                  <Wallet className="w-4.5 h-4.5" />
+                <span className="w-8 h-8 rounded-xl bg-[var(--surface-2)] text-[var(--primary)] flex items-center justify-center shrink-0">
+                  <Wallet className="w-4 h-4" />
                 </span>
                 <span className="min-w-0">
                   <span className="flex items-center gap-1.5 text-[13.5px] font-bold text-[var(--text)] truncate">
@@ -2528,115 +2287,112 @@ export const SettingsPage: React.FC = () => {
             </button>
 
             {openSection === 'expenses' && (
-              <div className="px-3.5 pb-3.5 pt-2.5 border-t border-[var(--border-subtle)] space-y-4">
-            <div className="space-y-3">
+              <div className="px-3.5 pb-3.5 pt-2.5 border-t border-[var(--border-subtle)] space-y-4 bg-[var(--surface-2)]/35">
+                <div className="space-y-3">
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="block text-[11px] font-semibold text-[var(--text-soft)] mb-1">
+                        {t('daily_fb_boost')}
+                      </label>
+                      <input
+                        type="number"
+                        step="0.5"
+                        value={adDailyUsd}
+                        onChange={(e) => setAdDailyUsd(Math.max(0, Number(e.target.value) || 0))}
+                        className="w-full px-3 py-2 rounded-xl glass-input text-sm font-bold tabular-nums"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-[var(--text-soft)] mb-1">
+                        {t('usd_rate')}
+                      </label>
+                      <input
+                        type="number"
+                        value={usdRate}
+                        onChange={(e) => setUsdRate(Math.max(0, Number(e.target.value) || 0))}
+                        className="w-full px-3 py-2 rounded-xl glass-input text-sm font-bold tabular-nums"
+                      />
+                    </div>
+                  </div>
 
-              <div className="grid grid-cols-2 gap-2.5">
-                <div>
-                  <label className="block text-[11px] font-semibold text-[var(--text-soft)] mb-1">
-                    {t('daily_fb_boost')}
-                  </label>
-                  <input
-                    type="number"
-                    step="0.5"
-                    value={adDailyUsd}
-                    onChange={(e) => setAdDailyUsd(Math.max(0, Number(e.target.value) || 0))}
-                    className="w-full px-3 py-2 rounded-2xl glass-input text-sm font-bold tabular-nums"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-semibold text-[var(--text-soft)] mb-1">
-                    {t('usd_rate')}
-                  </label>
-                  <input
-                    type="number"
-                    value={usdRate}
-                    onChange={(e) => setUsdRate(Math.max(0, Number(e.target.value) || 0))}
-                    className="w-full px-3 py-2 rounded-2xl glass-input text-sm font-bold tabular-nums"
-                  />
-                </div>
-              </div>
-
-              <div className="space-y-1.5">
-                <div className="text-xs font-bold text-[var(--text-soft)]">{t('monthly_wages')}</div>
-                {wages.map((w) => (
-                  <div
-                    key={w.id}
-                    className="flex items-center justify-between px-3 py-2 rounded-2xl glass-sub text-xs"
-                  >
-                    <span className="font-semibold">{w.name}</span>
-                    <div className="flex items-center gap-2">
-                      <span className="font-bold tabular-nums">{fmtBDT(w.monthly)}</span>
+                  <div className="space-y-1.5">
+                    <div className="text-xs font-bold text-[var(--text-soft)]">{t('monthly_wages')}</div>
+                    {wages.map((w) => (
+                      <div
+                        key={w.id}
+                        className="flex items-center justify-between px-3 py-2 rounded-xl bg-[var(--surface)] border border-[var(--border-subtle)] text-xs"
+                      >
+                        <span className="font-semibold">{w.name}</span>
+                        <div className="flex items-center gap-2">
+                          <span className="font-bold tabular-nums">{fmtBDT(w.monthly)}</span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setWages((prev) => prev.filter((item) => item.id !== w.id))
+                            }
+                            className="text-[var(--danger)] cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                    <div className="flex gap-1.5">
+                      <input
+                        type="text"
+                        value={newWageName}
+                        onChange={(e) => setNewWageName(e.target.value)}
+                        placeholder={lang === 'bn' ? 'স্টাফের নাম' : 'Staff name'}
+                        className="flex-1 px-3 py-2 rounded-xl glass-input text-xs"
+                      />
+                      <input
+                        type="number"
+                        value={newWageMonthly}
+                        onChange={(e) => setNewWageMonthly(e.target.value)}
+                        placeholder="৳"
+                        className="w-24 px-3 py-2 rounded-xl glass-input text-xs tabular-nums"
+                      />
                       <button
                         type="button"
-                        onClick={() => setWages((prev) => prev.filter((item) => item.id !== w.id))}
-                        className="text-[var(--danger)] cursor-pointer"
+                        onClick={handleAddWage}
+                        className="px-3 rounded-xl bg-[var(--surface)] border border-[var(--border)] text-[var(--primary)] cursor-pointer tactile"
                       >
-                        <Trash2 className="w-3.5 h-3.5" />
+                        <Plus className="w-4 h-4" />
                       </button>
                     </div>
                   </div>
-                ))}
-                <div className="flex gap-1.5">
-                  <input
-                    type="text"
-                    value={newWageName}
-                    onChange={(e) => setNewWageName(e.target.value)}
-                    placeholder={lang === 'bn' ? 'স্টাফের নাম' : 'Staff name'}
-                    className="flex-1 px-3 py-2 rounded-2xl glass-input text-xs"
-                  />
-                  <input
-                    type="number"
-                    value={newWageMonthly}
-                    onChange={(e) => setNewWageMonthly(e.target.value)}
-                    placeholder="৳"
-                    className="w-24 px-3 py-2 rounded-2xl glass-input text-xs tabular-nums"
-                  />
+
                   <button
                     type="button"
-                    onClick={handleAddWage}
-                    className="px-3 rounded-2xl glass-sub text-[var(--primary)] cursor-pointer tactile"
+                    disabled={busy}
+                    onClick={handleSaveExpenses}
+                    className="w-full py-2.5 rounded-xl bg-[var(--primary)] text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer tactile"
                   >
-                    <Plus className="w-4 h-4" />
+                    <Save className="w-4 h-4" />
+                    <span>{t('save_expenses')}</span>
                   </button>
                 </div>
-              </div>
 
-              <button
-                type="button"
-                disabled={busy}
-                onClick={handleSaveExpenses}
-                className="w-full py-2.5 rounded-2xl bg-[var(--primary)] text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer tactile"
-              >
-                <Save className="w-4 h-4" />
-                <span>{t('save_expenses')}</span>
-              </button>
-            </div>
-
-            <div className="pt-3 border-t border-dashed border-[var(--border-subtle)]">
-              <Suspense fallback={null}>
-                <ExpenseManagerPanel compact />
-              </Suspense>
-            </div>
+                <div className="pt-3 border-t border-dashed border-[var(--border-subtle)]">
+                  <ExpenseManagerPanel compact />
+                </div>
               </div>
             )}
-          </section>
-      )}
+          </div>
+        )}
 
-      {/* 6 & 7. Product & Size Management (Owner or manage_products) */}
-      {canManageProducts && (
-        <>
-          {/* 6. Product, Variant & Size Management (Collapsible) */}
-          <section className="glass-panel rounded-3xl overflow-hidden">
+        {/* Products & Catalog */}
+        {canManageProducts && (
+          <div>
             <button
               type="button"
               aria-expanded={openSection === 'products'}
               onClick={() => toggleSection('products')}
-              className="w-full min-h-[56px] px-3.5 py-2.5 flex items-center justify-between gap-3 cursor-pointer text-left tactile"
+              className="w-full min-h-[54px] px-3.5 py-2.5 flex items-center justify-between gap-3 cursor-pointer text-left"
             >
               <span className="flex items-center gap-3 min-w-0">
-                <span className="w-9 h-9 rounded-2xl bg-[var(--primary)]/12 text-[var(--primary)] flex items-center justify-center shrink-0">
-                  <ShoppingBag className="w-4.5 h-4.5" />
+                <span className="w-8 h-8 rounded-xl bg-[var(--surface-2)] text-[var(--primary)] flex items-center justify-center shrink-0">
+                  <ShoppingBag className="w-4 h-4" />
                 </span>
                 <span className="min-w-0">
                   <span className="flex items-center gap-1.5 text-[13.5px] font-bold text-[var(--text)] truncate">
@@ -2656,354 +2412,366 @@ export const SettingsPage: React.FC = () => {
             </button>
 
             {openSection === 'products' && (
-              <div className="px-3.5 pb-3.5 pt-2.5 border-t border-[var(--border-subtle)] space-y-3">
-
-            {/* Add New Product Form */}
-            <form onSubmit={handleAddProduct} className="space-y-2 p-3 rounded-2xl glass-sub">
-              <div className="grid grid-cols-3 gap-2">
-                <input
-                  type="text"
-                  required
-                  value={newProdName}
-                  onChange={(e) => setNewProdName(e.target.value)}
-                  placeholder={lang === 'bn' ? 'প্রোডাক্ট নাম' : 'Product name'}
-                  className="col-span-2 px-3 py-2 rounded-xl glass-input text-xs"
-                />
-                <input
-                  type="text"
-                  required
-                  value={newProdShort}
-                  onChange={(e) => setNewProdShort(e.target.value)}
-                  placeholder="Code (PSN)"
-                  className="px-3 py-2 rounded-xl glass-input text-xs uppercase"
-                />
-              </div>
-              <div className="grid grid-cols-3 gap-2">
-                <input
-                  type="number"
-                  required
-                  value={newProdPrice}
-                  onChange={(e) => setNewProdPrice(e.target.value)}
-                  placeholder={lang === 'bn' ? 'বিক্রয়মূল্য ৳' : 'Price ৳'}
-                  className="px-3 py-2 rounded-xl glass-input text-xs tabular-nums"
-                />
-                <input
-                  type="number"
-                  value={newProdCost}
-                  onChange={(e) => setNewProdCost(e.target.value)}
-                  placeholder={lang === 'bn' ? 'ক্রয়মূল্য ৳' : 'Cost ৳'}
-                  className="px-3 py-2 rounded-xl glass-input text-xs tabular-nums"
-                />
-                <input
-                  type="text"
-                  value={newProdVariants}
-                  onChange={(e) => setNewProdVariants(e.target.value)}
-                  placeholder={lang === 'bn' ? 'ভেরিয়েন্ট (,)' : 'Variants (,)'}
-                  className="px-3 py-2 rounded-xl glass-input text-xs"
-                />
-              </div>
-              <div className="space-y-1.5">
-                <input
-                  type="text"
-                  value={newProdSizes}
-                  onChange={(e) => setNewProdSizes(e.target.value)}
-                  placeholder={
-                    lang === 'bn'
-                      ? 'প্রোডাক্টের সাইজ (কমা দিয়ে: 5", 6", 8" — খালি রাখলে সব সাইজ দেখাবে)'
-                      : 'Product sizes (comma: 5", 6", 8" — leave blank for all)'
-                  }
-                  className="w-full px-3 py-2 rounded-xl glass-input text-xs"
-                />
-                {sizes.length > 0 && (
-                  <div className="flex flex-wrap gap-1">
-                    {sizes.map((sz) => {
-                      const active = parseCommaList(newProdSizes).includes(sz.name);
-                      return (
-                        <button
-                          key={sz.name}
-                          type="button"
-                          onClick={() => toggleSizeToken(newProdSizes, sz.name, setNewProdSizes)}
-                          className={`px-2 py-0.5 rounded-full border text-[10.5px] font-bold inline-flex items-center gap-1 cursor-pointer tactile ${
-                            active
-                              ? 'bg-[var(--primary)] text-white border-[var(--primary)] shadow-xs'
-                              : 'bg-white/85 dark:bg-slate-800/75 border-slate-200/90 dark:border-slate-700/80 text-[var(--text-soft)]'
-                          }`}
-                        >
-                          {active && <Check className="w-2.5 h-2.5 stroke-[3]" />}
-                          <span>{sz.name}</span>
-                        </button>
-                      );
-                    })}
+              <div className="px-3.5 pb-3.5 pt-2.5 border-t border-[var(--border-subtle)] space-y-3 bg-[var(--surface-2)]/35">
+                <form
+                  onSubmit={handleAddProduct}
+                  className="space-y-2 p-3 rounded-xl bg-[var(--surface)] border border-[var(--border-subtle)]"
+                >
+                  <div className="grid grid-cols-3 gap-2">
+                    <input
+                      type="text"
+                      required
+                      value={newProdName}
+                      onChange={(e) => setNewProdName(e.target.value)}
+                      placeholder={lang === 'bn' ? 'প্রোডাক্ট নাম' : 'Product name'}
+                      className="col-span-2 px-3 py-2 rounded-xl glass-input text-xs"
+                    />
+                    <input
+                      type="text"
+                      required
+                      value={newProdShort}
+                      onChange={(e) => setNewProdShort(e.target.value)}
+                      placeholder="Code (PSN)"
+                      className="px-3 py-2 rounded-xl glass-input text-xs uppercase"
+                    />
                   </div>
-                )}
-              </div>
-              <button
-                type="submit"
-                disabled={busy}
-                className="w-full py-2 rounded-xl bg-[var(--primary)] text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer tactile"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>{lang === 'bn' ? 'নতুন প্রোডাক্ট যোগ করুন' : 'Add Product'}</span>
-              </button>
-            </form>
-
-            {/* Product List with Edit & Delete */}
-            <div className="space-y-2">
-              {products.map((prod) => {
-                const url = getMediaUrl(prod.image_path);
-                const costVal = costMap.get(prod.id) ?? 0;
-                const prodSizes = getProductSizes(prod, settings, sizes);
-                const isCustomSizes = Boolean(settings?.company?.product_sizes?.[prod.id]?.length);
-                const isEditing = editingProdId === prod.id;
-                const isConfirmDelete = confirmDeleteProdId === prod.id;
-
-                return (
-                  <div key={prod.id} className="p-2.5 rounded-2xl glass-sub space-y-2">
-                    <div className="flex items-center gap-2.5">
-                      <label className="w-11 h-11 rounded-xl glass-card overflow-hidden flex items-center justify-center shrink-0 cursor-pointer relative">
-                        {url ? (
-                          <img src={url} alt={prod.name} className="w-full h-full object-cover" />
-                        ) : (
-                          <ImagePlus className="w-4 h-4 text-[var(--primary)]" />
-                        )}
-                        <input
-                          type="file"
-                          accept="image/*"
-                          onChange={(e) => {
-                            const f = e.target.files?.[0];
-                            if (f) handleProductImageUpload(prod, f);
-                          }}
-                          className="hidden"
-                        />
-                      </label>
-
-                      <div className="flex-1 min-w-0">
-                        <div className="text-[13px] font-bold text-[var(--text)] leading-snug break-words">
-                          {prod.name}{' '}
-                          <span className="text-[var(--primary)] font-extrabold">({prod.short})</span>
-                        </div>
-                        <div className="text-[11px] text-[var(--text-soft)] tabular-nums mt-0.5">
-                          {fmtBDT(prod.price)} · {lang === 'bn' ? 'ক্রয়' : 'Cost'} {fmtBDT(costVal)}
-                          {prod.variants?.length ? ` · ${prod.variants.join(', ')}` : ''}
-                        </div>
-                        <div className="text-[10.5px] text-[var(--text-soft)] mt-0.5 truncate">
-                          {lang === 'bn' ? 'সাইজ:' : 'Sizes:'}{' '}
-                          <span className="font-semibold text-[var(--text)]">
-                            {prodSizes.join(', ') || '—'}
-                          </span>
-                          {!isCustomSizes && (
-                            <span className="ml-1 opacity-75">
-                              ({lang === 'bn' ? 'ডিফল্ট' : 'default'})
-                            </span>
-                          )}
-                        </div>
-                      </div>
-
-                      <div className="flex items-center gap-1 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            triggerHaptic('light');
-                            handleToggleProductActive(prod);
-                          }}
-                          className={`px-2 py-1 rounded-full text-[10px] font-bold cursor-pointer tactile ${
-                            prod.active !== false
-                              ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                              : 'bg-red-500/15 text-red-700 dark:text-red-300'
-                          }`}
-                        >
-                          {prod.active !== false ? 'ON' : 'OFF'}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            triggerHaptic('light');
-                            if (isEditing) setEditingProdId(null);
-                            else startEditProduct(prod);
-                          }}
-                          title={t('edit')}
-                          className="w-7 h-7 rounded-xl glass-card text-[var(--primary)] flex items-center justify-center cursor-pointer tactile"
-                        >
-                          {isEditing ? <X className="w-3.5 h-3.5" /> : <Pencil className="w-3.5 h-3.5" />}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            triggerHaptic('warning');
-                            setConfirmDeleteProdId(isConfirmDelete ? null : prod.id);
-                          }}
-                          title={t('delete')}
-                          className="w-7 h-7 rounded-xl bg-red-500/12 text-[var(--danger)] flex items-center justify-center cursor-pointer tactile"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    </div>
-
-                    {isConfirmDelete && (
-                      <div className="p-2 rounded-xl bg-red-500/10 border border-red-500/25 flex items-center justify-between gap-2 text-xs">
-                        <span className="font-semibold text-[var(--danger)]">
-                          {lang === 'bn'
-                            ? `"${prod.name}" ডিলিট করবেন?`
-                            : `Delete "${prod.name}"?`}
-                        </span>
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() => handleDeleteProduct(prod)}
-                            className="px-2.5 py-1 rounded-lg bg-red-600 text-white text-[11px] font-bold cursor-pointer tactile"
-                          >
-                            {t('delete')}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setConfirmDeleteProdId(null)}
-                            className="px-2.5 py-1 rounded-lg glass-card text-[11px] font-bold cursor-pointer"
-                          >
-                            {t('cancel')}
-                          </button>
-                        </div>
+                  <div className="grid grid-cols-3 gap-2">
+                    <input
+                      type="number"
+                      required
+                      value={newProdPrice}
+                      onChange={(e) => setNewProdPrice(e.target.value)}
+                      placeholder={lang === 'bn' ? 'বিক্রয়মূল্য ৳' : 'Price ৳'}
+                      className="px-3 py-2 rounded-xl glass-input text-xs tabular-nums"
+                    />
+                    <input
+                      type="number"
+                      value={newProdCost}
+                      onChange={(e) => setNewProdCost(e.target.value)}
+                      placeholder={lang === 'bn' ? 'ক্রয়মূল্য ৳' : 'Cost ৳'}
+                      className="px-3 py-2 rounded-xl glass-input text-xs tabular-nums"
+                    />
+                    <input
+                      type="text"
+                      value={newProdVariants}
+                      onChange={(e) => setNewProdVariants(e.target.value)}
+                      placeholder={lang === 'bn' ? 'ভেরিয়েন্ট (,)' : 'Variants (,)'}
+                      className="px-3 py-2 rounded-xl glass-input text-xs"
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <input
+                      type="text"
+                      value={newProdSizes}
+                      onChange={(e) => setNewProdSizes(e.target.value)}
+                      placeholder={
+                        lang === 'bn'
+                          ? 'প্রোডাক্টের সাইজ (কমা দিয়ে: 5", 6", 8" — খালি রাখলে সব সাইজ দেখাবে)'
+                          : 'Product sizes (comma: 5", 6", 8" — leave blank for all)'
+                      }
+                      className="w-full px-3 py-2 rounded-xl glass-input text-xs"
+                    />
+                    {sizes.length > 0 && (
+                      <div className="flex flex-wrap gap-1">
+                        {sizes.map((sz) => {
+                          const active = parseCommaList(newProdSizes).includes(sz.name);
+                          return (
+                            <button
+                              key={sz.name}
+                              type="button"
+                              onClick={() => toggleSizeToken(newProdSizes, sz.name, setNewProdSizes)}
+                              className={`px-2 py-0.5 rounded-full border text-[10.5px] font-bold inline-flex items-center gap-1 cursor-pointer tactile ${
+                                active
+                                  ? 'bg-[var(--primary)] text-white border-[var(--primary)]'
+                                  : 'bg-[var(--surface-2)] border-[var(--border)] text-[var(--text-soft)]'
+                              }`}
+                            >
+                              {active && <Check className="w-2.5 h-2.5 stroke-[3]" />}
+                              <span>{sz.name}</span>
+                            </button>
+                          );
+                        })}
                       </div>
                     )}
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={busy}
+                    className="w-full py-2 rounded-xl bg-[var(--primary)] text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer tactile"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>{lang === 'bn' ? 'নতুন প্রোডাক্ট যোগ করুন' : 'Add Product'}</span>
+                  </button>
+                </form>
 
-                    {isEditing && (
-                      <form
-                        onSubmit={handleSaveEditProduct}
-                        className="p-2.5 rounded-xl glass-card space-y-2 border border-[var(--primary)]/25"
+                <div className="space-y-2">
+                  {products.map((prod) => {
+                    const url = getMediaUrl(prod.image_path);
+                    const costVal = costMap.get(prod.id) ?? 0;
+                    const prodSizes = getProductSizes(prod, settings, sizes);
+                    const isCustomSizes = Boolean(settings?.company?.product_sizes?.[prod.id]?.length);
+                    const isEditing = editingProdId === prod.id;
+                    const isConfirmDelete = confirmDeleteProdId === prod.id;
+
+                    return (
+                      <div
+                        key={prod.id}
+                        className="p-2.5 rounded-xl bg-[var(--surface)] border border-[var(--border-subtle)] space-y-2"
                       >
-                        <div className="grid grid-cols-3 gap-2">
-                          <input
-                            type="text"
-                            required
-                            value={editProdName}
-                            onChange={(e) => setEditProdName(e.target.value)}
-                            placeholder={lang === 'bn' ? 'প্রোডাক্ট নাম' : 'Product name'}
-                            className="col-span-2 px-2.5 py-1.5 rounded-xl glass-input text-xs"
-                          />
-                          <input
-                            type="text"
-                            required
-                            value={editProdShort}
-                            onChange={(e) => setEditProdShort(e.target.value)}
-                            placeholder="Code"
-                            className="px-2.5 py-1.5 rounded-xl glass-input text-xs uppercase"
-                          />
-                        </div>
-                        <div className="grid grid-cols-3 gap-2">
-                          <div>
-                            <label className="block text-[10px] font-semibold text-[var(--text-soft)] mb-0.5">
-                              {lang === 'bn' ? 'বিক্রয়মূল্য' : 'Price'}
-                            </label>
+                        <div className="flex items-center gap-2.5">
+                          <label className="w-11 h-11 rounded-xl bg-[var(--surface-2)] border border-[var(--border-subtle)] overflow-hidden flex items-center justify-center shrink-0 cursor-pointer relative">
+                            {url ? (
+                              <img src={url} alt={prod.name} className="w-full h-full object-cover" />
+                            ) : (
+                              <ImagePlus className="w-4 h-4 text-[var(--primary)]" />
+                            )}
                             <input
-                              type="number"
-                              required
-                              value={editProdPrice}
-                              onChange={(e) => setEditProdPrice(e.target.value)}
-                              className="w-full px-2.5 py-1.5 rounded-xl glass-input text-xs tabular-nums"
+                              type="file"
+                              accept="image/*"
+                              onChange={(e) => {
+                                const f = e.target.files?.[0];
+                                if (f) handleProductImageUpload(prod, f);
+                              }}
+                              className="hidden"
                             />
-                          </div>
-                          <div>
-                            <label className="block text-[10px] font-semibold text-[var(--text-soft)] mb-0.5">
-                              {lang === 'bn' ? 'ক্রয়মূল্য' : 'Cost'}
-                            </label>
-                            <input
-                              type="number"
-                              value={editProdCost}
-                              onChange={(e) => setEditProdCost(e.target.value)}
-                              className="w-full px-2.5 py-1.5 rounded-xl glass-input text-xs tabular-nums"
-                            />
-                          </div>
-                          <div>
-                            <label className="block text-[10px] font-semibold text-[var(--text-soft)] mb-0.5">
-                              {lang === 'bn' ? 'ভেরিয়েন্ট (,)' : 'Variants (,)'}
-                            </label>
-                            <input
-                              type="text"
-                              value={editProdVariants}
-                              onChange={(e) => setEditProdVariants(e.target.value)}
-                              className="w-full px-2.5 py-1.5 rounded-xl glass-input text-xs"
-                            />
-                          </div>
-                        </div>
-
-                        <div className="space-y-1">
-                          <label className="block text-[10px] font-semibold text-[var(--text-soft)]">
-                            {lang === 'bn'
-                              ? 'এই প্রোডাক্টের নির্দিষ্ট সাইজ (, দিয়ে লিখুন বা নিচে চাপুন)'
-                              : 'Product-specific sizes (comma-separated or tap below)'}
                           </label>
-                          <input
-                            type="text"
-                            value={editProdSizes}
-                            onChange={(e) => setEditProdSizes(e.target.value)}
-                            placeholder='5", 6", 8", 10", 12"'
-                            className="w-full px-2.5 py-1.5 rounded-xl glass-input text-xs"
-                          />
-                          {sizes.length > 0 && (
-                            <div className="flex flex-wrap gap-1 pt-0.5">
-                              {sizes.map((sz) => {
-                                const active = parseCommaList(editProdSizes).includes(sz.name);
-                                return (
-                                  <button
-                                    key={sz.name}
-                                    type="button"
-                                    onClick={() =>
-                                      toggleSizeToken(editProdSizes, sz.name, setEditProdSizes)
-                                    }
-                                    className={`px-2 py-0.5 rounded-full border text-[10.5px] font-bold inline-flex items-center gap-1 cursor-pointer tactile ${
-                                      active
-                                        ? 'bg-[var(--primary)] text-white border-[var(--primary)] shadow-xs'
-                                        : 'bg-white/85 dark:bg-slate-800/75 border-slate-200/90 dark:border-slate-700/80 text-[var(--text-soft)]'
-                                    }`}
-                                  >
-                                    {active && <Check className="w-2.5 h-2.5 stroke-[3]" />}
-                                    <span>{sz.name}</span>
-                                  </button>
-                                );
-                              })}
+
+                          <div className="flex-1 min-w-0">
+                            <div className="text-[13px] font-bold text-[var(--text)] leading-snug break-words">
+                              {prod.name}{' '}
+                              <span className="text-[var(--primary)] font-extrabold">
+                                ({prod.short})
+                              </span>
                             </div>
-                          )}
+                            <div className="text-[11px] text-[var(--text-soft)] tabular-nums mt-0.5">
+                              {fmtBDT(prod.price)} · {lang === 'bn' ? 'ক্রয়' : 'Cost'}{' '}
+                              {fmtBDT(costVal)}
+                              {prod.variants?.length ? ` · ${prod.variants.join(', ')}` : ''}
+                            </div>
+                            <div className="text-[10.5px] text-[var(--text-soft)] mt-0.5 truncate">
+                              {lang === 'bn' ? 'সাইজ:' : 'Sizes:'}{' '}
+                              <span className="font-semibold text-[var(--text)]">
+                                {prodSizes.join(', ') || '—'}
+                              </span>
+                              {!isCustomSizes && (
+                                <span className="ml-1 opacity-75">
+                                  ({lang === 'bn' ? 'ডিফল্ট' : 'default'})
+                                </span>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                triggerHaptic('light');
+                                handleToggleProductActive(prod);
+                              }}
+                              className={`px-2 py-1 rounded-full text-[10px] font-bold cursor-pointer tactile ${
+                                prod.active !== false
+                                  ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                                  : 'bg-red-500/15 text-red-700 dark:text-red-300'
+                              }`}
+                            >
+                              {prod.active !== false ? 'ON' : 'OFF'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                triggerHaptic('light');
+                                if (isEditing) setEditingProdId(null);
+                                else startEditProduct(prod);
+                              }}
+                              title={t('edit')}
+                              className="w-7 h-7 rounded-lg bg-[var(--surface-2)] text-[var(--primary)] flex items-center justify-center cursor-pointer tactile"
+                            >
+                              {isEditing ? (
+                                <X className="w-3.5 h-3.5" />
+                              ) : (
+                                <Pencil className="w-3.5 h-3.5" />
+                              )}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                triggerHaptic('warning');
+                                setConfirmDeleteProdId(isConfirmDelete ? null : prod.id);
+                              }}
+                              title={t('delete')}
+                              className="w-7 h-7 rounded-lg bg-red-500/12 text-[var(--danger)] flex items-center justify-center cursor-pointer tactile"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
                         </div>
 
-                        <div className="flex items-center gap-2 pt-1">
-                          <button
-                            type="submit"
-                            disabled={busy}
-                            className="flex-1 py-1.5 rounded-xl bg-[var(--primary)] text-white text-xs font-bold flex items-center justify-center gap-1 cursor-pointer tactile"
+                        {isConfirmDelete && (
+                          <div className="p-2 rounded-xl bg-red-500/10 border border-red-500/25 flex items-center justify-between gap-2 text-xs">
+                            <span className="font-semibold text-[var(--danger)]">
+                              {lang === 'bn'
+                                ? `"${prod.name}" ডিলিট করবেন?`
+                                : `Delete "${prod.name}"?`}
+                            </span>
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => handleDeleteProduct(prod)}
+                                className="px-2.5 py-1 rounded-lg bg-red-600 text-white text-[11px] font-bold cursor-pointer tactile"
+                              >
+                                {t('delete')}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteProdId(null)}
+                                className="px-2.5 py-1 rounded-lg bg-[var(--surface-2)] text-[11px] font-bold cursor-pointer"
+                              >
+                                {t('cancel')}
+                              </button>
+                            </div>
+                          </div>
+                        )}
+
+                        {isEditing && (
+                          <form
+                            onSubmit={handleSaveEditProduct}
+                            className="p-2.5 rounded-xl bg-[var(--surface-2)] space-y-2 border border-[var(--primary)]/25"
                           >
-                            <Save className="w-3.5 h-3.5" />
-                            <span>{t('save')}</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setEditingProdId(null)}
-                            className="px-3 py-1.5 rounded-xl glass-sub text-xs font-bold text-[var(--text-soft)] cursor-pointer"
-                          >
-                            {t('cancel')}
-                          </button>
-                        </div>
-                      </form>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
+                            <div className="grid grid-cols-3 gap-2">
+                              <input
+                                type="text"
+                                required
+                                value={editProdName}
+                                onChange={(e) => setEditProdName(e.target.value)}
+                                placeholder={lang === 'bn' ? 'প্রোডাক্ট নাম' : 'Product name'}
+                                className="col-span-2 px-2.5 py-1.5 rounded-xl glass-input text-xs"
+                              />
+                              <input
+                                type="text"
+                                required
+                                value={editProdShort}
+                                onChange={(e) => setEditProdShort(e.target.value)}
+                                placeholder="Code"
+                                className="px-2.5 py-1.5 rounded-xl glass-input text-xs uppercase"
+                              />
+                            </div>
+                            <div className="grid grid-cols-3 gap-2">
+                              <div>
+                                <label className="block text-[10px] font-semibold text-[var(--text-soft)] mb-0.5">
+                                  {lang === 'bn' ? 'বিক্রয়মূল্য' : 'Price'}
+                                </label>
+                                <input
+                                  type="number"
+                                  required
+                                  value={editProdPrice}
+                                  onChange={(e) => setEditProdPrice(e.target.value)}
+                                  className="w-full px-2.5 py-1.5 rounded-xl glass-input text-xs tabular-nums"
+                                />
+                              </div>
+                              <div>
+                                <label className="block text-[10px] font-semibold text-[var(--text-soft)] mb-0.5">
+                                  {lang === 'bn' ? 'ক্রয়মূল্য' : 'Cost'}
+                                </label>
+                                <input
+                                  type="number"
+                                  value={editProdCost}
+                                  onChange={(e) => setEditProdCost(e.target.value)}
+                                  className="w-full px-2.5 py-1.5 rounded-xl glass-input text-xs tabular-nums"
+                                />
+                              </div>
+                              <div>
+                                <label className="block text-[10px] font-semibold text-[var(--text-soft)] mb-0.5">
+                                  {lang === 'bn' ? 'ভেরিয়েন্ট (,)' : 'Variants (,)'}
+                                </label>
+                                <input
+                                  type="text"
+                                  value={editProdVariants}
+                                  onChange={(e) => setEditProdVariants(e.target.value)}
+                                  className="w-full px-2.5 py-1.5 rounded-xl glass-input text-xs"
+                                />
+                              </div>
+                            </div>
+
+                            <div className="space-y-1">
+                              <label className="block text-[10px] font-semibold text-[var(--text-soft)]">
+                                {lang === 'bn'
+                                  ? 'এই প্রোডাক্টের নির্দিষ্ট সাইজ (, দিয়ে লিখুন বা নিচে চাপুন)'
+                                  : 'Product-specific sizes (comma-separated or tap below)'}
+                              </label>
+                              <input
+                                type="text"
+                                value={editProdSizes}
+                                onChange={(e) => setEditProdSizes(e.target.value)}
+                                placeholder='5", 6", 8", 10", 12"'
+                                className="w-full px-2.5 py-1.5 rounded-xl glass-input text-xs"
+                              />
+                              {sizes.length > 0 && (
+                                <div className="flex flex-wrap gap-1 pt-0.5">
+                                  {sizes.map((sz) => {
+                                    const active = parseCommaList(editProdSizes).includes(sz.name);
+                                    return (
+                                      <button
+                                        key={sz.name}
+                                        type="button"
+                                        onClick={() =>
+                                          toggleSizeToken(editProdSizes, sz.name, setEditProdSizes)
+                                        }
+                                        className={`px-2 py-0.5 rounded-full border text-[10.5px] font-bold inline-flex items-center gap-1 cursor-pointer tactile ${
+                                          active
+                                            ? 'bg-[var(--primary)] text-white border-[var(--primary)]'
+                                            : 'bg-[var(--surface)] border-[var(--border)] text-[var(--text-soft)]'
+                                        }`}
+                                      >
+                                        {active && <Check className="w-2.5 h-2.5 stroke-[3]" />}
+                                        <span>{sz.name}</span>
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              )}
+                            </div>
+
+                            <div className="flex items-center gap-2 pt-1">
+                              <button
+                                type="submit"
+                                disabled={busy}
+                                className="flex-1 py-1.5 rounded-xl bg-[var(--primary)] text-white text-xs font-bold flex items-center justify-center gap-1 cursor-pointer tactile"
+                              >
+                                <Save className="w-3.5 h-3.5" />
+                                <span>{t('save')}</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setEditingProdId(null)}
+                                className="px-3 py-1.5 rounded-xl bg-[var(--surface)] border border-[var(--border)] text-xs font-bold text-[var(--text-soft)] cursor-pointer"
+                              >
+                                {t('cancel')}
+                              </button>
+                            </div>
+                          </form>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
             )}
-          </section>
+          </div>
+        )}
 
-          {/* 7. Global Size Presets Management (Collapsible) */}
-          <section className="glass-panel rounded-3xl overflow-hidden">
+        {/* Global Sizes */}
+        {canManageProducts && (
+          <div>
             <button
               type="button"
               aria-expanded={openSection === 'sizes'}
               onClick={() => toggleSection('sizes')}
-              className="w-full min-h-[56px] px-3.5 py-2.5 flex items-center justify-between gap-3 cursor-pointer text-left tactile"
+              className="w-full min-h-[54px] px-3.5 py-2.5 flex items-center justify-between gap-3 cursor-pointer text-left"
             >
               <span className="flex items-center gap-3 min-w-0">
-                <span className="w-9 h-9 rounded-2xl bg-[var(--primary)]/12 text-[var(--primary)] flex items-center justify-center shrink-0">
-                  <Ruler className="w-4.5 h-4.5" />
+                <span className="w-8 h-8 rounded-xl bg-[var(--surface-2)] text-[var(--primary)] flex items-center justify-center shrink-0">
+                  <Ruler className="w-4 h-4" />
                 </span>
                 <span className="min-w-0">
                   <span className="flex items-center gap-1.5 text-[13.5px] font-bold text-[var(--text)] truncate">
@@ -3023,272 +2791,421 @@ export const SettingsPage: React.FC = () => {
             </button>
 
             {openSection === 'sizes' && (
-              <div className="px-3.5 pb-3.5 pt-2.5 border-t border-[var(--border-subtle)] space-y-2.5">
-            <div className="flex flex-wrap gap-1.5">
-              {sizes.map((sz) => (
-                <span
-                  key={sz.name}
-                  className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full glass-sub text-xs font-bold"
-                >
-                  <span>{sz.name}</span>
-                  <button
-                    type="button"
-                    onClick={() => handleDeleteSize(sz.name)}
-                    className="text-[var(--danger)] cursor-pointer"
-                  >
-                    ×
-                  </button>
-                </span>
-              ))}
-            </div>
+              <div className="px-3.5 pb-3.5 pt-2.5 border-t border-[var(--border-subtle)] space-y-2.5 bg-[var(--surface-2)]/35">
+                <div className="flex flex-wrap gap-1.5">
+                  {sizes.map((sz) => (
+                    <span
+                      key={sz.name}
+                      className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[var(--surface)] border border-[var(--border)] text-xs font-bold"
+                    >
+                      <span>{sz.name}</span>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteSize(sz.name)}
+                        className="text-[var(--danger)] cursor-pointer"
+                      >
+                        ×
+                      </button>
+                    </span>
+                  ))}
+                </div>
 
-            <form onSubmit={handleAddSize} className="flex gap-2">
-              <input
-                type="text"
-                value={newSizeName}
-                onChange={(e) => setNewSizeName(e.target.value)}
-                placeholder={lang === 'bn' ? 'নতুন সাইজ (যেমন: 14")' : 'New size (e.g. 14")'}
-                className="flex-1 px-3 py-2 rounded-2xl glass-input text-xs"
-              />
-              <button
-                type="submit"
-                className="px-4 py-2 rounded-2xl bg-[var(--primary)] text-white text-xs font-bold cursor-pointer tactile"
-              >
-                {lang === 'bn' ? 'যোগ' : 'Add'}
-              </button>
-            </form>
+                <form onSubmit={handleAddSize} className="flex gap-2">
+                  <input
+                    type="text"
+                    value={newSizeName}
+                    onChange={(e) => setNewSizeName(e.target.value)}
+                    placeholder={lang === 'bn' ? 'নতুন সাইজ (যেমন: 14")' : 'New size (e.g. 14")'}
+                    className="flex-1 px-3 py-2 rounded-xl glass-input text-xs"
+                  />
+                  <button
+                    type="submit"
+                    className="px-4 py-2 rounded-xl bg-[var(--primary)] text-white text-xs font-bold cursor-pointer tactile"
+                  >
+                    {lang === 'bn' ? 'যোগ' : 'Add'}
+                  </button>
+                </form>
               </div>
             )}
-          </section>
-        </>
-      )}
+          </div>
+        )}
 
-      {/* 8. Data Export & Backup (Collapsible, requires export_print_orders) */}
-      {(isOwner || ownAccess.perms.export_print_orders) && (
-      <section className="glass-panel rounded-3xl overflow-hidden">
-        <button
-          type="button"
-          aria-expanded={openSection === 'backup'}
-          onClick={() => toggleSection('backup')}
-          className="w-full min-h-[56px] px-3.5 py-2.5 flex items-center justify-between gap-3 cursor-pointer text-left tactile"
-        >
-          <span className="flex items-center gap-3 min-w-0">
-            <span className="w-9 h-9 rounded-2xl bg-[var(--primary)]/12 text-[var(--primary)] flex items-center justify-center shrink-0">
-              <HardDrive className="w-4.5 h-4.5" />
-            </span>
-            <span className="min-w-0">
-              <span className="block text-[13.5px] font-bold text-[var(--text)] truncate">
-                {t('data_backup')}
+        {/* Data Export & Backup */}
+        {(isOwner || ownAccess.perms.export_print_orders) && (
+          <div>
+            <button
+              type="button"
+              aria-expanded={openSection === 'backup'}
+              onClick={() => toggleSection('backup')}
+              className="w-full min-h-[54px] px-3.5 py-2.5 flex items-center justify-between gap-3 cursor-pointer text-left"
+            >
+              <span className="flex items-center gap-3 min-w-0">
+                <span className="w-8 h-8 rounded-xl bg-[var(--surface-2)] text-[var(--primary)] flex items-center justify-center shrink-0">
+                  <HardDrive className="w-4 h-4" />
+                </span>
+                <span className="min-w-0">
+                  <span className="block text-[13.5px] font-bold text-[var(--text)] truncate">
+                    {t('data_backup')}
+                  </span>
+                  <span className="block text-[11px] text-[var(--text-soft)] truncate">
+                    Excel (CSV) · JSON
+                  </span>
+                </span>
               </span>
-              <span className="block text-[11px] text-[var(--text-soft)] truncate">
-                Excel (CSV) · JSON
-              </span>
-            </span>
-          </span>
-          <ChevronDown
-            className={`w-4 h-4 text-[var(--text-soft)] shrink-0 ${
-              openSection === 'backup' ? 'rotate-180 text-[var(--primary)]' : ''
-            }`}
-          />
-        </button>
+              <ChevronDown
+                className={`w-4 h-4 text-[var(--text-soft)] shrink-0 ${
+                  openSection === 'backup' ? 'rotate-180 text-[var(--primary)]' : ''
+                }`}
+              />
+            </button>
 
-        {openSection === 'backup' && (
-          <div className="px-3.5 pb-3.5 pt-2.5 border-t border-[var(--border-subtle)]">
-        <div className="grid grid-cols-2 gap-2">
-          <button
-            type="button"
-            onClick={async () => {
-              try {
-                const res = await exportFullBackup(
-                  isOwner,
-                  'csv',
-                  !ownAccess.perms.view_customer_phone,
-                );
-                showToast(
-                  res === 'shared'
-                    ? lang === 'bn'
-                      ? 'Excel ফাইল শেয়ারের জন্য প্রস্তুত'
-                      : 'Excel (CSV) ready to share'
-                    : lang === 'bn'
-                      ? 'Excel (CSV) ডাউনলোড হয়েছে'
-                      : 'Excel (CSV) exported',
-                );
-              } catch {
-                showToast(t('error_generic'), { variant: 'error' });
-              }
-            }}
-            className="py-2.5 rounded-2xl glass-sub text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer tactile text-emerald-700 dark:text-emerald-400"
-          >
-            <Download className="w-4 h-4 shrink-0" />
-            <span>{t('export_csv')}</span>
-          </button>
-          <button
-            type="button"
-            onClick={async () => {
-              try {
-                const res = await exportFullBackup(
-                  isOwner,
-                  'json',
-                  !ownAccess.perms.view_customer_phone,
-                );
-                showToast(
-                  res === 'shared'
-                    ? lang === 'bn'
-                      ? 'JSON ব্যাকআপ শেয়ারের জন্য প্রস্তুত'
-                      : 'JSON backup ready to share'
-                    : lang === 'bn'
-                      ? 'JSON ব্যাকআপ ডাউনলোড হয়েছে'
-                      : 'JSON backup exported',
-                );
-              } catch {
-                showToast(t('error_generic'), { variant: 'error' });
-              }
-            }}
-            className="py-2.5 rounded-2xl glass-sub text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer tactile"
-          >
-            <Download className="w-4 h-4 text-[var(--primary)]" />
-            <span>{t('export_json')}</span>
-          </button>
-        </div>
+            {openSection === 'backup' && (
+              <div className="px-3.5 pb-3.5 pt-2.5 border-t border-[var(--border-subtle)] bg-[var(--surface-2)]/35">
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        const res = await exportFullBackup(
+                          isOwner,
+                          'csv',
+                          !ownAccess.perms.view_customer_phone,
+                        );
+                        showToast(
+                          res === 'shared'
+                            ? lang === 'bn'
+                              ? 'Excel ফাইল শেয়ারের জন্য প্রস্তুত'
+                              : 'Excel (CSV) ready to share'
+                            : lang === 'bn'
+                              ? 'Excel (CSV) ডাউনলোড হয়েছে'
+                              : 'Excel (CSV) exported',
+                        );
+                      } catch {
+                        showToast(t('error_generic'), { variant: 'error' });
+                      }
+                    }}
+                    className="py-2.5 rounded-xl bg-[var(--surface)] border border-[var(--border)] text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer tactile text-emerald-700 dark:text-emerald-400"
+                  >
+                    <Download className="w-4 h-4 shrink-0" />
+                    <span>{t('export_csv')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        const res = await exportFullBackup(
+                          isOwner,
+                          'json',
+                          !ownAccess.perms.view_customer_phone,
+                        );
+                        showToast(
+                          res === 'shared'
+                            ? lang === 'bn'
+                              ? 'JSON ব্যাকআপ শেয়ারের জন্য প্রস্তুত'
+                              : 'JSON backup ready to share'
+                            : lang === 'bn'
+                              ? 'JSON ব্যাকআপ ডাউনলোড হয়েছে'
+                              : 'JSON backup exported',
+                        );
+                      } catch {
+                        showToast(t('error_generic'), { variant: 'error' });
+                      }
+                    }}
+                    className="py-2.5 rounded-xl bg-[var(--surface)] border border-[var(--border)] text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer tactile"
+                  >
+                    <Download className="w-4 h-4 text-[var(--primary)]" />
+                    <span>{t('export_json')}</span>
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Team Activity & Audit Log */}
+        {isOwner && (
+          <div>
+            <button
+              type="button"
+              aria-expanded={openSection === 'audit'}
+              onClick={() => toggleSection('audit')}
+              className="w-full min-h-[54px] px-3.5 py-2.5 flex items-center justify-between gap-3 cursor-pointer text-left"
+            >
+              <span className="flex items-center gap-3 min-w-0">
+                <span className="w-8 h-8 rounded-xl bg-[var(--surface-2)] text-[var(--primary)] flex items-center justify-center shrink-0">
+                  <Activity className="w-4 h-4" />
+                </span>
+                <span className="min-w-0">
+                  <span className="flex items-center gap-1.5 text-[13.5px] font-bold text-[var(--text)] truncate">
+                    <span className="truncate">
+                      {lang === 'bn' ? 'টিম অ্যাক্টিভিটি ও অডিট লগ' : 'Team Activity & Audit Log'}
+                    </span>
+                    <Lock className="w-3 h-3 text-[var(--primary)] shrink-0" />
+                  </span>
+                  <span className="block text-[11px] text-[var(--text-soft)] truncate">
+                    {lang === 'bn'
+                      ? 'অর্ডার, স্ট্যাটাস, পেমেন্ট ও রুলস পরিবর্তন'
+                      : 'Orders, status updates, duty & permission changes'}
+                  </span>
+                </span>
+              </span>
+              <ChevronDown
+                className={`w-4 h-4 text-[var(--text-soft)] shrink-0 ${
+                  openSection === 'audit' ? 'rotate-180 text-[var(--primary)]' : ''
+                }`}
+              />
+            </button>
+
+            {openSection === 'audit' && (
+              <div className="px-3.5 pb-3.5 pt-2.5 border-t border-[var(--border-subtle)] space-y-2.5 bg-[var(--surface-2)]/35">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-semibold text-[var(--text-soft)]">
+                    {lang === 'bn'
+                      ? `সর্বশেষ ${auditLogs.length}টি কার্যক্রম`
+                      : `Latest ${auditLogs.length} activities`}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={auditFetching}
+                    onClick={() => {
+                      triggerHaptic('light');
+                      void refetchAuditLogs();
+                    }}
+                    className="px-2.5 py-1 rounded-full bg-[var(--surface)] border border-[var(--border)] text-[11px] font-bold text-[var(--primary)] inline-flex items-center gap-1 cursor-pointer tactile disabled:opacity-60"
+                  >
+                    <RefreshCw className="w-3 h-3" />
+                    <span>{lang === 'bn' ? 'রিফ্রেশ' : 'Refresh'}</span>
+                  </button>
+                </div>
+
+                {auditLogs.length === 0 ? (
+                  <div className="p-4 rounded-xl bg-[var(--surface)] border border-[var(--border-subtle)] text-center text-xs text-[var(--text-soft)]">
+                    {auditFetching
+                      ? lang === 'bn'
+                        ? 'লোড হচ্ছে...'
+                        : 'Loading...'
+                      : lang === 'bn'
+                        ? 'এখনো কোনো অ্যাক্টিভিটি লগ পাওয়া যায়নি'
+                        : 'No activity logs recorded yet'}
+                  </div>
+                ) : (
+                  <div className="space-y-1.5 max-h-80 overflow-y-auto pr-0.5">
+                    {auditLogs.map((log) => {
+                      const actionLabels: Record<string, [string, string]> = {
+                        created: ['নতুন অর্ডার', 'New Order'],
+                        updated: ['অর্ডার এডিট', 'Order Edited'],
+                        status_changed: ['স্ট্যাটাস পরিবর্তন', 'Status Changed'],
+                        payment_settled: ['পেমেন্ট আপডেট', 'Payment Updated'],
+                        deleted: ['অর্ডার ডিলিট', 'Order Deleted'],
+                        access_changed: ['অ্যাক্সেস পরিবর্তন', 'Access Updated'],
+                        duty_changed: ['ডিউটি শিফট', 'Duty Updated'],
+                        staff_merged: ['টিম মার্জ/রিমুভ', 'Member Merged'],
+                      };
+                      const [bnLbl, enLbl] = actionLabels[log.action] || [log.action, log.action];
+                      return (
+                        <div
+                          key={log.id}
+                          className="p-2.5 rounded-xl bg-[var(--surface)] border border-[var(--border-subtle)] flex items-start justify-between gap-2 text-xs"
+                        >
+                          <div className="min-w-0 space-y-0.5">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="font-bold text-[var(--text)]">{log.actor_name}</span>
+                              <span
+                                className={`px-1.5 py-0.5 rounded-full text-[9.5px] font-bold border ${
+                                  log.category === 'team'
+                                    ? 'bg-violet-500/12 border-violet-500/25 text-violet-700 dark:text-violet-300'
+                                    : 'bg-[var(--primary)]/10 border-[var(--primary)]/25 text-[var(--primary)]'
+                                }`}
+                              >
+                                {lang === 'bn' ? bnLbl : enLbl}
+                              </span>
+                              {log.order_no ? (
+                                <span className="text-[11px] font-extrabold text-[var(--text)] tabular-nums">
+                                  #{log.order_no}
+                                </span>
+                              ) : null}
+                            </div>
+                            {log.target_name && (
+                              <div className="text-[11px] text-[var(--text-soft)] truncate">
+                                {log.target_name}
+                              </div>
+                            )}
+                          </div>
+                          <span className="text-[10px] font-medium text-[var(--text-muted)] tabular-nums shrink-0 whitespace-nowrap">
+                            {formatDateTime(log.created_at, lang)}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         )}
       </section>
-      )}
 
-      {/* 9. Owner-Only Team Activity & Audit Log */}
-      {isOwner && (
-        <section className="glass-panel rounded-3xl overflow-hidden">
+      {/* 4. App & Account Group (Updates, About, Sign Out) */}
+      <section className="bg-[var(--surface)] border border-[var(--border)] rounded-2xl divide-y divide-[var(--border-subtle)] overflow-hidden">
+        {/* App Updates Row */}
+        <div>
           <button
             type="button"
-            aria-expanded={openSection === 'audit'}
-            onClick={() => toggleSection('audit')}
-            className="w-full min-h-[56px] px-3.5 py-2.5 flex items-center justify-between gap-3 cursor-pointer text-left tactile"
+            disabled={checkingUpdate || downloadingUpdate}
+            onClick={handleCheckUpdates}
+            className="w-full min-h-[54px] px-3.5 py-2.5 flex items-center justify-between gap-2.5 cursor-pointer disabled:opacity-70 text-left"
           >
             <span className="flex items-center gap-3 min-w-0">
-              <span className="w-9 h-9 rounded-2xl bg-[var(--primary)]/12 text-[var(--primary)] flex items-center justify-center shrink-0">
-                <Activity className="w-4.5 h-4.5" />
+              <span
+                className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${
+                  updateInfo?.hasUpdate
+                    ? 'bg-[var(--primary)]/14 text-[var(--primary)]'
+                    : updateInfo && !updateInfo.hasUpdate
+                      ? 'bg-emerald-500/14 text-emerald-600 dark:text-emerald-400'
+                      : 'bg-[var(--surface-2)] text-[var(--primary)]'
+                }`}
+              >
+                {checkingUpdate ? (
+                  <Loader2 className="w-4 h-4" />
+                ) : updateInfo && !updateInfo.hasUpdate ? (
+                  <ShieldCheck className="w-4 h-4" />
+                ) : (
+                  <Smartphone className="w-4 h-4" />
+                )}
               </span>
               <span className="min-w-0">
-                <span className="flex items-center gap-1.5 text-[13.5px] font-bold text-[var(--text)] truncate">
-                  <span className="truncate">
-                    {lang === 'bn' ? 'টিম অ্যাক্টিভিটি ও অডিট লগ' : 'Team Activity & Audit Log'}
-                  </span>
-                  <Lock className="w-3 h-3 text-[var(--primary)] shrink-0" />
+                <span className="block text-[13.5px] font-bold text-[var(--text)] truncate">
+                  {lang === 'bn' ? 'অ্যাপ আপডেট ও ভার্সন' : 'App Updates & Version'}
                 </span>
-                <span className="block text-[11px] text-[var(--text-soft)] truncate">
-                  {lang === 'bn'
-                    ? 'কে কখন অর্ডার, স্ট্যাটাস, পেমেন্ট বা রুলস পরিবর্তন করেছে'
-                    : 'Track orders, status updates, duty & permission changes'}
+                <span className="block text-[11px] text-[var(--text-soft)] truncate tabular-nums">
+                  {checkingUpdate
+                    ? lang === 'bn'
+                      ? 'যাচাই করা হচ্ছে...'
+                      : 'Checking latest release...'
+                    : updateInfo?.hasUpdate
+                      ? lang === 'bn'
+                        ? `নতুন আপডেট v${updateInfo.latestVersion} প্রস্তুত`
+                        : `Update v${updateInfo.latestVersion} available`
+                      : `v${currentVersion}`}
                 </span>
               </span>
             </span>
-            <ChevronDown
-              className={`w-4 h-4 text-[var(--text-soft)] shrink-0 ${
-                openSection === 'audit' ? 'rotate-180 text-[var(--primary)]' : ''
-              }`}
-            />
+
+            <span className="inline-flex items-center gap-1.5 shrink-0">
+              <span
+                className={`px-2 py-0.5 rounded-full text-[11px] font-bold tabular-nums ${
+                  updateInfo?.hasUpdate
+                    ? 'bg-[var(--primary)]/14 text-[var(--primary)] border border-[var(--primary)]/35'
+                    : 'bg-[var(--surface-2)] text-[var(--text-soft)]'
+                }`}
+              >
+                {updateInfo?.hasUpdate ? `New · v${updateInfo.latestVersion}` : `v${currentVersion}`}
+              </span>
+              <ChevronRight className="w-4 h-4 text-[var(--text-soft)]" />
+            </span>
           </button>
 
-          {openSection === 'audit' && (
-            <div className="px-3.5 pb-3.5 pt-2.5 border-t border-[var(--border-subtle)] space-y-2.5">
+          {updateInfo?.hasUpdate && (
+            <div className="px-3.5 pb-3.5 pt-2.5 border-t border-[var(--border-subtle)] bg-[var(--surface-2)]/35 space-y-2.5">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] font-semibold text-[var(--text-soft)]">
-                  {lang === 'bn'
-                    ? `সর্বশেষ ${auditLogs.length}টি কার্যক্রম`
-                    : `Latest ${auditLogs.length} activities`}
-                </span>
-                <button
-                  type="button"
-                  disabled={auditFetching}
-                  onClick={() => {
-                    triggerHaptic('light');
-                    void refetchAuditLogs();
-                  }}
-                  className="px-2.5 py-1 rounded-full glass-sub text-[11px] font-bold text-[var(--primary)] inline-flex items-center gap-1 cursor-pointer tactile disabled:opacity-60"
-                >
-                  <RefreshCw className="w-3 h-3" />
-                  <span>{lang === 'bn' ? 'রিফ্রেশ' : 'Refresh'}</span>
-                </button>
+                <div className="min-w-0">
+                  <span className="block text-xs font-extrabold text-emerald-700 dark:text-emerald-300 truncate">
+                    {updateInfo.releaseName}
+                  </span>
+                  <span className="block text-[10.5px] font-semibold text-[var(--text-soft)] tabular-nums">
+                    {lang === 'bn'
+                      ? `ইনস্টলড: v${currentVersion} → নতুন: v${updateInfo.latestVersion}`
+                      : `Installed: v${currentVersion} → New: v${updateInfo.latestVersion}`}
+                  </span>
+                </div>
+                {updateInfo.apkSize && (
+                  <span className="text-[11px] font-semibold text-[var(--text-soft)] tabular-nums shrink-0">
+                    {(updateInfo.apkSize / (1024 * 1024)).toFixed(1)} MB
+                  </span>
+                )}
               </div>
 
-              {auditLogs.length === 0 ? (
-                <div className="p-4 rounded-2xl glass-sub text-center text-xs text-[var(--text-soft)]">
-                  {auditFetching
-                    ? lang === 'bn'
-                      ? 'লোড হচ্ছে...'
-                      : 'Loading...'
-                    : lang === 'bn'
-                      ? 'এখনো কোনো অ্যাক্টিভিটি লগ পাওয়া যায়নি'
-                      : 'No activity logs recorded yet'}
+              {updateInfo.releaseNotes && (
+                <p className="text-[11px] text-[var(--text-soft)] whitespace-pre-line line-clamp-4 m-0">
+                  {updateInfo.releaseNotes}
+                </p>
+              )}
+
+              {downloadingUpdate && (
+                <div className="space-y-1">
+                  <div className="flex justify-between text-[11px] font-bold text-[var(--primary)] tabular-nums">
+                    <span>{lang === 'bn' ? 'ডাউনলোড হচ্ছে...' : 'Downloading update...'}</span>
+                    <span>{downloadProgress}%</span>
+                  </div>
+                  <div className="h-2 rounded-full bg-[var(--surface)] border border-[var(--border)] overflow-hidden">
+                    <div
+                      className="h-full rounded-full bg-[var(--primary)]"
+                      style={{ width: `${Math.max(8, downloadProgress)}%` }}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {isNativeApp() && !updateInfo.apkUrl ? (
+                <div className="space-y-2">
+                  <p className="text-[11px] font-semibold text-amber-700 dark:text-amber-300 m-0">
+                    {lang === 'bn'
+                      ? 'রিলিজ তৈরি হয়েছে, তবে APK ফাইল এখনো আপলোড হয়নি। কয়েক মিনিট পর আবার চেক করুন অথবা রিলিজ পেজ দেখুন।'
+                      : 'Release is published, but the APK file is not attached yet. Check again shortly or open the release page.'}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => openLatestReleaseInBrowser()}
+                    className="w-full py-2.5 rounded-xl bg-[var(--primary)] hover:bg-[var(--primary-dark)] text-white text-xs font-bold flex items-center justify-center gap-2 cursor-pointer tactile"
+                  >
+                    <ExternalLink className="w-4 h-4" />
+                    <span>{lang === 'bn' ? 'রিলিজ পেজ দেখুন' : 'View Release Page'}</span>
+                  </button>
                 </div>
               ) : (
-                <div className="space-y-1.5 max-h-80 overflow-y-auto pr-0.5">
-                  {auditLogs.map((log) => {
-                    const actionLabels: Record<string, [string, string]> = {
-                      created: ['নতুন অর্ডার', 'New Order'],
-                      updated: ['অর্ডার এডিট', 'Order Edited'],
-                      status_changed: ['স্ট্যাটাস পরিবর্তন', 'Status Changed'],
-                      payment_settled: ['পেমেন্ট আপডেট', 'Payment Updated'],
-                      deleted: ['অর্ডার ডিলিট', 'Order Deleted'],
-                      access_changed: ['অ্যাক্সেস পরিবর্তন', 'Access Updated'],
-                      duty_changed: ['ডিউটি শিফট', 'Duty Updated'],
-                      staff_merged: ['টিম মার্জ/রিমুভ', 'Member Merged'],
-                    };
-                    const [bnLbl, enLbl] = actionLabels[log.action] || [log.action, log.action];
-                    return (
-                      <div
-                        key={log.id}
-                        className="p-2.5 rounded-2xl glass-sub flex items-start justify-between gap-2 text-xs"
-                      >
-                        <div className="min-w-0 space-y-0.5">
-                          <div className="flex items-center gap-1.5 flex-wrap">
-                            <span className="font-bold text-[var(--text)]">{log.actor_name}</span>
-                            <span
-                              className={`px-1.5 py-0.5 rounded-full text-[9.5px] font-bold border ${
-                                log.category === 'team'
-                                  ? 'bg-violet-500/12 border-violet-500/25 text-violet-700 dark:text-violet-300'
-                                  : 'bg-[var(--primary)]/10 border-[var(--primary)]/25 text-[var(--primary)]'
-                              }`}
-                            >
-                              {lang === 'bn' ? bnLbl : enLbl}
-                            </span>
-                            {log.order_no ? (
-                              <span className="text-[11px] font-extrabold text-[var(--text)] tabular-nums">
-                                #{log.order_no}
-                              </span>
-                            ) : null}
-                          </div>
-                          {log.target_name && (
-                            <div className="text-[11px] text-[var(--text-soft)] truncate">
-                              {log.target_name}
-                            </div>
-                          )}
-                        </div>
-                        <span className="text-[10px] font-medium text-[var(--text-muted)] tabular-nums shrink-0 whitespace-nowrap">
-                          {formatDateTime(log.created_at, lang)}
-                        </span>
-                      </div>
-                    );
-                  })}
-                </div>
+                <button
+                  type="button"
+                  disabled={downloadingUpdate}
+                  onClick={handleInstallUpdate}
+                  className="w-full py-2.5 rounded-xl bg-[var(--primary)] hover:bg-[var(--primary-dark)] text-white text-xs font-bold flex items-center justify-center gap-2 cursor-pointer tactile disabled:opacity-60"
+                >
+                  {downloadingUpdate ? (
+                    <Loader2 className="w-4 h-4" />
+                  ) : isNativeApp() ? (
+                    <Download className="w-4 h-4" />
+                  ) : (
+                    <RefreshCw className="w-4 h-4" />
+                  )}
+                  <span>
+                    {downloadingUpdate
+                      ? lang === 'bn'
+                        ? `ডাউনলোড হচ্ছে (${downloadProgress}%)...`
+                        : `Downloading (${downloadProgress}%)...`
+                      : isNativeApp()
+                        ? lang === 'bn'
+                          ? `v${updateInfo.latestVersion} ডাউনলোড ও ইনস্টল করুন`
+                          : `Download & Install v${updateInfo.latestVersion}`
+                        : lang === 'bn'
+                          ? 'এখনই আপডেট ও রিলোড করুন'
+                          : 'Update & Reload Now'}
+                  </span>
+                </button>
               )}
             </div>
           )}
-        </section>
-      )}
+        </div>
 
-      {/* About App & Developer Card */}
-      <section className="glass-panel rounded-3xl p-2.5">
+        {/* About App & Developer Row */}
         <button
           type="button"
           onClick={() => {
             triggerHaptic('light');
             setAboutModalOpen(true);
           }}
-          className="w-full p-2 rounded-2xl flex items-center justify-between gap-2.5 cursor-pointer tactile text-left"
+          className="w-full min-h-[54px] px-3.5 py-2.5 flex items-center justify-between gap-2.5 cursor-pointer text-left"
         >
           <span className="flex items-center gap-3 min-w-0">
-            <span className="w-10 h-10 rounded-full ring-2 ring-[var(--primary)]/25 overflow-hidden bg-slate-950 shrink-0">
+            <span className="w-8 h-8 rounded-full border border-[var(--border)] overflow-hidden bg-slate-950 shrink-0">
               <img
                 src={devPhotoUrl || DEFAULT_DEVELOPER_PHOTO}
                 alt="Md Belal Hosen"
@@ -3296,7 +3213,7 @@ export const SettingsPage: React.FC = () => {
               />
             </span>
             <span className="min-w-0">
-              <span className="block text-sm font-bold text-[var(--text)] truncate">
+              <span className="block text-[13.5px] font-bold text-[var(--text)] truncate">
                 {lang === 'bn' ? 'অ্যাপ ও নির্মাতার পরিচিতি' : 'About App & Developer'}
               </span>
               <span className="block text-[11px] text-[var(--text-soft)] truncate">
@@ -3304,20 +3221,19 @@ export const SettingsPage: React.FC = () => {
               </span>
             </span>
           </span>
-
           <ChevronRight className="w-4 h-4 text-[var(--text-soft)] shrink-0" />
         </button>
-      </section>
 
-      {/* Sign Out */}
-      <button
-        type="button"
-        onClick={signOut}
-        className="w-full py-3 rounded-3xl bg-red-500/12 border border-red-500/25 text-[var(--danger)] font-bold text-sm flex items-center justify-center gap-2 cursor-pointer tactile"
-      >
-        <LogOut className="w-4 h-4" />
-        <span>{t('logout')}</span>
-      </button>
+        {/* Log Out Row */}
+        <button
+          type="button"
+          onClick={signOut}
+          className="w-full min-h-[50px] px-3.5 py-2.5 text-[var(--danger)] font-bold text-sm flex items-center justify-center gap-2 cursor-pointer"
+        >
+          <LogOut className="w-4 h-4" />
+          <span>{t('logout')}</span>
+        </button>
+      </section>
 
       <AboutDeveloperModal
         open={aboutModalOpen}
@@ -3335,15 +3251,9 @@ export const SettingsPage: React.FC = () => {
       />
 
       {dutyModalOpen && (
-        <Suspense fallback={null}>
-          <DutyStatusModal
-            open={dutyModalOpen}
-            onClose={() => setDutyModalOpen(false)}
-          />
-        </Suspense>
+        <DutyStatusModal open={dutyModalOpen} onClose={() => setDutyModalOpen(false)} />
       )}
 
-      {/* Fallback Browser Update Dialog (if both releases.atom & API are blocked/rate-limited) */}
       {updateFallbackModalOpen &&
         typeof document !== 'undefined' &&
         createPortal(
@@ -3355,11 +3265,11 @@ export const SettingsPage: React.FC = () => {
           >
             <div
               onClick={(e) => e.stopPropagation()}
-              className="w-full max-w-sm rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-2xl p-5 space-y-4"
+              className="w-full max-w-sm rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-2xl p-5 space-y-4"
             >
               <div className="flex items-start justify-between gap-3">
                 <div className="flex items-center gap-3">
-                  <span className="w-11 h-11 rounded-2xl bg-blue-50 dark:bg-blue-500/20 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
+                  <span className="w-10 h-10 rounded-xl bg-blue-50 dark:bg-blue-500/20 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
                     <Smartphone className="w-5 h-5" />
                   </span>
                   <div>
@@ -3397,12 +3307,10 @@ export const SettingsPage: React.FC = () => {
                       openLatestReleaseInBrowser();
                       setUpdateFallbackModalOpen(false);
                     }}
-                    className="w-full h-11 rounded-2xl bg-[var(--primary)] hover:bg-[var(--primary-dark)] text-white text-xs font-bold flex items-center justify-center gap-2 cursor-pointer tactile shadow-md"
+                    className="w-full h-11 rounded-xl bg-[var(--primary)] hover:bg-[var(--primary-dark)] text-white text-xs font-bold flex items-center justify-center gap-2 cursor-pointer tactile"
                   >
                     <ExternalLink className="w-4 h-4" />
-                    <span>
-                      {lang === 'bn' ? 'GitHub Release খুলুন' : 'Open GitHub Release'}
-                    </span>
+                    <span>{lang === 'bn' ? 'রিলিজ পেজ খুলুন' : 'Open Release Page'}</span>
                   </button>
                 ) : (
                   <a
@@ -3413,19 +3321,17 @@ export const SettingsPage: React.FC = () => {
                       triggerHaptic('light');
                       setUpdateFallbackModalOpen(false);
                     }}
-                    className="w-full h-11 rounded-2xl bg-[var(--primary)] hover:bg-[var(--primary-dark)] text-white text-xs font-bold flex items-center justify-center gap-2 cursor-pointer tactile shadow-md no-underline"
+                    className="w-full h-11 rounded-xl bg-[var(--primary)] hover:bg-[var(--primary-dark)] text-white text-xs font-bold flex items-center justify-center gap-2 cursor-pointer tactile no-underline"
                   >
                     <ExternalLink className="w-4 h-4" />
-                    <span>
-                      {lang === 'bn' ? 'GitHub Release খুলুন' : 'Open GitHub Release'}
-                    </span>
+                    <span>{lang === 'bn' ? 'রিলিজ পেজ খুলুন' : 'Open Release Page'}</span>
                   </a>
                 )}
 
                 <button
                   type="button"
                   onClick={() => setUpdateFallbackModalOpen(false)}
-                  className="w-full h-9 rounded-2xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-xs font-bold cursor-pointer tactile"
+                  className="w-full h-9 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-xs font-bold cursor-pointer tactile"
                 >
                   {lang === 'bn' ? 'বন্ধ করুন' : 'Close'}
                 </button>

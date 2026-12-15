@@ -1,8 +1,9 @@
-import React, { createContext, useContext, useEffect, useState, useCallback } from 'react';
+import React, { createContext, useContext, useEffect, useState, useCallback, useRef } from 'react';
 import type { Session, User } from '@supabase/supabase-js';
 import { isSupabaseConfigured, supabase } from '@/lib/supabase';
 import { clearAllLocalCaches } from '@/lib/localCache';
-import { resetPrefetchMarker } from '@/lib/queryClient';
+import { clearOrdersMirror } from '@/lib/offlineOrdersStore';
+import { queryClient, resetPrefetchMarker } from '@/lib/queryClient';
 import type { StaffMember } from '@/types';
 
 interface CachedUserSnapshot {
@@ -64,15 +65,32 @@ function readInitialAuthCache(): {
   };
 }
 
+function hasStoredSupabaseSession(): boolean {
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith('sb-') && k.endsWith('-auth-token')) {
+        const val = localStorage.getItem(k);
+        if (val && val !== 'null' && val !== '{}') return true;
+      }
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const initialCache = readInitialAuthCache();
 
   const [session, setSession] = useState<Session | null>(null);
   const [cachedUser, setCachedUser] = useState<User | null>(initialCache.user);
   const [staff, setStaff] = useState<StaffMember | null>(initialCache.staff);
-  const [loading, setLoading] = useState<boolean>(() =>
-    isSupabaseConfigured ? !(initialCache.user && initialCache.staff) : false,
-  );
+  const [loading, setLoading] = useState<boolean>(() => {
+    if (!isSupabaseConfigured) return false;
+    if (initialCache.user && initialCache.staff) return false;
+    return hasStoredSupabaseSession();
+  });
   const [authError, setAuthError] = useState<string | null>(null);
 
   const persistAuthCache = useCallback((u: User, s: StaffMember) => {
@@ -94,75 +112,94 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   }, []);
 
-  const loadStaffProfile = useCallback(
-    async (authUser: User) => {
-      const cached = readCachedStaff(authUser.id);
-      if (cached) setStaff(cached);
+  const inflightProfileRef = useRef<{ userId: string; token: symbol; promise: Promise<void> } | null>(null);
 
-      if (!navigator.onLine) {
-        return;
+  const loadStaffProfile = useCallback(
+    (authUser: User): Promise<void> => {
+      const existingInflight = inflightProfileRef.current;
+      if (existingInflight && existingInflight.userId === authUser.id) {
+        return existingInflight.promise;
       }
 
-      try {
-        let { data, error } = await supabase
-          .from('staff')
-          .select('id, name, role, position, position_preset, permissions, duty_schedule, created_at')
-          .eq('id', authUser.id)
-          .maybeSingle();
+      const cached = readCachedStaff(authUser.id);
+      if (cached) {
+        setStaff((prev) => (prev?.id === cached.id ? prev : cached));
+      }
 
-        if (
-          error &&
-          (error.code === '42703' ||
-            /position|position_preset|permissions|duty_schedule|42703/i.test(String(error.message || '')))
-        ) {
-          const retryDuty = await supabase
+      if (!navigator.onLine) {
+        return Promise.resolve();
+      }
+
+      const token = Symbol();
+      const promise = (async () => {
+        try {
+          let { data, error } = await supabase
             .from('staff')
-            .select('id, name, role, duty_schedule, created_at')
+            .select('id, name, role, position, position_preset, permissions, duty_schedule, created_at')
             .eq('id', authUser.id)
             .maybeSingle();
-          data = retryDuty.data as typeof data;
-          error = retryDuty.error;
 
           if (
             error &&
-            (error.code === '42703' || /duty_schedule|42703/i.test(String(error.message || '')))
+            (error.code === '42703' ||
+              /position|position_preset|permissions|duty_schedule|42703/i.test(String(error.message || '')))
           ) {
-            const retryBase = await supabase
+            const retryDuty = await supabase
               .from('staff')
-              .select('id, name, role, created_at')
+              .select('id, name, role, duty_schedule, created_at')
               .eq('id', authUser.id)
               .maybeSingle();
-            data = retryBase.data as typeof data;
-            error = retryBase.error;
+            data = retryDuty.data as typeof data;
+            error = retryDuty.error;
+
+            if (
+              error &&
+              (error.code === '42703' || /duty_schedule|42703/i.test(String(error.message || '')))
+            ) {
+              const retryBase = await supabase
+                .from('staff')
+                .select('id, name, role, created_at')
+                .eq('id', authUser.id)
+                .maybeSingle();
+              data = retryBase.data as typeof data;
+              error = retryBase.error;
+            }
+          }
+
+          if (error) {
+            const msg = String(error.message || '');
+            const isNet = !navigator.onLine || /Failed to fetch|NetworkError|Load failed|fetch|timeout|network/i.test(msg);
+            if (!cached && !isNet) {
+              setAuthError(msg);
+            }
+            return;
+          }
+
+          if (!data) {
+            setAuthError('এই অ্যাকাউন্টটি staff টেবিলে যোগ করা হয়নি। Owner-কে add_staff.sql চালাতে বলুন।');
+            setStaff(null);
+            clearAuthCache();
+            return;
+          }
+
+          const staffRow = data as StaffMember;
+          setAuthError(null);
+          setStaff(staffRow);
+          setCachedUser(authUser);
+          persistAuthCache(authUser, staffRow);
+        } catch (err) {
+          if (!cached && navigator.onLine) {
+            setAuthError(err instanceof Error ? err.message : 'Network error');
+          }
+        } finally {
+          if (inflightProfileRef.current?.token === token) {
+            inflightProfileRef.current = null;
           }
         }
+      })();
 
-        if (error) {
-          const msg = String(error.message || '');
-          const isNet = !navigator.onLine || /Failed to fetch|NetworkError|Load failed|fetch|timeout|network/i.test(msg);
-          if (!cached && !isNet) {
-            setAuthError(msg);
-          }
-          return;
-        }
-
-        if (!data) {
-          setAuthError('এই অ্যাকাউন্টটি staff টেবিলে যোগ করা হয়নি। Owner-কে add_staff.sql চালাতে বলুন।');
-          setStaff(null);
-          clearAuthCache();
-          return;
-        }
-
-        const staffRow = data as StaffMember;
-        setAuthError(null);
-        setStaff(staffRow);
-        setCachedUser(authUser);
-        persistAuthCache(authUser, staffRow);
-      } catch (err) {
-        if (!cached && navigator.onLine) {
-          setAuthError(err instanceof Error ? err.message : 'Network error');
-        }
-      }
+      inflightProfileRef.current = { userId: authUser.id, token, promise };
+      return promise;
     },
     [clearAuthCache, persistAuthCache],
   );
@@ -176,7 +213,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     let mounted = true;
     const safetyTimer = window.setTimeout(() => {
       if (mounted) setLoading(false);
-    }, 4500);
+    }, 2500);
 
     supabase.auth
       .getSession()
@@ -240,6 +277,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (error) {
       return { error: error.message };
     }
+    if (data.session) {
+      setSession(data.session);
+    }
     if (data.user) {
       setCachedUser(data.user);
       await loadStaffProfile(data.user);
@@ -248,12 +288,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const signOut = async () => {
+    inflightProfileRef.current = null;
     await supabase.auth.signOut();
     setStaff(null);
     setSession(null);
     clearAuthCache();
     try {
+      clearOrdersMirror();
       clearAllLocalCaches();
+      queryClient.clear();
       resetPrefetchMarker();
     } catch {
       // ignore

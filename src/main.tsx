@@ -1,10 +1,9 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { BrowserRouter } from 'react-router-dom';
-import { PersistQueryClientProvider } from '@tanstack/react-query-persist-client';
-import { MotionConfig } from 'motion/react';
+import { QueryClientProvider } from '@tanstack/react-query';
 import { registerSW } from 'virtual:pwa-register';
-import { idbPersister, queryClient } from '@/lib/queryClient';
+import { queryClient } from '@/lib/queryClient';
 import { ThemeProvider } from '@/hooks/useTheme';
 import { I18nProvider } from '@/i18n';
 import { ToastProvider } from '@/hooks/useToast';
@@ -48,29 +47,18 @@ if (isNativeApp() || import.meta.env.DEV) {
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <PersistQueryClientProvider
-      client={queryClient}
-      persistOptions={{
-        persister: idbPersister,
-        maxAge: 1000 * 60 * 60 * 24 * 7,
-        dehydrateOptions: {
-          shouldDehydrateQuery: (query) => query.state.status === 'success',
-        },
-      }}
-    >
+    <QueryClientProvider client={queryClient}>
       <ThemeProvider>
         <I18nProvider>
           <ToastProvider>
             <AuthProvider>
-              <MotionConfig reducedMotion="always">
-                <BrowserRouter>
-                  <App />
-                </BrowserRouter>
-              </MotionConfig>
+              <BrowserRouter>
+                <App />
+              </BrowserRouter>
             </AuthProvider>
           </ToastProvider>
         </I18nProvider>
       </ThemeProvider>
-    </PersistQueryClientProvider>
+    </QueryClientProvider>
   </StrictMode>,
 );

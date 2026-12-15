@@ -13,7 +13,6 @@ import {
   Clock,
   Truck,
   Check,
-  Loader2,
   AlertCircle,
   ChevronDown,
   Lock,
@@ -161,17 +160,13 @@ const OrderDetailSheet: React.FC<{
 
   useEffect(() => {
     if (settlementTrigger) {
-      window.setTimeout(() => {
-        settlementRef.current?.scrollIntoView({ behavior: 'auto', block: 'nearest' });
-      }, 40);
+      settlementRef.current?.scrollIntoView({ behavior: 'auto', block: 'nearest' });
     }
   }, [settlementTrigger]);
 
   useEffect(() => {
     if (showCancelPicker) {
-      window.setTimeout(() => {
-        cancelPickerRef.current?.scrollIntoView({ behavior: 'auto', block: 'nearest' });
-      }, 40);
+      cancelPickerRef.current?.scrollIntoView({ behavior: 'auto', block: 'nearest' });
     }
   }, [showCancelPicker]);
 
@@ -638,9 +633,6 @@ const OrderDetailSheet: React.FC<{
                   <span className="text-[11.5px] font-bold text-[var(--text-soft)]">
                     {lang === 'bn' ? 'অর্ডার স্ট্যাটাস' : 'Order Status'}
                   </span>
-                  {updateStatus.isPending && (
-                    <Loader2 className="w-3.5 h-3.5 text-[var(--primary)]" />
-                  )}
                 </div>
 
                 {canChangeStatus && nextStepAction ? (
