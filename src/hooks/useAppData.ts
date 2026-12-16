@@ -940,6 +940,7 @@ export async function syncFullOrdersMirror(
   try {
     const allRows: Order[] = [];
     let offset = 0;
+    let hadError = false;
 
     while (offset < MIRROR_MAX_ORDERS) {
       const buildBatch = (selectCols: string) => {
@@ -962,7 +963,10 @@ export async function syncFullOrdersMirror(
         data = retry.data;
         error = retry.error;
       }
-      if (error) break;
+      if (error) {
+        hadError = true;
+        break;
+      }
 
       const mapped = mapOrderRows(data);
       if (mapped.length === 0) break;
@@ -981,12 +985,18 @@ export async function syncFullOrdersMirror(
       await new Promise((r) => window.setTimeout(r, 16));
     }
 
+    if (!hadError) {
+      if (allRows.length > 0) {
+        const withPending = applyPendingActionsToOrders(allRows, syncSnapshot.pendingActions);
+        return setOrdersMirror(userId, isOwner, withPending);
+      }
+      if (offset === 0) {
+        return setOrdersMirror(userId, isOwner, []);
+      }
+    }
     if (allRows.length > 0) {
       const withPending = applyPendingActionsToOrders(allRows, syncSnapshot.pendingActions);
-      return setOrdersMirror(userId, isOwner, withPending);
-    }
-    if (offset === 0) {
-      return setOrdersMirror(userId, isOwner, []);
+      mergePageIntoOrdersMirror(userId, isOwner, withPending);
     }
     return getOrdersMirrorSnapshot(userId, isOwner);
   } finally {
@@ -1603,6 +1613,9 @@ export function useSalesSummary(pFrom: string | null, pTo: string | null) {
           remote?.totals && remote.totals.cancelled_amount === undefined;
 
         if (remote?.totals && (needsStatusBlend || needsCancelAmtBlend)) {
+          if (hasLocalOrders && mirrorFull) {
+            return localSummary;
+          }
           const staffCancelMap = new Map<string, number>();
           for (const s of localSummary.by_staff || []) {
             staffCancelMap.set(s.staff_id || s.staff_name || '__unassigned__', s.cancelled_amount || 0);
@@ -1772,11 +1785,12 @@ export function useProfitSummary(pFrom: string | null, pTo: string | null) {
         pFrom,
         pTo,
         userId,
+        isOwner: canViewAllOrders,
         ownerSettings,
         settings,
         productCosts,
       }),
-    [mirrorOrders, ownerSettings, pFrom, pTo, productCosts, settings, sync.pendingActions, sync.pendingOrders, userId],
+    [canViewAllOrders, mirrorOrders, ownerSettings, pFrom, pTo, productCosts, settings, sync.pendingActions, sync.pendingOrders, userId],
   );
 
   const hasOfflinePending = sync.pendingOrdersCount > 0 || sync.pendingActionsCount > 0;
@@ -1785,7 +1799,7 @@ export function useProfitSummary(pFrom: string | null, pTo: string | null) {
   const lastMirrorTs = getLastMirrorMutationTs(userId, canViewAllOrders);
 
   const query = useQuery({
-    queryKey: ['profit_summary', pFrom, pTo],
+    queryKey: ['profit_summary', userId, canViewAllOrders ? 'owner' : 'staff', pFrom, pTo],
     enabled: canViewProfit && isSupabaseConfigured,
     staleTime: 60_000,
     initialData: hasLocalData || !sync.online ? localProfit : undefined,
@@ -1925,11 +1939,17 @@ function recomputeSummaryCachesFromMirror(qc: QueryClient): void {
   const profitQueries = qc.getQueriesData<ProfitSummary>({ queryKey: ['profit_summary'] });
   for (const [key] of profitQueries) {
     if (!Array.isArray(key) || key[0] !== 'profit_summary') continue;
-    const pFrom = (key[1] as string | null | undefined) ?? null;
-    const pTo = (key[2] as string | null | undefined) ?? null;
     const scope = getMirrorScopeFromInfiniteCaches(qc);
-    const uid = scope?.userId || authCtx.userId || '';
-    const isOwnerScope = scope ? scope.isOwner : true;
+    const uid =
+      typeof key[1] === 'string' && key[1] ? key[1] : scope?.userId || authCtx.userId || '';
+    const isOwnerScope =
+      key[2] === 'owner' || key[2] === 'staff'
+        ? key[2] === 'owner'
+        : scope
+          ? scope.isOwner
+          : true;
+    const pFrom = (key[3] as string | null | undefined) ?? null;
+    const pTo = (key[4] as string | null | undefined) ?? null;
     const mirror = getOrdersMirrorSnapshot(uid, isOwnerScope);
     const effectiveOrders = applyPendingActionsToOrders(mirror, syncSnapshot.pendingActions);
     const nextProfit = computeLocalProfitSummary({
@@ -1938,6 +1958,7 @@ function recomputeSummaryCachesFromMirror(qc: QueryClient): void {
       pFrom,
       pTo,
       userId: uid,
+      isOwner: isOwnerScope,
       ownerSettings,
       settings,
       productCosts,
@@ -2044,7 +2065,12 @@ function applyOrderTransformToInfiniteCaches(
   if (!skipMirror) {
     const scope = getMirrorScopeFromInfiniteCaches(qc);
     if (scope) {
-      patchOrderInMirror(scope.userId, scope.isOwner, orderId, getNextOrder);
+      const mirrorList = getOrdersMirrorSnapshot(scope.userId, scope.isOwner);
+      if (mirrorList.some((o) => o.id === orderId)) {
+        patchOrderInMirror(scope.userId, scope.isOwner, orderId, getNextOrder);
+      } else if (existing) {
+        upsertOrderInMirror(scope.userId, scope.isOwner, getNextOrder(existing));
+      }
     }
   }
   if (!skipSummary) {

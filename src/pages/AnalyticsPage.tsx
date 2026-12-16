@@ -241,10 +241,15 @@ export const AnalyticsPage: React.FC = () => {
   const adjustedTotalExpense = (profit?.total_expense || 0) + trackedExpensesTotal;
   const adjustedNetProfit = (profit?.net_profit || 0) - trackedExpensesTotal;
 
+  const recentDailySeries = useMemo(() => {
+    return [...(sales?.daily_series || [])]
+      .sort((a, b) => b.day.localeCompare(a.day))
+      .slice(0, 14);
+  }, [sales?.daily_series]);
+
   const maxDailyRev = useMemo(() => {
-    const arr = sales?.daily_series || [];
-    return Math.max(1, ...arr.map((d) => Number(d.revenue) || 0));
-  }, [sales]);
+    return Math.max(1, ...recentDailySeries.map((d) => Number(d.revenue) || 0));
+  }, [recentDailySeries]);
 
   const visibleStaffSales = useMemo(() => {
     const rows = sales?.by_staff || [];
@@ -254,20 +259,33 @@ export const AnalyticsPage: React.FC = () => {
   }, [canSeeTeamSales, sales?.by_staff, user?.id]);
 
   const cancelledTotals = useMemo(() => {
+    let localCancelCnt = 0;
     let localCancelAmt = 0;
+    let localReturnCnt = 0;
     let localReturnAmt = 0;
     for (const o of rangedOrders) {
       const st = normalizeOrderStatus(o.status);
-      if (st === 'order_cancelled') localCancelAmt += Number(o.total) || 0;
-      else if (st === 'order_returned') localReturnAmt += Number(o.total) || 0;
+      if (st === 'order_cancelled') {
+        localCancelCnt += 1;
+        localCancelAmt += Number(o.total) || 0;
+      } else if (st === 'order_returned') {
+        localReturnCnt += 1;
+        localReturnAmt += Number(o.total) || 0;
+      }
     }
     return {
-      cancelledCount: sales?.totals.cancelled_orders || 0,
+      cancelledCount: sales?.totals.cancelled_orders ?? localCancelCnt,
       cancelledAmount: sales?.totals.cancelled_amount ?? localCancelAmt,
-      returnedCount: sales?.totals.returned_orders || 0,
+      returnedCount: sales?.totals.returned_orders ?? localReturnCnt,
       returnedAmount: sales?.totals.returned_amount ?? localReturnAmt,
     };
-  }, [rangedOrders, sales?.totals.cancelled_amount, sales?.totals.cancelled_orders, sales?.totals.returned_amount, sales?.totals.returned_orders]);
+  }, [
+    rangedOrders,
+    sales?.totals.cancelled_amount,
+    sales?.totals.cancelled_orders,
+    sales?.totals.returned_amount,
+    sales?.totals.returned_orders,
+  ]);
 
   if (!canViewAnalytics) {
     return (
@@ -791,18 +809,21 @@ export const AnalyticsPage: React.FC = () => {
             )}
           </section>
 
-          {/* Daily Sales Bar Chart */}
-          {sales.daily_series?.length > 0 && (
+          {/* Daily Sales Bar Chart (Most Recent 14 Days, Newest First) */}
+          {recentDailySeries.length > 0 && (
             <section className="glass-panel rounded-3xl p-3.5 space-y-2.5">
               <h2 className="text-xs font-bold text-[var(--text-soft)]">
                 {t('daily_sales_chart')}
               </h2>
               <div className="space-y-1 max-h-64 overflow-y-auto pr-1">
-                {sales.daily_series.slice(0, 14).map((dayRow) => {
-                  const pct = Math.max(
-                    4,
-                    Math.round(((Number(dayRow.revenue) || 0) / maxDailyRev) * 100),
-                  );
+                {recentDailySeries.map((dayRow) => {
+                  const pct =
+                    (Number(dayRow.revenue) || 0) > 0
+                      ? Math.max(
+                          4,
+                          Math.round(((Number(dayRow.revenue) || 0) / maxDailyRev) * 100),
+                        )
+                      : 0;
                   return (
                     <button
                       key={dayRow.day}
@@ -810,11 +831,16 @@ export const AnalyticsPage: React.FC = () => {
                       onClick={() => openDrilldown({ kind: 'day', day: dayRow.day })}
                       className="w-full p-1.5 rounded-xl hover:bg-[var(--surface-2)] space-y-1 text-[11px] tabular-nums text-left cursor-pointer"
                     >
-                      <div className="flex justify-between font-semibold">
-                        <span className="text-[var(--text-soft)]">
+                      <div className="flex justify-between gap-2 font-semibold">
+                        <span className="text-[var(--text-soft)] truncate">
                           {formatDateShort(dayRow.day, lang)} ({dayRow.total_orders})
+                          {(dayRow.cancelled_orders || 0) > 0 && (
+                            <span className="ml-1.5 text-[10px] text-rose-600 dark:text-rose-400">
+                              · {lang === 'bn' ? 'বাতিল' : 'Cancel'} {dayRow.cancelled_orders}
+                            </span>
+                          )}
                         </span>
-                        <span className="font-bold text-[var(--text)] inline-flex items-center gap-1">
+                        <span className="font-bold text-[var(--text)] inline-flex items-center gap-1 shrink-0">
                           <span>{fmtBDT(dayRow.revenue)}</span>
                           <ChevronRight className="w-3 h-3 opacity-50 shrink-0" />
                         </span>

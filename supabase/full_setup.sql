@@ -1600,6 +1600,45 @@ $$;
 --    - Recent orders in last 7 days (for duplicate warning with staff name & time)
 -- ----------------------------------------------------------------------------
 
+create or replace function public.normalize_order_status_slug(p_raw text)
+returns text
+language sql
+immutable
+as $$
+  select case lower(btrim(coalesce(p_raw, 'order_placed')))
+    when 'pending' then 'order_placed'
+    when 'order placed' then 'order_placed'
+    when 'order_placed' then 'order_placed'
+    when 'confirmed' then 'order_confirmed'
+    when 'order confirmed' then 'order_confirmed'
+    when 'order_confirmed' then 'order_confirmed'
+    when 'shipped' then 'order_shipped'
+    when 'order shipped' then 'order_shipped'
+    when 'order_shipped' then 'order_shipped'
+    when 'delivered' then 'order_delivered'
+    when 'order delivered' then 'order_delivered'
+    when 'order_delivered' then 'order_delivered'
+    when 'completed' then 'order_completed'
+    when 'order completed' then 'order_completed'
+    when 'order_completed' then 'order_completed'
+    when 'cancelled' then 'order_cancelled'
+    when 'canceled' then 'order_cancelled'
+    when 'order cancelled' then 'order_cancelled'
+    when 'order_cancelled' then 'order_cancelled'
+    when 'returned' then 'order_returned'
+    when 'order returned' then 'order_returned'
+    when 'order_returned' then 'order_returned'
+    when 'on hold' then 'on_hold'
+    when 'on_hold' then 'on_hold'
+    when 'payment onprocess' then 'payment_onprocess'
+    when 'payment on process' then 'payment_onprocess'
+    when 'payment_onprocess' then 'payment_onprocess'
+    when 'payment failed' then 'payment_failed'
+    when 'payment_failed' then 'payment_failed'
+    else 'order_placed'
+  end;
+$$;
+
 create or replace function public.customer_lookup(p_phone text)
 returns jsonb
 language plpgsql
@@ -1633,7 +1672,9 @@ begin
 
   select
     count(*)::int,
-    count(*) filter (where status in ('order_cancelled', 'order_returned'))::int
+    count(*) filter (
+      where public.normalize_order_status_slug(status) in ('order_cancelled', 'order_returned')
+    )::int
   into v_total, v_cancelled
   from public.orders
   where phone_norm = v_norm
@@ -1664,7 +1705,7 @@ begin
       'id', o.id,
       'order_no', o.order_no,
       'source', o.source,
-      'status', o.status,
+      'status', public.normalize_order_status_slug(o.status),
       'total', o.total,
       'created_at', o.created_at,
       'created_by_name', coalesce(s.name, '')
@@ -1727,40 +1768,49 @@ begin
 
   -- Overall sales totals (staff sees own orders only; owner sees all)
   select jsonb_build_object(
-    'total_orders', count(*) filter (where status not in ('order_cancelled', 'order_returned')),
-    'pending_orders', count(*) filter (where status = 'order_placed'),
-    'placed_orders', count(*) filter (where status = 'order_placed'),
-    'confirmed_orders', count(*) filter (where status = 'order_confirmed'),
-    'shipped_orders', count(*) filter (where status = 'order_shipped'),
-    'delivered_orders', count(*) filter (where status = 'order_delivered'),
-    'completed_orders', count(*) filter (where status = 'order_completed'),
-    'cancelled_orders', count(*) filter (where status = 'order_cancelled'),
-    'returned_orders', count(*) filter (where status = 'order_returned'),
-    'on_hold_orders', count(*) filter (where status = 'on_hold'),
-    'payment_onprocess_orders', count(*) filter (where status = 'payment_onprocess'),
-    'payment_failed_orders', count(*) filter (where status = 'payment_failed'),
-    'revenue', coalesce(sum(total) filter (where status not in ('order_cancelled', 'order_returned')), 0),
+    'total_orders', count(*) filter (where st not in ('order_cancelled', 'order_returned')),
+    'pending_orders', count(*) filter (where st = 'order_placed'),
+    'placed_orders', count(*) filter (where st = 'order_placed'),
+    'confirmed_orders', count(*) filter (where st = 'order_confirmed'),
+    'shipped_orders', count(*) filter (where st = 'order_shipped'),
+    'delivered_orders', count(*) filter (where st = 'order_delivered'),
+    'completed_orders', count(*) filter (where st = 'order_completed'),
+    'cancelled_orders', count(*) filter (where st = 'order_cancelled'),
+    'cancelled_amount', coalesce(sum(total) filter (where st = 'order_cancelled'), 0),
+    'returned_orders', count(*) filter (where st = 'order_returned'),
+    'returned_amount', coalesce(sum(total) filter (where st = 'order_returned'), 0),
+    'on_hold_orders', count(*) filter (where st = 'on_hold'),
+    'payment_onprocess_orders', count(*) filter (where st = 'payment_onprocess'),
+    'payment_failed_orders', count(*) filter (where st = 'payment_failed'),
+    'revenue', coalesce(sum(total) filter (where st not in ('order_cancelled', 'order_returned')), 0),
     'advance_collected', coalesce(sum(
       case
         when payment_status = 'paid' then total
+        when payment_status = 'unpaid' then 0
         else least(coalesce(advance_amount, 0), total)
       end
-    ) filter (where status not in ('order_cancelled', 'order_returned')), 0),
+    ) filter (where st not in ('order_cancelled', 'order_returned')), 0),
     'outstanding_due', coalesce(sum(
       greatest(0, total - case
         when payment_status = 'paid' then total
+        when payment_status = 'unpaid' then 0
         else least(coalesce(advance_amount, 0), total)
       end)
-    ) filter (where status not in ('order_cancelled', 'order_returned')), 0),
-    'inside_count', count(*) filter (where status not in ('order_cancelled', 'order_returned') and location = 'inside'),
-    'outside_count', count(*) filter (where status not in ('order_cancelled', 'order_returned') and location = 'outside')
+    ) filter (where st not in ('order_cancelled', 'order_returned')), 0),
+    'inside_count', count(*) filter (where st not in ('order_cancelled', 'order_returned') and location = 'inside'),
+    'outside_count', count(*) filter (where st not in ('order_cancelled', 'order_returned') and location = 'outside')
   )
   into v_totals
-  from public.orders o
-  where o.deleted_at is null
-    and (v_is_owner or o.created_by = v_uid)
-    and (p_from is null or o.created_at >= p_from)
-    and (p_to is null or o.created_at <= p_to);
+  from (
+    select
+      o.*,
+      public.normalize_order_status_slug(o.status) as st
+    from public.orders o
+    where o.deleted_at is null
+      and (v_is_owner or o.created_by = v_uid)
+      and (p_from is null or o.created_at >= p_from)
+      and (p_to is null or o.created_at <= p_to)
+  ) norm;
 
   -- Staff-wise sales (restricted strictly to self for non-owners)
   select coalesce(jsonb_agg(row_to_json(t) order by t.revenue desc), '[]'::jsonb)
@@ -1769,11 +1819,12 @@ begin
     select
       o.created_by as staff_id,
       coalesce(s.name, 'Unassigned') as staff_name,
-      count(*) filter (where o.status not in ('order_cancelled', 'order_returned'))::int as total_orders,
-      count(*) filter (where o.status in ('order_confirmed', 'order_shipped', 'order_delivered', 'order_completed'))::int as confirmed_orders,
-      count(*) filter (where o.status in ('order_delivered', 'order_completed'))::int as delivered_orders,
-      count(*) filter (where o.status in ('order_cancelled', 'order_returned'))::int as cancelled_orders,
-      coalesce(sum(o.total) filter (where o.status not in ('order_cancelled', 'order_returned')), 0) as revenue
+      count(*) filter (where public.normalize_order_status_slug(o.status) not in ('order_cancelled', 'order_returned'))::int as total_orders,
+      count(*) filter (where public.normalize_order_status_slug(o.status) in ('order_confirmed', 'order_shipped', 'order_delivered', 'order_completed'))::int as confirmed_orders,
+      count(*) filter (where public.normalize_order_status_slug(o.status) in ('order_delivered', 'order_completed'))::int as delivered_orders,
+      count(*) filter (where public.normalize_order_status_slug(o.status) in ('order_cancelled', 'order_returned'))::int as cancelled_orders,
+      coalesce(sum(o.total) filter (where public.normalize_order_status_slug(o.status) in ('order_cancelled', 'order_returned')), 0) as cancelled_amount,
+      coalesce(sum(o.total) filter (where public.normalize_order_status_slug(o.status) not in ('order_cancelled', 'order_returned')), 0) as revenue
     from public.orders o
     left join public.staff s on s.id = o.created_by
     where o.deleted_at is null
@@ -1810,7 +1861,7 @@ begin
       from public.order_items oi
       join public.orders o on o.id = oi.order_id
       where o.deleted_at is null
-        and o.status not in ('order_cancelled', 'order_returned')
+        and public.normalize_order_status_slug(o.status) not in ('order_cancelled', 'order_returned')
         and oi.kind = 'new'
         and (v_is_owner or o.created_by = v_uid)
         and (p_from is null or o.created_at >= p_from)
@@ -1826,9 +1877,10 @@ begin
   from (
     select
       o.source,
-      count(*) filter (where o.status not in ('order_cancelled', 'order_returned'))::int as total_orders,
-      count(*) filter (where o.status in ('order_cancelled', 'order_returned'))::int as cancelled_orders,
-      coalesce(sum(o.total) filter (where o.status not in ('order_cancelled', 'order_returned')), 0) as revenue
+      count(*) filter (where public.normalize_order_status_slug(o.status) not in ('order_cancelled', 'order_returned'))::int as total_orders,
+      count(*) filter (where public.normalize_order_status_slug(o.status) in ('order_cancelled', 'order_returned'))::int as cancelled_orders,
+      coalesce(sum(o.total) filter (where public.normalize_order_status_slug(o.status) in ('order_cancelled', 'order_returned')), 0) as cancelled_amount,
+      coalesce(sum(o.total) filter (where public.normalize_order_status_slug(o.status) not in ('order_cancelled', 'order_returned')), 0) as revenue
     from public.orders o
     where o.deleted_at is null
       and (v_is_owner or o.created_by = v_uid)
@@ -1843,11 +1895,12 @@ begin
   from (
     select
       (o.created_at at time zone 'Asia/Dhaka')::date as day,
-      count(*) filter (where o.status not in ('order_cancelled', 'order_returned'))::int as total_orders,
-      count(*) filter (where o.status in ('order_cancelled', 'order_returned'))::int as cancelled_orders,
-      coalesce(sum(o.total) filter (where o.status not in ('order_cancelled', 'order_returned')), 0) as revenue,
-      count(*) filter (where o.status not in ('order_cancelled', 'order_returned') and o.location = 'inside')::int as inside_count,
-      count(*) filter (where o.status not in ('order_cancelled', 'order_returned') and o.location = 'outside')::int as outside_count
+      count(*) filter (where public.normalize_order_status_slug(o.status) not in ('order_cancelled', 'order_returned'))::int as total_orders,
+      count(*) filter (where public.normalize_order_status_slug(o.status) in ('order_cancelled', 'order_returned'))::int as cancelled_orders,
+      coalesce(sum(o.total) filter (where public.normalize_order_status_slug(o.status) in ('order_cancelled', 'order_returned')), 0) as cancelled_amount,
+      coalesce(sum(o.total) filter (where public.normalize_order_status_slug(o.status) not in ('order_cancelled', 'order_returned')), 0) as revenue,
+      count(*) filter (where public.normalize_order_status_slug(o.status) not in ('order_cancelled', 'order_returned') and o.location = 'inside')::int as inside_count,
+      count(*) filter (where public.normalize_order_status_slug(o.status) not in ('order_cancelled', 'order_returned') and o.location = 'outside')::int as outside_count
     from public.orders o
     where o.deleted_at is null
       and (v_is_owner or o.created_by = v_uid)
@@ -1892,7 +1945,7 @@ declare
   v_ad_daily numeric := 0;
   v_ad_cost numeric := 0;
   v_wage_cost numeric := 0;
-  v_daily_wage numeric := 0;
+  v_monthly_wages numeric := 0;
   v_operating_cost numeric := 0;
   v_revenue numeric := 0;
   v_cogs numeric := 0;
@@ -1944,7 +1997,7 @@ begin
 
   -- Prorated monthly wages across exact calendar months in [v_start_date, v_end_date]
   for v_wage in select * from jsonb_array_elements(coalesce(v_expense->'wages', '[]'::jsonb)) loop
-    v_daily_wage := v_daily_wage + (greatest(0, coalesce((v_wage->>'monthly')::numeric, 0)) / 30.0);
+    v_monthly_wages := v_monthly_wages + greatest(0, coalesce((v_wage->>'monthly')::numeric, 0));
     v_cursor := date_trunc('month', v_start_date)::date;
     v_last_month := date_trunc('month', v_end_date)::date;
     while v_cursor <= v_last_month loop
@@ -1972,7 +2025,7 @@ begin
   from public.orders o
   left join public.order_finance f on f.order_id = o.id
   where o.deleted_at is null
-    and o.status not in ('order_cancelled', 'order_returned')
+    and public.normalize_order_status_slug(o.status) not in ('order_cancelled', 'order_returned')
     and (p_from is null or o.created_at >= p_from)
     and (p_to is null or o.created_at <= p_to);
 
@@ -1980,30 +2033,46 @@ begin
   v_net_income := round(v_revenue - v_cogs - v_courier_cost, 2);
   v_net_profit := round(v_revenue - v_total_expense, 2);
 
-  select coalesce(jsonb_agg(row_to_json(d) order by d.day asc), '[]'::jsonb)
+  select coalesce(jsonb_agg(row_to_json(d_out) order by d_out.day asc), '[]'::jsonb)
   into v_daily
   from (
     select
-      (o.created_at at time zone 'Asia/Dhaka')::date as day,
-      coalesce(sum(o.total), 0) as revenue,
-      coalesce(sum(coalesce(f.cogs, 0)), 0) as cogs,
-      coalesce(sum(coalesce(f.courier_cost, 0)), 0) as courier_cost,
-      round(v_ad_daily + v_daily_wage, 2) as operating_cost,
+      d.day,
+      d.revenue,
+      d.cogs,
+      d.courier_cost,
       round(
-        coalesce(sum(o.total), 0)
-        - coalesce(sum(coalesce(f.cogs, 0)), 0)
-        - coalesce(sum(coalesce(f.courier_cost, 0)), 0)
-        - (v_ad_daily + v_daily_wage),
+        v_ad_daily + (
+          v_monthly_wages
+          / extract(day from (date_trunc('month', d.day) + interval '1 month - 1 day'))::numeric
+        ),
+        2
+      ) as operating_cost,
+      round(
+        d.revenue - d.cogs - d.courier_cost - round(
+          v_ad_daily + (
+            v_monthly_wages
+            / extract(day from (date_trunc('month', d.day) + interval '1 month - 1 day'))::numeric
+          ),
+          2
+        ),
         2
       ) as net_profit
-    from public.orders o
-    left join public.order_finance f on f.order_id = o.id
-    where o.deleted_at is null
-      and o.status not in ('order_cancelled', 'order_returned')
-      and (p_from is null or o.created_at >= p_from)
-      and (p_to is null or o.created_at <= p_to)
-    group by (o.created_at at time zone 'Asia/Dhaka')::date
-  ) d;
+    from (
+      select
+        (o.created_at at time zone 'Asia/Dhaka')::date as day,
+        coalesce(sum(o.total), 0) as revenue,
+        coalesce(sum(coalesce(f.cogs, 0)), 0) as cogs,
+        coalesce(sum(coalesce(f.courier_cost, 0)), 0) as courier_cost
+      from public.orders o
+      left join public.order_finance f on f.order_id = o.id
+      where o.deleted_at is null
+        and public.normalize_order_status_slug(o.status) not in ('order_cancelled', 'order_returned')
+        and (p_from is null or o.created_at >= p_from)
+        and (p_to is null or o.created_at <= p_to)
+      group by (o.created_at at time zone 'Asia/Dhaka')::date
+    ) d
+  ) d_out;
 
   return jsonb_build_object(
     'period_days', v_days,

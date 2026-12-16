@@ -69,6 +69,7 @@ import { OrderDetailModal } from '@/components/OrderDetailModal';
 import { QuotationModal } from '@/components/QuotationModal';
 import NativePrintPreviewModal from '@/components/NativePrintPreviewModal';
 import { DutyStatusModal } from '@/components/DutyStatusModal';
+import { isMirrorReadyForLocalAnalytics } from '@/lib/offlineOrdersStore';
 
 const DEFAULT_COMPANY = {
   name: 'SheVeils',
@@ -193,6 +194,8 @@ export const HomePage: React.FC = () => {
   }, [allOrders, detailOrder]);
 
   // Compute 0ms local stats across all orders (excluding cancelled/returned from active revenue & due)
+  const mirrorFull = isMirrorReadyForLocalAnalytics(user?.id, canViewAllOrders);
+
   const stats = useMemo(() => {
     let todayCountLocal = 0;
     let todaySalesLocal = 0;
@@ -207,7 +210,10 @@ export const HomePage: React.FC = () => {
       if (o.deleted_at) continue;
       const st = normalizeOrderStatus(o.status);
       const createdMs = new Date(o.created_at).getTime();
-      const isToday = !Number.isNaN(createdMs) && createdMs >= todayRange.startMs;
+      const isToday =
+        !Number.isNaN(createdMs) &&
+        createdMs >= todayRange.startMs &&
+        createdMs <= todayRange.endMs;
 
       if (st === 'order_placed') pendingLocal += 1;
 
@@ -230,7 +236,12 @@ export const HomePage: React.FC = () => {
       }
     }
 
-    const useLocalExact = allOrders.length > 0;
+    const useLocalExact =
+      mirrorFull ||
+      queueOrders.length > 0 ||
+      !navigator.onLine ||
+      !todaySales ||
+      (allOrders.length > 0 && allOrders.length < 30);
 
     return {
       todayOrders: useLocalExact ? todayCountLocal : (todaySales?.totals.total_orders ?? 0),
@@ -250,16 +261,19 @@ export const HomePage: React.FC = () => {
         ? todayReturnedAmountLocal
         : (todaySales?.totals.returned_amount ?? 0),
     };
-  }, [allOrders, todayRange.startMs, todaySales]);
+  }, [allOrders, mirrorFull, queueOrders.length, todayRange.endMs, todayRange.startMs, todaySales]);
 
   const recentOrders = useMemo(() => {
     return allOrders.slice(0, 4);
   }, [allOrders]);
 
   const todayOrdersForActions = useMemo(() => {
-    const todays = allOrders.filter((o) => new Date(o.created_at).getTime() >= todayRange.startMs);
+    const todays = allOrders.filter((o) => {
+      const ms = new Date(o.created_at).getTime();
+      return !Number.isNaN(ms) && ms >= todayRange.startMs && ms <= todayRange.endMs;
+    });
     return todays.length > 0 ? todays : allOrders.slice(0, 30);
-  }, [allOrders, todayRange.startMs]);
+  }, [allOrders, todayRange.endMs, todayRange.startMs]);
 
   const handleQuickPrint = () => {
     triggerHaptic('light');

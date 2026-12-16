@@ -236,7 +236,11 @@ export function computeLocalSalesSummary(params: {
         if (it.kind === 'return') continue;
         const prodName = (it.name || 'Item').trim();
         const qty = Math.max(1, Number(it.qty) || 1);
-        const sub = Number(it.subtotal) || (Number(it.unit_price) || 0) * qty;
+        const rawSub = Number(it.subtotal);
+        const sub =
+          Number.isFinite(rawSub) && rawSub > 0
+            ? rawSub
+            : (Number(it.unit_price) || 0) * qty;
         const variant = String(it.variant || '');
         const size = String(it.size || '');
 
@@ -307,6 +311,8 @@ export function computeLocalSalesSummary(params: {
     dailyBuckets.set(dayKey, curDay);
   }
 
+  const round2 = (v: number) => Math.round(v * 100) / 100;
+
   return {
     team_sales_visible: Boolean(canViewTeamSales || (isOwner && teamSalesVisible)),
     is_owner: isOwner,
@@ -319,33 +325,49 @@ export function computeLocalSalesSummary(params: {
       delivered_orders: deliveredOrders,
       completed_orders: completedOrders,
       cancelled_orders: cancelledOrders,
-      cancelled_amount: cancelledAmount,
+      cancelled_amount: round2(cancelledAmount),
       returned_orders: returnedOrders,
-      returned_amount: returnedAmount,
+      returned_amount: round2(returnedAmount),
       on_hold_orders: onHoldOrders,
       payment_onprocess_orders: paymentOnprocessOrders,
       payment_failed_orders: paymentFailedOrders,
-      revenue,
-      advance_collected: advanceCollected,
-      outstanding_due: outstandingDue,
+      revenue: round2(revenue),
+      advance_collected: round2(advanceCollected),
+      outstanding_due: round2(outstandingDue),
       inside_count: insideCount,
       outside_count: outsideCount,
     },
-    by_staff: Array.from(staffBuckets.values()).sort((a, b) => b.revenue - a.revenue),
+    by_staff: Array.from(staffBuckets.values())
+      .map((s) => ({
+        ...s,
+        cancelled_amount: round2(s.cancelled_amount),
+        revenue: round2(s.revenue),
+      }))
+      .sort((a, b) => b.revenue - a.revenue),
     by_product: Array.from(productBuckets.values())
       .map((p) => ({
         name: p.name,
         total_qty: p.total_qty,
-        total_revenue: p.total_revenue,
-        breakdown: Array.from(p.breakdownMap.values()).sort((a, b) => b.qty - a.qty),
+        total_revenue: round2(p.total_revenue),
+        breakdown: Array.from(p.breakdownMap.values())
+          .map((b) => ({ ...b, revenue: round2(b.revenue) }))
+          .sort((a, b) => b.qty - a.qty),
       }))
       .sort((a, b) => b.total_qty - a.total_qty),
-    by_source: Array.from(sourceBuckets.values()).sort(
-      (a, b) => b.total_orders - a.total_orders,
-    ),
-    daily_series: Array.from(dailyBuckets.values()).sort((a, b) =>
-      a.day.localeCompare(b.day),
-    ),
+    by_source: Array.from(sourceBuckets.values())
+      .map((s) => ({
+        ...s,
+        cancelled_amount: round2(s.cancelled_amount),
+        revenue: round2(s.revenue),
+      }))
+      .sort((a, b) => b.total_orders - a.total_orders),
+    daily_series: Array.from(dailyBuckets.values())
+      .map((d) => ({
+        ...d,
+        cancelled_amount: round2(d.cancelled_amount),
+        revenue: round2(d.revenue),
+      }))
+      .sort((a, b) => a.day.localeCompare(b.day)),
   };
 }
 
@@ -362,7 +384,7 @@ function diffDaysInclusive(startYmd: string, endYmd: string): number {
   return Math.max(1, Math.round((eMs - sMs) / 86_400_000) + 1);
 }
 
-function computeProratedWages(
+export function computeProratedWages(
   wages: Array<{ monthly: number }>,
   startYmd: string,
   endYmd: string,
@@ -405,6 +427,7 @@ export function computeLocalProfitSummary(params: {
   pFrom: string | null;
   pTo: string | null;
   userId: string;
+  isOwner?: boolean;
   ownerSettings?: OwnerSettings | null;
   settings?: AppSettings | null;
   productCosts?: ProductCost[];
@@ -415,12 +438,13 @@ export function computeLocalProfitSummary(params: {
     pFrom,
     pTo,
     userId,
+    isOwner = true,
     ownerSettings,
     settings,
     productCosts = [],
   } = params;
 
-  const combined = mergeOrdersWithPendingQueue(orders, pendingOrders, userId, true);
+  const combined = mergeOrdersWithPendingQueue(orders, pendingOrders, userId, isOwner);
   const ranged = filterOrdersByDateRange(combined, pFrom, pTo);
 
   const endDate = pTo ? toDhakaDateKey(pTo) : getDhakaTodayStr();
@@ -444,10 +468,6 @@ export function computeLocalProfitSummary(params: {
   const adCost = Math.round(adDaily * periodDays * 100) / 100;
 
   const wages = Array.isArray(expenseCfg.wages) ? expenseCfg.wages : [];
-  const dailyWage = wages.reduce(
-    (sum, w) => sum + Math.max(0, Number(w.monthly) || 0) / 30,
-    0,
-  );
   const wageCost = computeProratedWages(wages, startDate, endDate);
   const operatingCost = Math.round((adCost + wageCost) * 100) / 100;
 
@@ -456,8 +476,10 @@ export function computeLocalProfitSummary(params: {
     if (pc.product_id) costMap.set(pc.product_id, Math.max(0, Number(pc.cost) || 0));
   }
 
-  const insideCost = Math.max(0, Number(settings?.delivery?.inside) || 80);
-  const outsideCost = Math.max(0, Number(settings?.delivery?.outside) || 120);
+  const rawInside = settings?.delivery?.inside;
+  const rawOutside = settings?.delivery?.outside;
+  const insideCost = Math.max(0, rawInside !== undefined && rawInside !== null ? Number(rawInside) : 80);
+  const outsideCost = Math.max(0, rawOutside !== undefined && rawOutside !== null ? Number(rawOutside) : 120);
 
   let revenue = 0;
   let cogs = 0;
@@ -507,16 +529,18 @@ export function computeLocalProfitSummary(params: {
 
   const dailySeries = Array.from(dailyMap.values())
     .sort((a, b) => a.day.localeCompare(b.day))
-    .map((d) => ({
-      day: d.day,
-      revenue: Math.round(d.revenue * 100) / 100,
-      cogs: Math.round(d.cogs * 100) / 100,
-      courier_cost: Math.round(d.courier_cost * 100) / 100,
-      operating_cost: Math.round((adDaily + dailyWage) * 100) / 100,
-      net_profit:
-        Math.round((d.revenue - d.cogs - d.courier_cost - (adDaily + dailyWage)) * 100) /
-        100,
-    }));
+    .map((d) => {
+      const dayWage = computeProratedWages(wages, d.day, d.day);
+      const dayOpCost = Math.round((adDaily + dayWage) * 100) / 100;
+      return {
+        day: d.day,
+        revenue: Math.round(d.revenue * 100) / 100,
+        cogs: Math.round(d.cogs * 100) / 100,
+        courier_cost: Math.round(d.courier_cost * 100) / 100,
+        operating_cost: dayOpCost,
+        net_profit: Math.round((d.revenue - d.cogs - d.courier_cost - dayOpCost) * 100) / 100,
+      };
+    });
 
   return {
     period_days: periodDays,

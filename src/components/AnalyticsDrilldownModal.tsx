@@ -43,6 +43,7 @@ import {
 } from '@/lib/orderStatus';
 import { SourceIcon, getSourceLabel } from './SourceBadge';
 import { triggerHaptic } from '@/lib/haptics';
+import { computeProratedWages } from '@/lib/localAnalytics';
 
 export type AnalyticsDrilldownTarget =
   | { kind: 'kpi'; metric: 'revenue' | 'orders' | 'advance' | 'due' }
@@ -254,7 +255,7 @@ const DrilldownSheet: React.FC<
             value: `${cancelled} (${cancelPct}%) · ${fmtBDT(cancelledAmt)}`,
             tone: 'danger',
           },
-          { label: isBn ? 'এক্সচেঞ্জ' : 'Exchange', value: String(orders.filter((o) => o.is_exchange).length) },
+          { label: isBn ? 'এক্সচেঞ্জ' : 'Exchange', value: String(activeOrders.filter((o) => o.is_exchange).length) },
         );
         const zoneDenom = Math.max(1, (sales.totals.inside_count || 0) + (sales.totals.outside_count || 0));
         breakdownRows.push(
@@ -540,23 +541,35 @@ const DrilldownSheet: React.FC<
       const dayRow = sales.daily_series?.find((d) => d.day === target.day);
       matchingOrders = orders.filter((o) => getDhakaDayStr(o.created_at) === target.day);
       const dayActive = matchingOrders.filter((o) => !isExcludedFromRevenueStatus(o.status));
-      const dayAdv = dayActive.reduce((s, o) => s + getPaymentBreakdown(o).advancePaid, 0);
+      const dayExcluded = matchingOrders.filter((o) => isExcludedFromRevenueStatus(o.status));
+      const dayAdv = dayActive.reduce((s, o) => s + getPaymentBreakdown(o).totalPaid, 0);
       const dayDue = dayActive.reduce((s, o) => s + getPaymentBreakdown(o).dueAmount, 0);
       const dayRev = dayRow?.revenue ?? dayActive.reduce((s, o) => s + Number(o.total || 0), 0);
-      const dayTotalOrd = dayRow?.total_orders ?? matchingOrders.length;
+      const dayTotalOrd = dayRow?.total_orders ?? dayActive.length;
+      const dayCancelOrd = dayRow?.cancelled_orders ?? dayExcluded.length;
+      const dayCancelAmt =
+        dayRow?.cancelled_amount ??
+        dayExcluded.reduce((s, o) => s + (Number(o.total) || 0), 0);
       stats.push(
-        { label: isBn ? 'মোট অর্ডার' : 'Orders', value: String(dayTotalOrd) },
+        { label: isBn ? 'সক্রিয় অর্ডার' : 'Active Orders', value: String(dayTotalOrd) },
         { label: isBn ? 'বিক্রি' : 'Revenue', value: fmtBDT(dayRev), tone: 'primary' },
-        { label: isBn ? 'অগ্রিম আদায়' : 'Advance', value: fmtBDT(dayAdv), tone: 'success' },
+        { label: isBn ? 'মোট আদায়' : 'Collected', value: fmtBDT(dayAdv), tone: 'success' },
         { label: isBn ? 'বকেয়া' : 'Due', value: fmtBDT(dayDue), tone: dayDue > 0 ? 'warn' : undefined },
       );
-      if (dayRow) {
-        breakdownRows.push(
-          { label: isBn ? 'ঢাকার ভেতরে' : 'Inside Dhaka', value: String(dayRow.inside_count || 0) },
-          { label: isBn ? 'ঢাকার বাইরে' : 'Outside Dhaka', value: String(dayRow.outside_count || 0) },
-          { label: isBn ? 'ক্যানসেল' : 'Cancelled', value: String(dayRow.cancelled_orders || 0) },
-        );
-      }
+      breakdownRows.push(
+        {
+          label: isBn ? 'ঢাকার ভেতরে (সক্রিয়)' : 'Inside Dhaka (Active)',
+          value: String(dayRow?.inside_count ?? dayActive.filter((o) => o.location === 'inside').length),
+        },
+        {
+          label: isBn ? 'ঢাকার বাইরে (সক্রিয়)' : 'Outside Dhaka (Active)',
+          value: String(dayRow?.outside_count ?? dayActive.filter((o) => o.location === 'outside').length),
+        },
+        {
+          label: isBn ? 'ক্যানসেল / রিটার্ন (বাদ)' : 'Cancelled / Returned (Excl.)',
+          value: dayCancelAmt > 0 ? `${dayCancelOrd} · ${fmtBDT(dayCancelAmt)}` : String(dayCancelOrd),
+        },
+      );
     } else if (target.kind === 'ad_guide') {
       HeaderIcon = Compass;
       if (target.cardId === 'product') {
@@ -738,12 +751,14 @@ const DrilldownSheet: React.FC<
       } else if (target.metric === 'wage_cost') {
         const wages = ownerSettings?.expense?.wages || [];
         const days = profit.period_days || 1;
+        const startYmd = profit.start_date || getDhakaDayStr(pFrom || new Date().toISOString());
+        const endYmd = profit.end_date || getDhakaDayStr(pTo || new Date().toISOString());
         stats.push(
           { label: isBn ? 'মোট বেতন খরচ' : 'Wage Cost', value: fmtBDT(profit.wage_cost), tone: 'warn' },
           { label: isBn ? 'স্টাফ সংখ্যা' : 'Staff Count', value: String(wages.length) },
         );
         for (const w of wages) {
-          const prorated = Math.round((Number(w.monthly || 0) / 30) * days);
+          const prorated = computeProratedWages([{ monthly: Number(w.monthly || 0) }], startYmd, endYmd);
           breakdownRows.push({
             label: w.name,
             sub: `${fmtBDT(w.monthly)}/${isBn ? 'মাস' : 'mo'} · ${days}d`,

@@ -1,10 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { NavLink, useLocation, useOutlet } from 'react-router-dom';
 import {
-  Home,
-  ShoppingBag,
-  BarChart3,
-  MessageSquare,
   Settings,
   CloudCheck,
   CloudOff,
@@ -276,16 +272,24 @@ export const Layout: React.FC = () => {
   const nativeKbRef = useRef(false);
 
   const mainTabs = useMemo(() => {
-    const tabs: Array<{ to: string; label: string; icon: typeof Home; end?: boolean }> = [
-      { to: '/', label: t('nav_home'), icon: Home, end: true },
-      { to: '/orders', label: t('nav_orders'), icon: ShoppingBag },
+    const tabs: Array<{ to: string; label: string; end?: boolean }> = [
+      { to: '/', label: t('nav_home'), end: true },
+      { to: '/orders', label: t('nav_orders') },
     ];
     if (perms.view_analytics) {
-      tabs.push({ to: '/analytics', label: t('nav_analytics'), icon: BarChart3 });
+      tabs.push({ to: '/analytics', label: t('nav_analytics') });
     }
-    tabs.push({ to: '/messages', label: t('nav_messages'), icon: MessageSquare });
+    tabs.push({ to: '/messages', label: t('nav_messages') });
     return tabs;
   }, [perms.view_analytics, t]);
+
+  const activeTabIndex = useMemo(
+    () =>
+      mainTabs.findIndex((item) =>
+        item.end ? location.pathname === item.to : location.pathname.startsWith(item.to),
+      ),
+    [location.pathname, mainTabs],
+  );
 
   // Reset stuck keyboard state on route change and guard against stale visualViewport state after login
   useEffect(() => {
@@ -440,56 +444,54 @@ export const Layout: React.FC = () => {
       )}
 
       {/* Main Content Canvas */}
-      <main className="flex-1 w-full max-w-6xl mx-auto px-3 sm:px-4 pt-2.5 pb-[calc(96px+env(safe-area-inset-bottom))] overflow-x-clip">
+      <main className="flex-1 w-full max-w-6xl mx-auto px-3 sm:px-4 pt-2.5 pb-[calc(82px+env(safe-area-inset-bottom))] overflow-x-clip">
         <div className="relative w-full">{outlet}</div>
       </main>
 
-      {/* Instant Floating Bottom Navigation */}
+      {/* Instant Text-Only Floating Navigation (AI Studio Switcher Style) */}
       {!keyboardOpen && (
         <div
           style={{ bottom: 'calc(12px + env(safe-area-inset-bottom))' }}
-          className="fixed left-3 right-3 max-w-xl mx-auto z-40 flex items-center gap-2.5"
+          className="fixed left-3 right-3 max-w-xl mx-auto z-40 flex items-center gap-2"
         >
           <nav
             aria-label="Primary Navigation"
-            className={`flex-1 rounded-full glass-nav p-1.5 grid ${
-              mainTabs.length === 3 ? 'grid-cols-3' : 'grid-cols-4'
-            }`}
+            className="relative flex-1 rounded-full glass-nav p-1 grid items-center"
+            style={{ gridTemplateColumns: `repeat(${mainTabs.length}, minmax(0, 1fr))` }}
           >
-            {mainTabs.map((item) => {
-              const Icon = item.icon;
-              return (
-                <NavLink
-                  key={item.to}
-                  to={item.to}
-                  end={item.end}
-                  onClick={() => {
-                    triggerHaptic('light');
-                    if (location.pathname === item.to) {
-                      window.scrollTo({ top: 0, behavior: 'auto' });
-                    }
-                  }}
-                  className={({ isActive }) =>
-                    `flex flex-col items-center justify-center gap-0.5 py-1.5 px-1 rounded-full text-[10px] font-bold touch-manipulation select-none cursor-pointer ${
-                      isActive
-                        ? 'bg-[var(--primary)]/12 text-[var(--primary)]'
-                        : 'text-[var(--text-soft)] hover:text-[var(--text)]'
-                    }`
+            <span
+              aria-hidden="true"
+              className={`nav-pill-slider absolute top-1 bottom-1 left-1 rounded-full bg-[var(--surface-pill)] border border-[var(--primary)]/20 pointer-events-none ${
+                activeTabIndex >= 0 ? 'opacity-100' : 'opacity-0'
+              }`}
+              style={{
+                width: `calc((100% - 8px) / ${mainTabs.length})`,
+                transform: `translate3d(${Math.max(0, activeTabIndex) * 100}%, 0, 0)`,
+              }}
+            />
+
+            {mainTabs.map((item) => (
+              <NavLink
+                key={item.to}
+                to={item.to}
+                end={item.end}
+                onClick={() => {
+                  triggerHaptic('light');
+                  if (location.pathname === item.to) {
+                    window.scrollTo({ top: 0, behavior: 'auto' });
                   }
-                >
-                  {({ isActive }) => (
-                    <>
-                      <Icon
-                        className={`w-[19px] h-[19px] ${
-                          isActive ? 'stroke-[2.4]' : 'stroke-[1.9]'
-                        }`}
-                      />
-                      <span className="truncate max-w-full px-0.5">{item.label}</span>
-                    </>
-                  )}
-                </NavLink>
-              );
-            })}
+                }}
+                className={({ isActive }) =>
+                  `relative z-10 h-9 px-1.5 rounded-full flex items-center justify-center text-[12px] sm:text-[13px] tracking-tight whitespace-nowrap truncate touch-manipulation select-none cursor-pointer ${
+                    isActive
+                      ? 'text-[var(--primary)] font-extrabold'
+                      : 'text-[var(--text-soft)] hover:text-[var(--text)] font-bold'
+                  }`
+                }
+              >
+                <span className="truncate">{item.label}</span>
+              </NavLink>
+            ))}
           </nav>
 
           {perms.create_orders && (
@@ -499,14 +501,14 @@ export const Layout: React.FC = () => {
               title={t('nav_new')}
               aria-label={t('nav_new')}
               className={({ isActive }) =>
-                `w-14 h-14 rounded-2xl bg-[var(--primary)] hover:bg-[var(--primary-dark)] text-white flex items-center justify-center shrink-0 shadow-md touch-manipulation select-none cursor-pointer ${
+                `w-11 h-11 rounded-full bg-[var(--primary)] hover:bg-[var(--primary-dark)] text-white flex items-center justify-center shrink-0 shadow-md touch-manipulation select-none cursor-pointer ${
                   isActive ? 'ring-3 ring-[var(--primary)]/35' : ''
                 }`
               }
             >
               {({ isActive }) => (
                 <Plus
-                  className={`w-7 h-7 stroke-[2.5] ${
+                  className={`w-6 h-6 stroke-[2.5] transition-transform duration-150 ${
                     isActive ? 'rotate-45' : 'rotate-0'
                   }`}
                 />
