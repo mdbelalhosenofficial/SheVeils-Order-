@@ -30,9 +30,10 @@ const parts = appVersion.split('.').map((n) => Number.parseInt(n, 10) || 0);
 const [maj = 3, min = 2, pat = 0] = parts;
 const runNumber = Number.parseInt(process.env.GITHUB_RUN_NUMBER || '', 10);
 const runOffset = Number.isFinite(runNumber) && runNumber > 0 ? Math.min(9999, runNumber) : 0;
-const computedVersionCode = maj * 10000000 + min * 100000 + pat * 10000 + runOffset;
+// 2 digits each for minor and patch + 4 digits for runOffset (strictly > earlier 30250040 scheme)
+const computedVersionCode = maj * 100000000 + min * 1000000 + pat * 10000 + runOffset;
 
-// 1. Patch AndroidManifest.xml with VIBRATE, INTERNET, REQUEST_INSTALL_PACKAGES, and FileProvider
+// 1. Patch AndroidManifest.xml with VIBRATE, INTERNET, REQUEST_INSTALL_PACKAGES, FileProvider, DutyAlarmReceiver, and ApkInstallReceiver
 const manifestPath = path.resolve(
   process.cwd(),
   'android/app/src/main/AndroidManifest.xml',
@@ -67,6 +68,11 @@ if (fs.existsSync(manifestPath)) {
                 android:resource="@xml/sheveils_file_paths" />
         </provider>`;
     manifest = manifest.replace('</application>', `${providerTag}\n    </application>`);
+  } else {
+    manifest = manifest.replace(
+      /android:resource="@xml\/file_paths"/g,
+      'android:resource="@xml/sheveils_file_paths"',
+    );
   }
 
   if (!manifest.includes('.DutyAlarmReceiver')) {
@@ -77,11 +83,19 @@ if (fs.existsSync(manifestPath)) {
     manifest = manifest.replace('</application>', `${receiverTag}\n    </application>`);
   }
 
+  if (!manifest.includes('.ApkInstallReceiver')) {
+    const installReceiverTag = `
+        <receiver
+            android:name=".ApkInstallReceiver"
+            android:exported="false" />`;
+    manifest = manifest.replace('</application>', `${installReceiverTag}\n    </application>`);
+  }
+
   fs.writeFileSync(manifestPath, manifest, 'utf8');
-  console.log('[patch-android] Ensured permissions, FileProvider, and DutyAlarmReceiver in AndroidManifest.xml.');
+  console.log('[patch-android] Ensured permissions, FileProvider, DutyAlarmReceiver, and ApkInstallReceiver in AndroidManifest.xml.');
 }
 
-// 2. Write res/xml/sheveils_file_paths.xml for APK FileProvider installs
+// 2. Write res/xml/sheveils_file_paths.xml (and file_paths.xml) for APK FileProvider installs
 const filePathsDir = path.resolve(process.cwd(), 'android/app/src/main/res/xml');
 if (fs.existsSync(path.resolve(process.cwd(), 'android/app/src/main/res'))) {
   fs.mkdirSync(filePathsDir, { recursive: true });
@@ -90,10 +104,13 @@ if (fs.existsSync(path.resolve(process.cwd(), 'android/app/src/main/res'))) {
     <cache-path name="apk_updates" path="." />
     <files-path name="apk_files" path="." />
     <external-cache-path name="apk_ext_cache" path="." />
+    <external-files-path name="apk_ext_files" path="." />
+    <external-path name="apk_ext" path="." />
 </paths>
 `;
   fs.writeFileSync(path.join(filePathsDir, 'sheveils_file_paths.xml'), filePathsXml, 'utf8');
-  console.log('[patch-android] Wrote res/xml/sheveils_file_paths.xml.');
+  fs.writeFileSync(path.join(filePathsDir, 'file_paths.xml'), filePathsXml, 'utf8');
+  console.log('[patch-android] Wrote res/xml/sheveils_file_paths.xml and file_paths.xml.');
 }
 
 // 3. Patch android/app/build.gradle(.kts) versionCode & versionName so APK upgrades always succeed in-place
@@ -114,7 +131,7 @@ for (const gradleRel of ['android/app/build.gradle', 'android/app/build.gradle.k
   );
 }
 
-// 4. Write DutyAlarmReceiver.java & Patch MainActivity.java with bridges
+// 4. Write DutyAlarmReceiver.java, ApkInstallReceiver.java & Patch MainActivity.java with bridges
 const javaPackageDir = path.resolve(
   process.cwd(),
   'android/app/src/main/java/com/sheveils/orders',
@@ -203,6 +220,59 @@ public class DutyAlarmReceiver extends BroadcastReceiver {
 fs.writeFileSync(path.join(javaPackageDir, 'DutyAlarmReceiver.java'), dutyReceiverSource, 'utf8');
 console.log('[patch-android] Wrote DutyAlarmReceiver.java.');
 
+const apkInstallReceiverSource = `package com.sheveils.orders;
+
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageInstaller;
+import android.os.Build;
+
+public class ApkInstallReceiver extends BroadcastReceiver {
+    public interface InstallListener {
+        void onInstallResult(int status, String message);
+    }
+
+    public static volatile InstallListener activeListener = null;
+
+    @Override
+    public void onReceive(Context context, Intent intent) {
+        if (context == null || intent == null) return;
+        int status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE);
+        String message = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE);
+
+        if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
+            Intent confirmIntent;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                confirmIntent = intent.getParcelableExtra(Intent.EXTRA_INTENT, Intent.class);
+            } else {
+                confirmIntent = intent.getParcelableExtra(Intent.EXTRA_INTENT);
+            }
+            if (confirmIntent != null) {
+                confirmIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                try {
+                    context.startActivity(confirmIntent);
+                } catch (Exception ex) {
+                    InstallListener listener = activeListener;
+                    if (listener != null) {
+                        listener.onInstallResult(PackageInstaller.STATUS_FAILURE, ex.getMessage());
+                    }
+                }
+            }
+            return;
+        }
+
+        InstallListener listener = activeListener;
+        if (listener != null) {
+            listener.onInstallResult(status, message != null ? message : "");
+        }
+    }
+}
+`;
+
+fs.writeFileSync(path.join(javaPackageDir, 'ApkInstallReceiver.java'), apkInstallReceiverSource, 'utf8');
+console.log('[patch-android] Wrote ApkInstallReceiver.java.');
+
 const javaSource = `package com.sheveils.orders;
 
 import android.Manifest;
@@ -212,7 +282,9 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
+import android.content.pm.PackageInstaller;
 import android.content.pm.PackageManager;
+import android.content.pm.Signature;
 import android.media.AudioAttributes;
 import android.net.Uri;
 import android.os.Build;
@@ -235,12 +307,18 @@ import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.Set;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
 import org.json.JSONObject;
 
 public class MainActivity extends BridgeActivity {
@@ -265,9 +343,9 @@ public class MainActivity extends BridgeActivity {
         super.onResume();
         if (pendingInstallApk != null && pendingInstallApk.exists()) {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || getPackageManager().canRequestPackageInstalls()) {
-                File apkToInstall = pendingInstallApk;
+                final File apkToInstall = pendingInstallApk;
                 pendingInstallApk = null;
-                launchApkInstaller(apkToInstall);
+                new Thread(() -> launchApkInstaller(apkToInstall)).start();
             }
         }
     }
@@ -307,50 +385,225 @@ public class MainActivity extends BridgeActivity {
                 if (getBridge() == null) return;
                 WebView webView = getBridge().getWebView();
                 if (webView == null) return;
-                String safeMsg = message == null
-                        ? ""
-                        : message.replace("\\\\", "\\\\\\\\").replace("'", "\\\\'").replace("\\n", " ");
-                String js = "window.__onSheVeilsUpdateState && window.__onSheVeilsUpdateState({"
-                        + "state:'" + state + "',"
-                        + "progress:" + progress + ","
-                        + "message:'" + safeMsg + "'"
-                        + "});";
+                JSONObject payload = new JSONObject();
+                payload.put("state", state);
+                payload.put("progress", progress);
+                payload.put("message", message != null ? message : "");
+                String js = "window.__onSheVeilsUpdateState && window.__onSheVeilsUpdateState(" + payload.toString() + ");";
                 webView.evaluateJavascript(js, null);
             } catch (Exception ignored) {
             }
         });
     }
 
-    private void launchApkInstaller(final File apkFile) {
+    private static Set<String> extractCertSha256Set(PackageInfo pInfo) {
+        Set<String> certs = new HashSet<>();
+        if (pInfo == null) return certs;
+        try {
+            Signature[] sigs = null;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && pInfo.signingInfo != null) {
+                sigs = pInfo.signingInfo.hasMultipleSigners()
+                        ? pInfo.signingInfo.getApkContentsSigners()
+                        : pInfo.signingInfo.getSigningCertificateHistory();
+            }
+            if ((sigs == null || sigs.length == 0) && pInfo.signatures != null) {
+                sigs = pInfo.signatures;
+            }
+            if (sigs != null) {
+                MessageDigest md = MessageDigest.getInstance("SHA-256");
+                for (Signature sig : sigs) {
+                    if (sig == null) continue;
+                    byte[] digest = md.digest(sig.toByteArray());
+                    StringBuilder sb = new StringBuilder(digest.length * 2);
+                    for (byte b : digest) {
+                        sb.append(String.format("%02x", b & 0xff));
+                    }
+                    certs.add(sb.toString());
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return certs;
+    }
+
+    private static long readVersionCode(PackageInfo pInfo) {
+        if (pInfo == null) return 0L;
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                ? pInfo.getLongVersionCode()
+                : pInfo.versionCode;
+    }
+
+    private String validateApkArchive(File apkFile) {
+        if (apkFile == null || !apkFile.exists() || apkFile.length() < 500000L) {
+            return "Downloaded APK file is incomplete.";
+        }
+        try (FileInputStream fis = new FileInputStream(apkFile)) {
+            int b0 = fis.read();
+            int b1 = fis.read();
+            if (b0 != 0x50 || b1 != 0x4B) {
+                return "Downloaded file is not a valid APK package.";
+            }
+        } catch (Exception ex) {
+            return "Failed to read downloaded APK.";
+        }
+
+        try (ZipFile zip = new ZipFile(apkFile)) {
+            ZipEntry manifest = zip.getEntry("AndroidManifest.xml");
+            ZipEntry resources = zip.getEntry("resources.arsc");
+            ZipEntry dex = zip.getEntry("classes.dex");
+            if (manifest == null || resources == null || dex == null) {
+                return "APK package is missing required components.";
+            }
+        } catch (Exception ex) {
+            return "APK archive is corrupted or truncated.";
+        }
+
+        try {
+            PackageManager pm = getPackageManager();
+            int flags = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                    ? (PackageManager.GET_SIGNING_CERTIFICATES | PackageManager.GET_SIGNATURES)
+                    : PackageManager.GET_SIGNATURES;
+
+            PackageInfo archiveInfo = pm.getPackageArchiveInfo(apkFile.getAbsolutePath(), flags);
+            if (archiveInfo == null) {
+                archiveInfo = pm.getPackageArchiveInfo(apkFile.getAbsolutePath(), 0);
+            }
+            if (archiveInfo == null) {
+                return "Android cannot parse this APK package.";
+            }
+
+            if (!getPackageName().equals(archiveInfo.packageName)) {
+                return "Package ID mismatch (" + archiveInfo.packageName + ").";
+            }
+
+            PackageInfo installedInfo = pm.getPackageInfo(getPackageName(), flags);
+            long archiveCode = readVersionCode(archiveInfo);
+            long installedCode = readVersionCode(installedInfo);
+            if (archiveCode > 0 && installedCode > 0 && archiveCode < installedCode) {
+                return "Cannot downgrade APK (installed build " + installedCode + " > " + archiveCode + ").";
+            }
+
+            Set<String> installedCerts = extractCertSha256Set(installedInfo);
+            Set<String> archiveCerts = extractCertSha256Set(archiveInfo);
+            if (!installedCerts.isEmpty() && !archiveCerts.isEmpty() && Collections.disjoint(installedCerts, archiveCerts)) {
+                return "SIGNATURE_MISMATCH";
+            }
+        } catch (Exception ignored) {
+        }
+
+        return null;
+    }
+
+    private void launchApkViaFileProvider(final File apkFile) {
         runOnUiThread(() -> {
             try {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !getPackageManager().canRequestPackageInstalls()) {
-                    pendingInstallApk = apkFile;
-                    emitUpdateState("permission_required", 100, "Allow installing unknown apps to continue");
-                    Intent permIntent = new Intent(
-                            Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                            Uri.parse("package:" + getPackageName())
-                    );
-                    permIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                    startActivity(permIntent);
-                    return;
-                }
-
                 Uri contentUri = FileProvider.getUriForFile(
                         MainActivity.this,
                         getPackageName() + ".fileprovider",
                         apkFile
                 );
-
                 Intent installIntent = new Intent(Intent.ACTION_VIEW);
                 installIntent.setDataAndType(contentUri, "application/vnd.android.package-archive");
                 installIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
                 emitUpdateState("installing", 100, "");
                 startActivity(installIntent);
             } catch (Exception ex) {
-                emitUpdateState("error", 0, ex.getMessage());
+                emitUpdateState("error", 0, ex.getMessage() != null ? ex.getMessage() : "Unable to open APK installer");
             }
         });
+    }
+
+    private void launchApkInstaller(final File apkFile) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !getPackageManager().canRequestPackageInstalls()) {
+            pendingInstallApk = apkFile;
+            runOnUiThread(() -> {
+                emitUpdateState("permission_required", 100, "Allow installing unknown apps to continue");
+                try {
+                    Intent permIntent = new Intent(
+                            Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                            Uri.parse("package:" + getPackageName())
+                    );
+                    permIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(permIntent);
+                } catch (Exception ex) {
+                    emitUpdateState("error", 0, ex.getMessage());
+                }
+            });
+            return;
+        }
+
+        PackageInstaller.Session session = null;
+        try {
+            PackageInstaller packageInstaller = getPackageManager().getPackageInstaller();
+            PackageInstaller.SessionParams params = new PackageInstaller.SessionParams(
+                    PackageInstaller.SessionParams.MODE_FULL_INSTALL
+            );
+            params.setAppPackageName(getPackageName());
+            params.setSize(apkFile.length());
+
+            int sessionId = packageInstaller.createSession(params);
+            session = packageInstaller.openSession(sessionId);
+
+            try (InputStream in = new BufferedInputStream(new FileInputStream(apkFile));
+                 OutputStream out = session.openWrite("SheVeils-update.apk", 0, apkFile.length())) {
+                byte[] buffer = new byte[32768];
+                int len;
+                while ((len = in.read(buffer)) != -1) {
+                    out.write(buffer, 0, len);
+                }
+                session.fsync(out);
+            }
+
+            ApkInstallReceiver.activeListener = (status, msg) -> {
+                ApkInstallReceiver.activeListener = null;
+                if (status == PackageInstaller.STATUS_SUCCESS) {
+                    emitUpdateState("installed", 100, "");
+                } else if (status == PackageInstaller.STATUS_FAILURE_ABORTED) {
+                    emitUpdateState("cancelled", 0, "Update cancelled");
+                } else if (status == PackageInstaller.STATUS_FAILURE_CONFLICT) {
+                    emitUpdateState("signature_mismatch", 0, msg != null && !msg.isEmpty() ? msg : "Signature conflict with installed app");
+                } else if (status == PackageInstaller.STATUS_FAILURE_INVALID) {
+                    emitUpdateState("error", 0, msg != null && !msg.isEmpty() ? msg : "App package appears invalid");
+                } else {
+                    launchApkViaFileProvider(apkFile);
+                }
+            };
+
+            Intent callbackIntent = new Intent(MainActivity.this, ApkInstallReceiver.class);
+            int piFlags = PendingIntent.FLAG_UPDATE_CURRENT;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                piFlags |= PendingIntent.FLAG_MUTABLE;
+            }
+            PendingIntent statusPi = PendingIntent.getBroadcast(
+                    MainActivity.this,
+                    sessionId,
+                    callbackIntent,
+                    piFlags
+            );
+
+            emitUpdateState("installing", 100, "");
+            session.commit(statusPi.getIntentSender());
+        } catch (Exception ex) {
+            ApkInstallReceiver.activeListener = null;
+            if (session != null) {
+                try {
+                    session.abandon();
+                } catch (Exception ignored) {
+                }
+            }
+            launchApkViaFileProvider(apkFile);
+        }
+    }
+
+    private static void cleanupOldApks(File dir, String keepName) {
+        if (dir == null || !dir.exists()) return;
+        File[] files = dir.listFiles();
+        if (files == null) return;
+        for (File f : files) {
+            if (f != null && f.isFile() && !f.getName().equals(keepName)) {
+                f.delete();
+            }
+        }
     }
 
     private class AndroidUpdaterBridge {
@@ -361,93 +614,125 @@ public class MainActivity extends BridgeActivity {
                 return;
             }
             new Thread(() -> {
-                HttpURLConnection conn = null;
-                try {
-                    emitUpdateState("downloading", 0, "");
-                    String currentUrl = apkUrl.trim();
-                    for (int redirects = 0; redirects < 6; redirects++) {
-                        URL url = new URL(currentUrl);
-                        conn = (HttpURLConnection) url.openConnection();
-                        conn.setInstanceFollowRedirects(false);
-                        conn.setConnectTimeout(15000);
-                        conn.setReadTimeout(30000);
-                        conn.setRequestProperty("User-Agent", "SheVeils-Android-Updater");
-                        int code = conn.getResponseCode();
-                        if (code == HttpURLConnection.HTTP_MOVED_TEMP
-                                || code == HttpURLConnection.HTTP_MOVED_PERM
-                                || code == HttpURLConnection.HTTP_SEE_OTHER
-                                || code == 307
-                                || code == 308) {
-                            String nextLoc = conn.getHeaderField("Location");
-                            conn.disconnect();
-                            if (nextLoc == null || nextLoc.isEmpty()) break;
-                            currentUrl = nextLoc;
+                File updatesDir = new File(getCacheDir(), "updates");
+                if (!updatesDir.exists()) updatesDir.mkdirs();
+
+                String safeName = (fileName != null && !fileName.trim().isEmpty())
+                        ? fileName.trim().replaceAll("[^a-zA-Z0-9._-]", "_")
+                        : "SheVeils-update.apk";
+                if (!safeName.toLowerCase().endsWith(".apk")) {
+                    safeName = safeName + ".apk";
+                }
+
+                cleanupOldApks(updatesDir, safeName);
+                File outFile = new File(updatesDir, safeName);
+                File partFile = new File(updatesDir, safeName + ".part");
+
+                String lastError = "Download failed";
+                for (int attempt = 1; attempt <= 3; attempt++) {
+                    HttpURLConnection conn = null;
+                    try {
+                        if (partFile.exists()) partFile.delete();
+                        emitUpdateState("downloading", 0, "");
+                        String currentUrl = apkUrl.trim();
+                        for (int redirects = 0; redirects < 8; redirects++) {
+                            URL url = new URL(currentUrl);
+                            conn = (HttpURLConnection) url.openConnection();
+                            conn.setInstanceFollowRedirects(false);
+                            conn.setConnectTimeout(15000);
+                            conn.setReadTimeout(45000);
+                            conn.setRequestProperty("User-Agent", "SheVeils-Android-Updater");
+                            conn.setRequestProperty("Accept", "application/vnd.android.package-archive, application/octet-stream, */*");
+                            int code = conn.getResponseCode();
+                            if (code == HttpURLConnection.HTTP_MOVED_TEMP
+                                    || code == HttpURLConnection.HTTP_MOVED_PERM
+                                    || code == HttpURLConnection.HTTP_SEE_OTHER
+                                    || code == 307
+                                    || code == 308) {
+                                String nextLoc = conn.getHeaderField("Location");
+                                conn.disconnect();
+                                if (nextLoc == null || nextLoc.isEmpty()) break;
+                                currentUrl = new URL(url, nextLoc).toString();
+                                continue;
+                            }
+                            break;
+                        }
+
+                        if (conn == null || conn.getResponseCode() >= 400) {
+                            int errCode = conn != null ? conn.getResponseCode() : 0;
+                            lastError = "Download failed (" + errCode + ")";
+                            if (errCode == 404) break;
                             continue;
                         }
-                        break;
-                    }
 
-                    if (conn == null || conn.getResponseCode() >= 400) {
-                        int errCode = conn != null ? conn.getResponseCode() : 0;
-                        emitUpdateState("error", 0, "Download failed (" + errCode + ")");
-                        return;
-                    }
+                        String contentType = conn.getContentType();
+                        if (contentType != null && (contentType.toLowerCase().contains("text/html")
+                                || contentType.toLowerCase().contains("application/json"))) {
+                            lastError = "Invalid APK response received from server";
+                            break;
+                        }
 
-                    String contentType = conn.getContentType();
-                    if (contentType != null && contentType.toLowerCase().contains("text/html")) {
-                        emitUpdateState("error", 0, "Invalid APK response (HTML page received)");
-                        return;
-                    }
-
-                    long totalLen = conn.getContentLengthLong();
-                    File updatesDir = new File(getCacheDir(), "updates");
-                    if (!updatesDir.exists()) updatesDir.mkdirs();
-                    String safeName = (fileName != null && !fileName.trim().isEmpty())
-                            ? fileName.trim().replaceAll("[^a-zA-Z0-9._-]", "_")
-                            : "SheVeils-update.apk";
-                    File outFile = new File(updatesDir, safeName);
-
-                    try (InputStream in = new BufferedInputStream(conn.getInputStream());
-                         FileOutputStream out = new FileOutputStream(outFile)) {
-                        byte[] buf = new byte[16384];
+                        long totalLen = conn.getContentLengthLong();
                         long downloaded = 0;
-                        int lastPct = -1;
-                        int read;
-                        while ((read = in.read(buf)) != -1) {
-                            out.write(buf, 0, read);
-                            downloaded += read;
-                            if (totalLen > 0) {
-                                int pct = (int) Math.min(99, (downloaded * 100L) / totalLen);
-                                if (pct != lastPct && (pct % 5 == 0 || pct == 99)) {
-                                    lastPct = pct;
-                                    emitUpdateState("downloading", pct, "");
+                        try (InputStream in = new BufferedInputStream(conn.getInputStream());
+                             FileOutputStream out = new FileOutputStream(partFile)) {
+                            byte[] buf = new byte[32768];
+                            int lastPct = -1;
+                            int read;
+                            while ((read = in.read(buf)) != -1) {
+                                out.write(buf, 0, read);
+                                downloaded += read;
+                                if (totalLen > 0) {
+                                    int pct = (int) Math.min(99, (downloaded * 100L) / totalLen);
+                                    if (pct != lastPct && (pct % 5 == 0 || pct == 99)) {
+                                        lastPct = pct;
+                                        emitUpdateState("downloading", pct, "");
+                                    }
                                 }
                             }
+                            out.flush();
+                            out.getFD().sync();
                         }
-                        out.flush();
-                    }
 
-                    boolean validApk = false;
-                    if (outFile.exists() && outFile.length() > 100000L) {
-                        try (FileInputStream fis = new FileInputStream(outFile)) {
-                            int b0 = fis.read();
-                            int b1 = fis.read();
-                            validApk = (b0 == 0x50 && b1 == 0x4B);
+                        if (totalLen > 0 && downloaded != totalLen) {
+                            partFile.delete();
+                            lastError = "Download interrupted (" + downloaded + "/" + totalLen + " bytes)";
+                            continue;
                         }
-                    }
 
-                    if (!validApk) {
-                        outFile.delete();
-                        emitUpdateState("error", 0, "Invalid APK download");
+                        if (outFile.exists()) outFile.delete();
+                        if (!partFile.renameTo(outFile)) {
+                            throw new IOException("Failed to finalize downloaded APK");
+                        }
+
+                        emitUpdateState("verifying", 100, "");
+                        String validationError = validateApkArchive(outFile);
+                        if ("SIGNATURE_MISMATCH".equals(validationError)) {
+                            emitUpdateState("signature_mismatch", 100, "Signing key mismatch with installed app");
+                            return;
+                        }
+                        if (validationError != null) {
+                            outFile.delete();
+                            lastError = validationError;
+                            continue;
+                        }
+
+                        launchApkInstaller(outFile);
                         return;
+                    } catch (Exception ex) {
+                        if (partFile.exists()) partFile.delete();
+                        lastError = ex.getMessage() != null ? ex.getMessage() : "Download failed";
+                    } finally {
+                        if (conn != null) conn.disconnect();
                     }
 
-                    launchApkInstaller(outFile);
-                } catch (Exception ex) {
-                    emitUpdateState("error", 0, ex.getMessage());
-                } finally {
-                    if (conn != null) conn.disconnect();
+                    try {
+                        Thread.sleep(1000L * attempt);
+                    } catch (InterruptedException ignored) {
+                    }
                 }
+
+                emitUpdateState("error", 0, lastError);
             }).start();
         }
 

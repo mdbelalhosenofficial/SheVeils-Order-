@@ -38,7 +38,15 @@ export interface AppUpdateInfo {
 }
 
 export interface NativeUpdateEvent {
-  state: 'downloading' | 'installing' | 'permission_required' | 'error';
+  state:
+    | 'downloading'
+    | 'verifying'
+    | 'installing'
+    | 'installed'
+    | 'cancelled'
+    | 'permission_required'
+    | 'signature_mismatch'
+    | 'error';
   progress?: number;
   message?: string;
 }
@@ -496,16 +504,17 @@ export async function checkForAppUpdateSmart(force = false): Promise<AppUpdateIn
   }
 }
 
-export function openLatestReleaseInBrowser(): void {
+export function openLatestReleaseInBrowser(customUrl?: string): void {
+  const url = customUrl || GITHUB_LATEST_RELEASE_PAGE;
   if (
     typeof window !== 'undefined' &&
     typeof window.AndroidUpdater?.openExternalUrl === 'function'
   ) {
-    window.AndroidUpdater.openExternalUrl(GITHUB_LATEST_RELEASE_PAGE);
+    window.AndroidUpdater.openExternalUrl(url);
     return;
   }
   const a = document.createElement('a');
-  a.href = GITHUB_LATEST_RELEASE_PAGE;
+  a.href = url;
   a.target = '_blank';
   a.rel = 'noopener noreferrer';
   document.body.appendChild(a);
@@ -518,7 +527,8 @@ export async function applyAppUpdate(
 ): Promise<'native_bridge' | 'apk_download' | 'web_reload'> {
   if (isNativeApp()) {
     const targetUrl = info.apkUrl || info.releaseUrl || GITHUB_LATEST_RELEASE_PAGE;
-    const fileName = info.apkName || 'SheVeils.apk';
+    const versionTag = normalizeVersion(info.latestVersion) || 'latest';
+    const fileName = `SheVeils-v${versionTag}.apk`;
     if (info.apkUrl && hasNativeUpdaterBridge() && window.AndroidUpdater) {
       window.AndroidUpdater.downloadAndInstall(info.apkUrl, fileName);
       return 'native_bridge';

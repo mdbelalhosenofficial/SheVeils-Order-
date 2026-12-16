@@ -221,8 +221,10 @@ export const SettingsPage: React.FC = () => {
     readCachedUpdateCheck(APP_VERSION),
   );
   const [downloadingUpdate, setDownloadingUpdate] = useState(false);
+  const [verifyingUpdate, setVerifyingUpdate] = useState(false);
   const [downloadProgress, setDownloadProgress] = useState<number>(0);
   const [updateFallbackModalOpen, setUpdateFallbackModalOpen] = useState(false);
+  const [updateIssueReason, setUpdateIssueReason] = useState<string | null>(null);
   const [aboutModalOpen, setAboutModalOpen] = useState(false);
   const [dutyModalOpen, setDutyModalOpen] = useState(false);
   const [editingStaffDutyId, setEditingStaffDutyId] = useState<string | null>(null);
@@ -269,9 +271,15 @@ export const SettingsPage: React.FC = () => {
   useEffect(() => {
     const unsub = subscribeNativeUpdateEvents((ev) => {
       if (ev.state === 'downloading') {
+        setVerifyingUpdate(false);
         setDownloadingUpdate(true);
         setDownloadProgress(ev.progress || 0);
+      } else if (ev.state === 'verifying') {
+        setDownloadingUpdate(true);
+        setVerifyingUpdate(true);
+        setDownloadProgress(100);
       } else if (ev.state === 'installing') {
+        setVerifyingUpdate(false);
         setDownloadingUpdate(false);
         setDownloadProgress(100);
         showToast(
@@ -279,7 +287,21 @@ export const SettingsPage: React.FC = () => {
             ? 'ইনস্টলার খোলা হচ্ছে — "Update" চাপুন'
             : 'Opening installer — tap Update',
         );
+      } else if (ev.state === 'installed') {
+        setVerifyingUpdate(false);
+        setDownloadingUpdate(false);
+        setDownloadProgress(100);
+        showToast(lang === 'bn' ? 'আপডেট সম্পন্ন হয়েছে!' : 'Update installed!', {
+          variant: 'success',
+        });
+      } else if (ev.state === 'cancelled') {
+        setVerifyingUpdate(false);
+        setDownloadingUpdate(false);
+        showToast(lang === 'bn' ? 'আপডেট বাতিল করা হয়েছে' : 'Update cancelled', {
+          variant: 'info',
+        });
       } else if (ev.state === 'permission_required') {
+        setVerifyingUpdate(false);
         setDownloadingUpdate(false);
         showToast(
           lang === 'bn'
@@ -287,10 +309,23 @@ export const SettingsPage: React.FC = () => {
             : 'Please allow "Install unknown apps" to update',
           { variant: 'info', durationMs: 5000 },
         );
+      } else if (ev.state === 'signature_mismatch') {
+        setVerifyingUpdate(false);
+        setDownloadingUpdate(false);
+        setUpdateIssueReason('signature_mismatch');
+        setUpdateFallbackModalOpen(true);
+        showToast(
+          lang === 'bn'
+            ? 'পুরোনো ভার্সনের সিগনেচার আলাদা — একবার আনইনস্টল করে নতুন APK ইনস্টল করুন'
+            : 'App signature differs from installed build — uninstall once and reinstall cleanly',
+          { variant: 'error', durationMs: 6000 },
+        );
       } else if (ev.state === 'error') {
+        setVerifyingUpdate(false);
         setDownloadingUpdate(false);
         const rawErr = String(ev.message || '');
         if (rawErr.includes('404')) {
+          setUpdateIssueReason(null);
           showToast(
             lang === 'bn'
               ? 'এই রিলিজে APK ফাইল পাওয়া যায়নি (বিল্ড চলতে পারে) — রিলিজ পেজ খুলুন'
@@ -299,6 +334,8 @@ export const SettingsPage: React.FC = () => {
           );
           setUpdateFallbackModalOpen(true);
         } else {
+          setUpdateIssueReason(rawErr || null);
+          setUpdateFallbackModalOpen(true);
           showToast(rawErr || (lang === 'bn' ? 'আপডেট ডাউনলোড ব্যর্থ' : 'Update download failed'), {
             variant: 'error',
           });
@@ -3134,7 +3171,15 @@ export const SettingsPage: React.FC = () => {
               {downloadingUpdate && (
                 <div className="space-y-1">
                   <div className="flex justify-between text-[11px] font-bold text-[var(--primary)] tabular-nums">
-                    <span>{lang === 'bn' ? 'ডাউনলোড হচ্ছে...' : 'Downloading update...'}</span>
+                    <span>
+                      {verifyingUpdate
+                        ? lang === 'bn'
+                          ? 'APK যাচাই করা হচ্ছে...'
+                          : 'Verifying APK...'
+                        : lang === 'bn'
+                          ? 'ডাউনলোড হচ্ছে...'
+                          : 'Downloading update...'}
+                    </span>
                     <span>{downloadProgress}%</span>
                   </div>
                   <div className="h-2 rounded-full bg-[var(--surface)] border border-[var(--border)] overflow-hidden">
@@ -3178,9 +3223,13 @@ export const SettingsPage: React.FC = () => {
                   )}
                   <span>
                     {downloadingUpdate
-                      ? lang === 'bn'
-                        ? `ডাউনলোড হচ্ছে (${downloadProgress}%)...`
-                        : `Downloading (${downloadProgress}%)...`
+                      ? verifyingUpdate
+                        ? lang === 'bn'
+                          ? 'যাচাই করা হচ্ছে...'
+                          : 'Verifying APK...'
+                        : lang === 'bn'
+                          ? `ডাউনলোড হচ্ছে (${downloadProgress}%)...`
+                          : `Downloading (${downloadProgress}%)...`
                       : isNativeApp()
                         ? lang === 'bn'
                           ? `v${updateInfo.latestVersion} ডাউনলোড ও ইনস্টল করুন`
@@ -3292,9 +3341,17 @@ export const SettingsPage: React.FC = () => {
               </div>
 
               <p className="text-xs font-semibold text-slate-700 dark:text-slate-200 leading-relaxed">
-                {lang === 'bn'
-                  ? 'নতুন আপডেট চেক করতে নিচের বাটনে ট্যাপ করুন'
-                  : 'Tap the button below to check for new updates'}
+                {updateIssueReason === 'signature_mismatch'
+                  ? lang === 'bn'
+                    ? 'ফোনে থাকা অ্যাপ ও নতুন APK-এর সিগনেচার এক নয়। নিচের বাটন থেকে নতুন APK ব্রাউজারে ডাউনলোড করুন এবং ফোনের পুরোনো SheVeils অ্যাপটি একবার আনইনস্টল করে নতুনটি ইনস্টল করুন (অর্ডার ডেটা ক্লাউডে নিরাপদ আছে)।'
+                    : 'The new APK uses a different signing key than your installed version. Download the APK in your browser below, uninstall the old app once, and install the new one (your cloud data stays safe).'
+                  : updateIssueReason
+                    ? lang === 'bn'
+                      ? `ইন-অ্যাপ ইনস্টল সমস্যা (${updateIssueReason})। সরাসরি ব্রাউজার থেকে APK ডাউনলোড করে ইনস্টল করুন:`
+                      : `In-app install failed (${updateIssueReason}). Download and install directly from the browser:`
+                    : lang === 'bn'
+                      ? 'নতুন আপডেট চেক করতে নিচের বাটনে ট্যাপ করুন'
+                      : 'Tap the button below to check for new updates'}
               </p>
 
               <div className="space-y-2">
@@ -3304,17 +3361,25 @@ export const SettingsPage: React.FC = () => {
                     type="button"
                     onClick={() => {
                       triggerHaptic('light');
-                      openLatestReleaseInBrowser();
+                      openLatestReleaseInBrowser(updateInfo?.apkUrl || GITHUB_LATEST_RELEASE_PAGE);
                       setUpdateFallbackModalOpen(false);
                     }}
                     className="w-full h-11 rounded-xl bg-[var(--primary)] hover:bg-[var(--primary-dark)] text-white text-xs font-bold flex items-center justify-center gap-2 cursor-pointer tactile"
                   >
                     <ExternalLink className="w-4 h-4" />
-                    <span>{lang === 'bn' ? 'রিলিজ পেজ খুলুন' : 'Open Release Page'}</span>
+                    <span>
+                      {updateInfo?.apkUrl
+                        ? lang === 'bn'
+                          ? 'ব্রাউজারে APK ডাউনলোড করুন'
+                          : 'Download APK in Browser'
+                        : lang === 'bn'
+                          ? 'রিলিজ পেজ খুলুন'
+                          : 'Open Release Page'}
+                    </span>
                   </button>
                 ) : (
                   <a
-                    href={GITHUB_LATEST_RELEASE_PAGE}
+                    href={updateInfo?.apkUrl || GITHUB_LATEST_RELEASE_PAGE}
                     target="_blank"
                     rel="noopener noreferrer"
                     onClick={() => {
@@ -3324,7 +3389,15 @@ export const SettingsPage: React.FC = () => {
                     className="w-full h-11 rounded-xl bg-[var(--primary)] hover:bg-[var(--primary-dark)] text-white text-xs font-bold flex items-center justify-center gap-2 cursor-pointer tactile no-underline"
                   >
                     <ExternalLink className="w-4 h-4" />
-                    <span>{lang === 'bn' ? 'রিলিজ পেজ খুলুন' : 'Open Release Page'}</span>
+                    <span>
+                      {updateInfo?.apkUrl
+                        ? lang === 'bn'
+                          ? 'ব্রাউজারে APK ডাউনলোড করুন'
+                          : 'Download APK in Browser'
+                        : lang === 'bn'
+                          ? 'রিলিজ পেজ খুলুন'
+                          : 'Open Release Page'}
+                    </span>
                   </a>
                 )}
 

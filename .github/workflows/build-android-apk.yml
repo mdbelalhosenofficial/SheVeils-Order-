@@ -147,22 +147,32 @@ jobs:
             done
             return 1
           }
+          BUILD_TOOLS_DIR=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)
+          ZIPALIGN="$BUILD_TOOLS_DIR/zipalign"
+          APKSIGNER="$BUILD_TOOLS_DIR/apksigner"
           if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
             run_gradle assembleRelease
             echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > release.keystore
-            APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name "apksigner" | sort -V | tail -n 1)
+            UNSIGNED_APK="app/build/outputs/apk/release/app-release-unsigned.apk"
+            ALIGNED_APK="app/build/outputs/apk/release/app-release-aligned.apk"
+            "$ZIPALIGN" -p -f 4 "$UNSIGNED_APK" "$ALIGNED_APK"
             "$APKSIGNER" sign \
+              --v1-signing-enabled true \
+              --v2-signing-enabled true \
+              --v3-signing-enabled true \
               --ks release.keystore \
               --ks-pass "pass:$ANDROID_KEYSTORE_PASS" \
               --ks-key-alias "$ANDROID_KEY_ALIAS" \
               --key-pass "pass:$ANDROID_KEY_PASS" \
               --out ../apk-out/SheVeils.apk \
-              app/build/outputs/apk/release/app-release-unsigned.apk
-            rm -f release.keystore
+              "$ALIGNED_APK"
+            rm -f release.keystore "$ALIGNED_APK"
           else
             run_gradle assembleDebug
             cp app/build/outputs/apk/debug/app-debug.apk ../apk-out/SheVeils.apk
           fi
+          "$ZIPALIGN" -c -p 4 ../apk-out/SheVeils.apk
+          "$APKSIGNER" verify --verbose --print-certs ../apk-out/SheVeils.apk
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
