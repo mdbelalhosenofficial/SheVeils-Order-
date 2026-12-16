@@ -110,17 +110,21 @@ export function hasNativeUpdaterBridge(): boolean {
   );
 }
 
+const nativeUpdateListeners = new Set<(ev: NativeUpdateEvent) => void>();
+
 export function subscribeNativeUpdateEvents(
   listener: (ev: NativeUpdateEvent) => void,
 ): () => void {
   if (typeof window === 'undefined') return () => {};
+  nativeUpdateListeners.add(listener);
   window.__onSheVeilsUpdateState = (payload) => {
     if (payload && typeof payload === 'object') {
-      listener(payload);
+      nativeUpdateListeners.forEach((fn) => fn(payload));
     }
   };
   return () => {
-    if (window.__onSheVeilsUpdateState) {
+    nativeUpdateListeners.delete(listener);
+    if (nativeUpdateListeners.size === 0 && window.__onSheVeilsUpdateState) {
       delete window.__onSheVeilsUpdateState;
     }
   };
@@ -312,16 +316,13 @@ async function fetchReleasesAtom(currentVersion: string): Promise<AppUpdateInfo>
   if (info.hasUpdate) {
     const tagFromUrl =
       info.releaseUrl.match(/\/releases\/tag\/([^/?#]+)/i)?.[1] || `v${info.latestVersion}`;
-    const verifiedAsset = await resolveVerifiedApkAssetFromReleaseHtml(
-      decodeURIComponent(tagFromUrl),
-    );
-    if (verifiedAsset) {
-      info = {
-        ...info,
-        apkUrl: verifiedAsset.apkUrl,
-        apkName: verifiedAsset.apkName,
-      };
-    }
+    const decodedTag = decodeURIComponent(tagFromUrl);
+    const verifiedAsset = await resolveVerifiedApkAssetFromReleaseHtml(decodedTag);
+    info = {
+      ...info,
+      apkUrl: verifiedAsset?.apkUrl || buildApkDownloadUrl(decodedTag),
+      apkName: verifiedAsset?.apkName || 'SheVeils.apk',
+    };
   }
 
   return info;

@@ -179,6 +179,65 @@ export async function sendDutySystemNotification(title: string, body: string): P
   }
 }
 
+const UPDATE_NOTIFIED_VERSION_KEY = 'sheveils_update_notified_version_v1';
+
+export async function sendAppUpdateSystemNotification(
+  version: string,
+  releaseNotes: string,
+  lang: 'bn' | 'en',
+): Promise<boolean> {
+  if (typeof window === 'undefined') return false;
+  try {
+    if (localStorage.getItem(UPDATE_NOTIFIED_VERSION_KEY) === version) {
+      return false;
+    }
+    localStorage.setItem(UPDATE_NOTIFIED_VERSION_KEY, version);
+  } catch {
+    // ignore storage errors
+  }
+  if (!('Notification' in window) || Notification.permission !== 'granted') {
+    return false;
+  }
+  const summary =
+    releaseNotes
+      .split('\n')
+      .map((l) => l.replace(/^[-*•#\s]+/, '').trim())
+      .filter(Boolean)
+      .slice(0, 2)
+      .join(' · ') ||
+    (lang === 'bn'
+      ? 'পারফরম্যান্স উন্নতি ও বাগ ফিক্স'
+      : 'Performance improvements & bug fixes');
+
+  const title =
+    lang === 'bn'
+      ? `SheVeils নতুন আপডেট (v${version})`
+      : `SheVeils Update Available (v${version})`;
+  const opts: NotificationOptions = {
+    body: summary,
+    icon: '/pwa-192x192.png',
+    badge: '/pwa-192x192.png',
+    tag: `sheveils-update-${version}`,
+  };
+  try {
+    if ('serviceWorker' in navigator) {
+      const reg = await navigator.serviceWorker.getRegistration();
+      if (reg && typeof reg.showNotification === 'function') {
+        await reg.showNotification(title, opts);
+        return true;
+      }
+    }
+  } catch {
+    // fallback
+  }
+  try {
+    new Notification(title, opts);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function clearScheduledShiftAlerts(): void {
   while (activeWebTimers.length > 0) {
     const id = activeWebTimers.pop();

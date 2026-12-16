@@ -222,11 +222,13 @@ console.log('[patch-android] Wrote DutyAlarmReceiver.java.');
 
 const apkInstallReceiverSource = `package com.sheveils.orders;
 
+import android.app.Activity;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageInstaller;
 import android.os.Build;
+import java.lang.ref.WeakReference;
 
 public class ApkInstallReceiver extends BroadcastReceiver {
     public interface InstallListener {
@@ -234,6 +236,7 @@ public class ApkInstallReceiver extends BroadcastReceiver {
     }
 
     public static volatile InstallListener activeListener = null;
+    public static volatile WeakReference<Activity> activeActivity = null;
 
     @Override
     public void onReceive(Context context, Intent intent) {
@@ -249,9 +252,14 @@ public class ApkInstallReceiver extends BroadcastReceiver {
                 confirmIntent = intent.getParcelableExtra(Intent.EXTRA_INTENT);
             }
             if (confirmIntent != null) {
-                confirmIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                Activity host = activeActivity != null ? activeActivity.get() : null;
                 try {
-                    context.startActivity(confirmIntent);
+                    if (host != null && !host.isFinishing() && !host.isDestroyed()) {
+                        host.startActivity(confirmIntent);
+                    } else {
+                        confirmIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                        context.startActivity(confirmIntent);
+                    }
                 } catch (Exception ex) {
                     InstallListener listener = activeListener;
                     if (listener != null) {
@@ -554,8 +562,10 @@ public class MainActivity extends BridgeActivity {
                 session.fsync(out);
             }
 
+            ApkInstallReceiver.activeActivity = new java.lang.ref.WeakReference<>(MainActivity.this);
             ApkInstallReceiver.activeListener = (status, msg) -> {
                 ApkInstallReceiver.activeListener = null;
+                ApkInstallReceiver.activeActivity = null;
                 if (status == PackageInstaller.STATUS_SUCCESS) {
                     emitUpdateState("installed", 100, "");
                 } else if (status == PackageInstaller.STATUS_FAILURE_ABORTED) {

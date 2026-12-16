@@ -213,6 +213,27 @@ export interface QuoteTemplateConfig {
   footerEn?: string;
 }
 
+export interface ProductCatalogSpec {
+  id: string;
+  name: string;
+  price: string;
+  sizes: string;
+  colors: string;
+  fabric: string;
+  features: string;
+}
+
+export interface DailyNoteEntry {
+  id: string;
+  title: string;
+  body: string;
+  tag?: string;
+  pinned: boolean;
+  done: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface CompanySettings {
   name: string;
   address: string;
@@ -223,6 +244,9 @@ export interface CompanySettings {
   duty_schedules?: Record<string, DutySchedule>;
   staff_profiles?: Record<string, StaffAccessProfile>;
   quote_template?: QuoteTemplateConfig;
+  product_catalog?: ProductCatalogSpec[];
+  team_notepad?: string;
+  team_notepad_updated_at?: string;
 }
 
 export interface DeliverySettings {

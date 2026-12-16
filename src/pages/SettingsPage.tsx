@@ -144,7 +144,7 @@ const SwitchPill: React.FC<{ checked: boolean }> = ({ checked }) => (
   </span>
 );
 
-export const SettingsPage: React.FC = () => {
+export const SettingsPage: React.FC<{ topSlot?: React.ReactNode }> = ({ topSlot }) => {
   const { lang, setLang, t } = useI18n();
   const { theme, toggleTheme } = useTheme();
   const { hapticEnabled, toggleHaptic } = useHapticSetting();
@@ -313,7 +313,6 @@ export const SettingsPage: React.FC = () => {
         setVerifyingUpdate(false);
         setDownloadingUpdate(false);
         setUpdateIssueReason('signature_mismatch');
-        setUpdateFallbackModalOpen(true);
         showToast(
           lang === 'bn'
             ? 'পুরোনো ভার্সনের সিগনেচার আলাদা — একবার আনইনস্টল করে নতুন APK ইনস্টল করুন'
@@ -324,22 +323,13 @@ export const SettingsPage: React.FC = () => {
         setVerifyingUpdate(false);
         setDownloadingUpdate(false);
         const rawErr = String(ev.message || '');
-        if (rawErr.includes('404')) {
-          setUpdateIssueReason(null);
-          showToast(
-            lang === 'bn'
-              ? 'এই রিলিজে APK ফাইল পাওয়া যায়নি (বিল্ড চলতে পারে) — রিলিজ পেজ খুলুন'
-              : 'APK not uploaded to this release yet — open Release page',
-            { variant: 'error', durationMs: 4500 },
-          );
-          setUpdateFallbackModalOpen(true);
-        } else {
-          setUpdateIssueReason(rawErr || null);
-          setUpdateFallbackModalOpen(true);
-          showToast(rawErr || (lang === 'bn' ? 'আপডেট ডাউনলোড ব্যর্থ' : 'Update download failed'), {
-            variant: 'error',
-          });
-        }
+        const msg = rawErr.includes('404')
+          ? lang === 'bn'
+            ? 'এই রিলিজে APK ফাইল এখনো যুক্ত হয়নি, কয়েক মিনিট পর আবার চেষ্টা করুন'
+            : 'APK file is not ready on this release yet — please retry shortly'
+          : rawErr || (lang === 'bn' ? 'আপডেট ডাউনলোড ব্যর্থ হয়েছে' : 'Update download failed');
+        setUpdateIssueReason(msg);
+        showToast(msg, { variant: 'error', durationMs: 4500 });
       }
     });
     return unsub;
@@ -348,6 +338,7 @@ export const SettingsPage: React.FC = () => {
   const handleCheckUpdates = async () => {
     triggerHaptic('light');
     setCheckingUpdate(true);
+    setUpdateIssueReason(null);
     setUpdateFallbackModalOpen(false);
     try {
       const info = await checkForAppUpdate();
@@ -369,7 +360,12 @@ export const SettingsPage: React.FC = () => {
       }
     } catch {
       triggerHaptic('light');
-      setUpdateFallbackModalOpen(true);
+      showToast(
+        lang === 'bn'
+          ? 'আপডেট যাচাই করা যায়নি — ইন্টারনেট সংযোগ দেখে আবার ট্যাপ করুন'
+          : 'Could not check for updates — verify internet and try again',
+        { variant: 'error' },
+      );
     } finally {
       setCheckingUpdate(false);
     }
@@ -378,6 +374,7 @@ export const SettingsPage: React.FC = () => {
   const handleInstallUpdate = async () => {
     if (!updateInfo) return;
     triggerHaptic('medium');
+    setUpdateIssueReason(null);
     setDownloadingUpdate(true);
     setDownloadProgress(0);
     try {
@@ -991,6 +988,10 @@ export const SettingsPage: React.FC = () => {
             <img
               src={logoUrl || '/brand-logo.png'}
               alt={compName || 'SheVeils'}
+              onError={(e) => {
+                const img = e.currentTarget as HTMLImageElement;
+                if (!img.src.endsWith('/brand-logo.png')) img.src = '/brand-logo.png';
+              }}
               className={`w-full h-full ${logoUrl ? 'object-contain' : 'object-cover bg-black'}`}
             />
           </button>
@@ -1189,6 +1190,8 @@ export const SettingsPage: React.FC = () => {
           </div>
         )}
       </section>
+
+      {topSlot}
 
       {/* 2. Preferences Group (Clean List Rows: Dark Mode, Language, Sound, Haptics, Install) */}
       <section className="bg-[var(--surface)] border border-[var(--border)] rounded-2xl divide-y divide-[var(--border-subtle)] overflow-hidden">
@@ -3191,45 +3194,44 @@ export const SettingsPage: React.FC = () => {
                 </div>
               )}
 
-              {isNativeApp() && !updateInfo.apkUrl ? (
-                <div className="space-y-2">
-                  <p className="text-[11px] font-semibold text-amber-700 dark:text-amber-300 m-0">
-                    {lang === 'bn'
-                      ? 'রিলিজ তৈরি হয়েছে, তবে APK ফাইল এখনো আপলোড হয়নি। কয়েক মিনিট পর আবার চেক করুন অথবা রিলিজ পেজ দেখুন।'
-                      : 'Release is published, but the APK file is not attached yet. Check again shortly or open the release page.'}
+              {updateIssueReason && !downloadingUpdate && (
+                <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-[11px] font-semibold text-amber-800 dark:text-amber-200 space-y-1">
+                  <p className="m-0 leading-relaxed">
+                    {updateIssueReason === 'signature_mismatch'
+                      ? lang === 'bn'
+                        ? 'ফোনের বর্তমান অ্যাপের সিগনেচার ও নতুন APK-এর সিগনেচার আলাদা। আগে বর্তমান অ্যাপটি একবার আনইনস্টল করে নতুনটি ইনস্টল করুন (সকল ডেটা ক্লাউডে নিরাপদ আছে)।'
+                        : 'Installed build uses a different signing key than the update APK. Uninstall the current app once, then install the new APK (cloud data stays safe).'
+                      : updateIssueReason}
                   </p>
-                  <button
-                    type="button"
-                    onClick={() => openLatestReleaseInBrowser()}
-                    className="w-full py-2.5 rounded-xl bg-[var(--primary)] hover:bg-[var(--primary-dark)] text-white text-xs font-bold flex items-center justify-center gap-2 cursor-pointer tactile"
-                  >
-                    <ExternalLink className="w-4 h-4" />
-                    <span>{lang === 'bn' ? 'রিলিজ পেজ দেখুন' : 'View Release Page'}</span>
-                  </button>
                 </div>
-              ) : (
-                <button
-                  type="button"
-                  disabled={downloadingUpdate}
-                  onClick={handleInstallUpdate}
-                  className="w-full py-2.5 rounded-xl bg-[var(--primary)] hover:bg-[var(--primary-dark)] text-white text-xs font-bold flex items-center justify-center gap-2 cursor-pointer tactile disabled:opacity-60"
-                >
-                  {downloadingUpdate ? (
-                    <Loader2 className="w-4 h-4" />
-                  ) : isNativeApp() ? (
-                    <Download className="w-4 h-4" />
-                  ) : (
-                    <RefreshCw className="w-4 h-4" />
-                  )}
-                  <span>
-                    {downloadingUpdate
-                      ? verifyingUpdate
-                        ? lang === 'bn'
-                          ? 'যাচাই করা হচ্ছে...'
-                          : 'Verifying APK...'
-                        : lang === 'bn'
-                          ? `ডাউনলোড হচ্ছে (${downloadProgress}%)...`
-                          : `Downloading (${downloadProgress}%)...`
+              )}
+
+              <button
+                type="button"
+                disabled={downloadingUpdate}
+                onClick={handleInstallUpdate}
+                className="w-full py-2.5 rounded-xl bg-[var(--primary)] hover:bg-[var(--primary-dark)] text-white text-xs font-bold flex items-center justify-center gap-2 cursor-pointer tactile disabled:opacity-60"
+              >
+                {downloadingUpdate ? (
+                  <Loader2 className="w-4 h-4" />
+                ) : isNativeApp() ? (
+                  <Download className="w-4 h-4" />
+                ) : (
+                  <RefreshCw className="w-4 h-4" />
+                )}
+                <span>
+                  {downloadingUpdate
+                    ? verifyingUpdate
+                      ? lang === 'bn'
+                        ? 'যাচাই করা হচ্ছে...'
+                        : 'Verifying APK...'
+                      : lang === 'bn'
+                        ? `ডাউনলোড হচ্ছে (${downloadProgress}%)...`
+                        : `Downloading (${downloadProgress}%)...`
+                    : updateIssueReason
+                      ? lang === 'bn'
+                        ? `আবার ডাউনলোড ও ইনস্টল করুন (v${updateInfo.latestVersion})`
+                        : `Retry In-App Update (v${updateInfo.latestVersion})`
                       : isNativeApp()
                         ? lang === 'bn'
                           ? `v${updateInfo.latestVersion} ডাউনলোড ও ইনস্টল করুন`
@@ -3237,9 +3239,8 @@ export const SettingsPage: React.FC = () => {
                         : lang === 'bn'
                           ? 'এখনই আপডেট ও রিলোড করুন'
                           : 'Update & Reload Now'}
-                  </span>
-                </button>
-              )}
+                </span>
+              </button>
             </div>
           )}
         </div>

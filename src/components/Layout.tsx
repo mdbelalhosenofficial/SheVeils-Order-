@@ -1,12 +1,17 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { NavLink, useLocation, useOutlet } from 'react-router-dom';
+import { NavLink, useLocation, useNavigate, useOutlet } from 'react-router-dom';
 import {
-  Settings,
+  AlertTriangle,
+  BarChart3,
+  Bell,
   CloudCheck,
   CloudOff,
   CloudUpload,
-  AlertTriangle,
-  Bell,
+  Download,
+  Layers,
+  Loader2,
+  Menu,
+  MessageCircle,
   Plus,
   X,
 } from 'lucide-react';
@@ -25,8 +30,14 @@ import {
   useSyncStore,
 } from '@/hooks/useAppData';
 import { isNativeApp, subscribeNativeKeyboard } from '@/lib/native';
+import { getMediaUrl } from '@/lib/supabase';
 import { triggerHaptic } from '@/lib/haptics';
-import { checkForAppUpdateSmart } from '@/lib/appUpdater';
+import {
+  applyAppUpdate,
+  checkForAppUpdateSmart,
+  subscribeNativeUpdateEvents,
+  type AppUpdateInfo,
+} from '@/lib/appUpdater';
 import {
   evaluateDutyStatus,
   formatSlotWindow,
@@ -39,6 +50,7 @@ import {
   hasDutyNotificationFired,
   markDutyNotificationFired,
   playDutyChime,
+  sendAppUpdateSystemNotification,
   sendDutySystemNotification,
   syncScheduledShiftAlerts,
 } from '@/lib/dutyNotification';
@@ -65,8 +77,8 @@ function isEditableElementFocused(): boolean {
 
 const LayoutWorkers: React.FC<{
   onDutyAlert: (alert: DutyAlertState) => void;
-  onUpdateReady: (ready: boolean) => void;
-}> = ({ onDutyAlert, onUpdateReady }) => {
+  onUpdateFound: (info: AppUpdateInfo | null) => void;
+}> = ({ onDutyAlert, onUpdateFound }) => {
   const { lang } = useI18n();
   const { user, staff } = useAuth();
   const { showToast } = useToast();
@@ -93,7 +105,10 @@ const LayoutWorkers: React.FC<{
       checkForAppUpdateSmart(false).then((info) => {
         if (!mounted || !info) return;
         const ready = Boolean(info.hasUpdate && (!native || info.apkUrl));
-        onUpdateReady(ready);
+        onUpdateFound(ready ? info : null);
+        if (ready) {
+          void sendAppUpdateSystemNotification(info.latestVersion, info.releaseNotes || '', lang);
+        }
       });
     };
 
@@ -110,7 +125,7 @@ const LayoutWorkers: React.FC<{
       }
       if (updateTimer !== null) window.clearTimeout(updateTimer);
     };
-  }, [native, onUpdateReady]);
+  }, [lang, native, onUpdateFound]);
 
   useEffect(() => {
     const currentMember =
@@ -261,27 +276,101 @@ const OfflinePendingBanner: React.FC = () => {
 export const Layout: React.FC = () => {
   const { lang, t } = useI18n();
   const { perms } = usePermissions();
+  const { showToast } = useToast();
   const location = useLocation();
+  const navigate = useNavigate();
   const outlet = useOutlet();
   const native = isNativeApp();
 
   const [syncModalOpen, setSyncModalOpen] = useState(false);
   const [keyboardOpen, setKeyboardOpen] = useState(false);
-  const [updateReady, setUpdateReady] = useState(false);
+  const [availableUpdate, setAvailableUpdate] = useState<AppUpdateInfo | null>(null);
+  const [updateBannerDismissed, setUpdateBannerDismissed] = useState<boolean>(() => {
+    try {
+      return sessionStorage.getItem('sheveils_update_banner_dismissed') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [bannerDownloading, setBannerDownloading] = useState(false);
+  const [bannerProgress, setBannerProgress] = useState(0);
   const [dutyAlertBanner, setDutyAlertBanner] = useState<DutyAlertState | null>(null);
   const nativeKbRef = useRef(false);
+  const swipeStartRef = useRef<{ x: number; y: number; time: number } | null>(null);
 
-  const mainTabs = useMemo(() => {
-    const tabs: Array<{ to: string; label: string; end?: boolean }> = [
-      { to: '/', label: t('nav_home'), end: true },
-      { to: '/orders', label: t('nav_orders') },
-    ];
-    if (perms.view_analytics) {
-      tabs.push({ to: '/analytics', label: t('nav_analytics') });
+  const { data: settings } = useSettings();
+  const sync = useSyncStore();
+  const companyLogo = getMediaUrl(settings?.company?.logo_path) || '/brand-logo.png';
+  const updateReady = Boolean(availableUpdate);
+
+  useEffect(() => {
+    const unsub = subscribeNativeUpdateEvents((ev) => {
+      if (ev.state === 'downloading') {
+        setBannerDownloading(true);
+        setBannerProgress(Math.max(0, Math.min(100, Number(ev.progress || 0))));
+      } else if (ev.state === 'verifying') {
+        setBannerDownloading(true);
+        setBannerProgress(100);
+      } else if (ev.state === 'installing' || ev.state === 'installed') {
+        setBannerDownloading(false);
+        setBannerProgress(100);
+      } else if (ev.state === 'cancelled' || ev.state === 'error' || ev.state === 'signature_mismatch' || ev.state === 'permission_required') {
+        setBannerDownloading(false);
+        setBannerProgress(0);
+      }
+    });
+    return unsub;
+  }, []);
+
+  const handleDismissUpdateBanner = () => {
+    setUpdateBannerDismissed(true);
+    try {
+      sessionStorage.setItem('sheveils_update_banner_dismissed', '1');
+    } catch {
+      // ignore
     }
-    tabs.push({ to: '/messages', label: t('nav_messages') });
-    return tabs;
-  }, [perms.view_analytics, t]);
+  };
+
+  const handleQuickBannerUpdate = async () => {
+    if (!availableUpdate || bannerDownloading) return;
+    triggerHaptic('medium');
+    setBannerDownloading(true);
+    setBannerProgress(5);
+    try {
+      const mode = await applyAppUpdate(availableUpdate);
+      if (mode === 'native_bridge') {
+        showToast(
+          lang === 'bn'
+            ? 'ব্যাকগ্রাউন্ডে আপডেট ডাউনলোড হচ্ছে — আপনি কাজ চালিয়ে যেতে পারেন'
+            : 'Downloading update in background — keep working normally',
+          { variant: 'info' },
+        );
+      } else if (mode === 'apk_download') {
+        setBannerDownloading(false);
+        showToast(
+          lang === 'bn' ? 'APK ডাউনলোড শুরু হয়েছে' : 'APK download started',
+          { variant: 'info' },
+        );
+      }
+    } catch (err) {
+      setBannerDownloading(false);
+      showToast(
+        (err as Error)?.message ||
+          (lang === 'bn' ? 'আপডেট শুরু করা যায়নি' : 'Update failed to start'),
+        { variant: 'error' },
+      );
+    }
+  };
+
+  const mainTabs = useMemo(
+    () => [
+      { to: '/', label: lang === 'bn' ? 'হোম' : 'Home', end: true },
+      { to: '/orders', label: lang === 'bn' ? 'অর্ডার' : 'Orders' },
+      { to: '/messages', label: lang === 'bn' ? 'মেসেজ' : 'Inbox' },
+      { to: '/more', label: lang === 'bn' ? 'আরও' : 'More' },
+    ],
+    [lang],
+  );
 
   const activeTabIndex = useMemo(
     () =>
@@ -350,11 +439,27 @@ export const Layout: React.FC = () => {
     };
   }, [native]);
 
+  const updateSummaryText = useMemo(() => {
+    const raw = availableUpdate?.releaseNotes || '';
+    const cleaned = raw
+      .split('\n')
+      .map((l) => l.replace(/^[-*•#\s]+/, '').trim())
+      .filter(Boolean)
+      .slice(0, 2)
+      .join(' · ');
+    return (
+      cleaned ||
+      (lang === 'bn'
+        ? 'পারফরম্যান্স উন্নতি ও বাগ ফিক্স যুক্ত হয়েছে'
+        : 'Performance improvements and bug fixes included')
+    );
+  }, [availableUpdate?.releaseNotes, lang]);
+
   return (
     <div className="min-h-full flex flex-col text-[var(--text)]">
-      <LayoutWorkers onDutyAlert={setDutyAlertBanner} onUpdateReady={setUpdateReady} />
+      <LayoutWorkers onDutyAlert={setDutyAlertBanner} onUpdateFound={setAvailableUpdate} />
 
-      {/* Clean Top Bar */}
+      {/* Clean Top Bar (Logo + Brand left, Analytics + Sync right — no separate Settings button) */}
       <header
         className={`sticky top-0 z-30 glass-nav border-x-0 border-t-0 rounded-none px-3 sm:px-4 pb-1.5 flex items-center justify-between gap-2.5 ${
           native
@@ -369,9 +474,13 @@ export const Layout: React.FC = () => {
           className="flex items-center gap-2 min-w-0 cursor-pointer shrink-0 touch-manipulation select-none"
         >
           <img
-            src="/brand-logo.png"
-            alt="SheVeils"
-            className="w-7 h-7 rounded-xl object-cover bg-black border border-white/35 shadow-xs shrink-0"
+            src={companyLogo}
+            alt={settings?.company?.name || 'SheVeils'}
+            onError={(e) => {
+              const img = e.currentTarget as HTMLImageElement;
+              if (!img.src.endsWith('/brand-logo.png')) img.src = '/brand-logo.png';
+            }}
+            className="w-7 h-7 rounded-full object-cover bg-[var(--surface-2)] border border-[var(--border)] shadow-xs shrink-0"
           />
           <span className="text-[17px] font-extrabold tracking-tight whitespace-nowrap select-none">
             <span className="text-[var(--primary)]">She</span>Veils
@@ -379,39 +488,93 @@ export const Layout: React.FC = () => {
         </NavLink>
 
         <div className="flex items-center gap-1.5 shrink-0">
-          <SyncStatusButton onOpenModal={() => setSyncModalOpen(true)} />
+          {perms.view_analytics && (
+            <NavLink
+              to="/analytics"
+              onClick={() => triggerHaptic('light')}
+              title={t('nav_analytics')}
+              aria-label={t('nav_analytics')}
+              className={({ isActive }) =>
+                `w-9 h-9 rounded-xl flex items-center justify-center cursor-pointer shrink-0 touch-manipulation select-none ${
+                  isActive
+                    ? 'bg-[var(--primary)] text-white shadow-xs'
+                    : 'glass-sub text-[var(--text-soft)] hover:text-[var(--text)]'
+                }`
+              }
+            >
+              <BarChart3 className="w-[17px] h-[17px]" />
+            </NavLink>
+          )}
 
-          <NavLink
-            to="/settings"
-            onClick={() => triggerHaptic('light')}
-            title={
-              updateReady
-                ? lang === 'bn'
-                  ? 'সেটিংস (নতুন আপডেট প্রস্তুত)'
-                  : 'Settings (Update available)'
-                : t('nav_settings')
-            }
-            aria-label={t('nav_settings')}
-            className={({ isActive }) =>
-              `w-9 h-9 rounded-xl flex items-center justify-center relative cursor-pointer shrink-0 touch-manipulation select-none ${
-                isActive
-                  ? 'bg-[var(--primary)] text-white shadow-sm'
-                  : 'glass-sub text-[var(--text-soft)] hover:text-[var(--text)]'
-              }`
-            }
-          >
-            <Settings className="w-[17px] h-[17px]" />
-            {updateReady && (
-              <span
-                aria-hidden="true"
-                className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-rose-500 ring-2 ring-white dark:ring-slate-900"
-              />
-            )}
-          </NavLink>
+          <SyncStatusButton onOpenModal={() => setSyncModalOpen(true)} />
         </div>
       </header>
 
       <OfflinePendingBanner />
+
+      {/* Non-Blocking Floating Mini Update Notification */}
+      {availableUpdate && !updateBannerDismissed && (
+        <div
+          role="status"
+          className="fixed bottom-[calc(70px+env(safe-area-inset-bottom))] right-3 left-3 sm:left-auto sm:w-[350px] z-35 bg-[var(--surface)] border border-[var(--primary)]/35 rounded-xl shadow-[var(--glass-shadow)] px-3 py-2.5 space-y-1.5"
+        >
+          <div className="flex items-start justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="w-7 h-7 rounded-lg bg-[#1877f2]/12 text-[#1877f2] flex items-center justify-center shrink-0">
+                {bannerDownloading ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Download className="w-4 h-4" />
+                )}
+              </span>
+              <div className="min-w-0">
+                <div className="text-xs font-extrabold text-[var(--text)] truncate">
+                  {lang === 'bn'
+                    ? `নতুন আপডেট (v${availableUpdate.latestVersion})`
+                    : `Update Available (v${availableUpdate.latestVersion})`}
+                </div>
+                <div className="text-[11px] text-[var(--text-soft)] line-clamp-2 leading-snug">
+                  {updateSummaryText}
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={handleDismissUpdateBanner}
+              aria-label={t('close')}
+              className="w-6 h-6 rounded-md hover:bg-[var(--surface-2)] text-[var(--text-soft)] flex items-center justify-center shrink-0 cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          <div className="flex items-center justify-end gap-1.5">
+            <button
+              type="button"
+              onClick={handleDismissUpdateBanner}
+              className="h-7 px-2.5 rounded-lg glass-sub text-[11px] font-bold text-[var(--text-soft)] cursor-pointer"
+            >
+              {lang === 'bn' ? 'পরে' : 'Later'}
+            </button>
+            <button
+              type="button"
+              disabled={bannerDownloading}
+              onClick={handleQuickBannerUpdate}
+              className="h-7 px-3 rounded-lg bg-[#1877f2] hover:bg-[#0866ff] text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-70"
+            >
+              <span>
+                {bannerDownloading
+                  ? lang === 'bn'
+                    ? `ডাউনলোড ${bannerProgress}%`
+                    : `Downloading ${bannerProgress}%`
+                  : lang === 'bn'
+                    ? 'আপডেট করুন'
+                    : 'Update Now'}
+              </span>
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Duty Shift Start / Reminder Alert Banner */}
       {dutyAlertBanner && (
@@ -443,79 +606,241 @@ export const Layout: React.FC = () => {
         </div>
       )}
 
-      {/* Main Content Canvas */}
-      <main className="flex-1 w-full max-w-6xl mx-auto px-3 sm:px-4 pt-2.5 pb-[calc(82px+env(safe-area-inset-bottom))] overflow-x-clip">
+      {/* Main Content Canvas with Smart Horizontal Tab Swipe */}
+      <main
+        onTouchStart={(e) => {
+          if (activeTabIndex < 0 || e.touches.length !== 1) {
+            swipeStartRef.current = null;
+            return;
+          }
+          const target = e.target as HTMLElement | null;
+          if (target) {
+            if (target.closest('[data-no-swipe="true"], input, textarea, select, [role="dialog"]')) {
+              swipeStartRef.current = null;
+              return;
+            }
+            let cur: HTMLElement | null = target;
+            while (cur && cur !== e.currentTarget) {
+              if (cur.scrollWidth > cur.clientWidth + 6) {
+                const style = window.getComputedStyle(cur);
+                if (style.overflowX === 'auto' || style.overflowX === 'scroll') {
+                  swipeStartRef.current = null;
+                  return;
+                }
+              }
+              cur = cur.parentElement;
+            }
+          }
+          const touch = e.touches[0];
+          swipeStartRef.current = { x: touch.clientX, y: touch.clientY, time: Date.now() };
+        }}
+        onTouchEnd={(e) => {
+          const start = swipeStartRef.current;
+          swipeStartRef.current = null;
+          if (!start || activeTabIndex < 0 || e.changedTouches.length !== 1) return;
+          const touch = e.changedTouches[0];
+          const dx = touch.clientX - start.x;
+          const dy = touch.clientY - start.y;
+          const dt = Date.now() - start.time;
+          if (Math.abs(dx) < 56 || Math.abs(dx) < Math.abs(dy) * 1.6) return;
+          if (dt > 520 && Math.abs(dx) < 96) return;
+          const nextIdx = dx < 0 ? activeTabIndex + 1 : activeTabIndex - 1;
+          if (nextIdx >= 0 && nextIdx < mainTabs.length) {
+            triggerHaptic('light');
+            navigate(mainTabs[nextIdx].to);
+          }
+        }}
+        className="flex-1 w-full max-w-6xl mx-auto px-3 sm:px-4 pt-2.5 pb-[calc(74px+env(safe-area-inset-bottom))] overflow-x-clip"
+      >
         <div className="relative w-full">{outlet}</div>
       </main>
 
-      {/* Instant Text-Only Floating Navigation (AI Studio Switcher Style) */}
+      {/* Meta Business Suite Style 5-Slot Bottom Navigation Bar */}
       {!keyboardOpen && (
-        <div
-          style={{ bottom: 'calc(12px + env(safe-area-inset-bottom))' }}
-          className="fixed left-3 right-3 max-w-xl mx-auto z-40 flex items-center gap-2"
+        <nav
+          aria-label="Primary Navigation"
+          className="fixed bottom-0 left-0 right-0 z-40 bg-[var(--nav-glass)] border-t border-[var(--border)] shadow-[0_-2px_10px_rgba(0,0,0,0.04)] pb-[env(safe-area-inset-bottom)]"
         >
-          <nav
-            aria-label="Primary Navigation"
-            className="relative flex-1 rounded-full glass-nav p-1 grid items-center"
-            style={{ gridTemplateColumns: `repeat(${mainTabs.length}, minmax(0, 1fr))` }}
-          >
-            <span
-              aria-hidden="true"
-              className={`nav-pill-slider absolute top-1 bottom-1 left-1 rounded-full bg-[var(--surface-pill)] border border-[var(--primary)]/20 pointer-events-none ${
-                activeTabIndex >= 0 ? 'opacity-100' : 'opacity-0'
-              }`}
-              style={{
-                width: `calc((100% - 8px) / ${mainTabs.length})`,
-                transform: `translate3d(${Math.max(0, activeTabIndex) * 100}%, 0, 0)`,
-              }}
-            />
-
-            {mainTabs.map((item) => (
-              <NavLink
-                key={item.to}
-                to={item.to}
-                end={item.end}
-                onClick={() => {
-                  triggerHaptic('light');
-                  if (location.pathname === item.to) {
-                    window.scrollTo({ top: 0, behavior: 'auto' });
-                  }
-                }}
-                className={({ isActive }) =>
-                  `relative z-10 h-9 px-1.5 rounded-full flex items-center justify-center text-[12px] sm:text-[13px] tracking-tight whitespace-nowrap truncate touch-manipulation select-none cursor-pointer ${
-                    isActive
-                      ? 'text-[var(--primary)] font-extrabold'
-                      : 'text-[var(--text-soft)] hover:text-[var(--text)] font-bold'
-                  }`
-                }
-              >
-                <span className="truncate">{item.label}</span>
-              </NavLink>
-            ))}
-          </nav>
-
-          {perms.create_orders && (
+          <div className="max-w-3xl mx-auto h-[58px] px-1 grid grid-cols-5 items-center">
+            {/* Slot 1: Home (Circular Brand Avatar) */}
             <NavLink
-              to="/new"
-              onClick={() => triggerHaptic('light')}
-              title={t('nav_new')}
-              aria-label={t('nav_new')}
-              className={({ isActive }) =>
-                `w-11 h-11 rounded-full bg-[var(--primary)] hover:bg-[var(--primary-dark)] text-white flex items-center justify-center shrink-0 shadow-md touch-manipulation select-none cursor-pointer ${
-                  isActive ? 'ring-3 ring-[var(--primary)]/35' : ''
-                }`
-              }
+              to="/"
+              end
+              onClick={() => {
+                triggerHaptic('light');
+                if (location.pathname === '/') {
+                  window.scrollTo({ top: 0, behavior: 'auto' });
+                }
+              }}
+              className="h-full flex flex-col items-center justify-center gap-0.5 touch-manipulation select-none cursor-pointer"
             >
               {({ isActive }) => (
-                <Plus
-                  className={`w-6 h-6 stroke-[2.5] transition-transform duration-150 ${
-                    isActive ? 'rotate-45' : 'rotate-0'
-                  }`}
-                />
+                <>
+                  <span
+                    className={`w-[26px] h-[26px] rounded-full p-[1.5px] flex items-center justify-center ${
+                      isActive
+                        ? 'ring-2 ring-[var(--primary)]'
+                        : 'ring-1 ring-[var(--border-strong)]'
+                    }`}
+                  >
+                    <img
+                      src={companyLogo}
+                      alt={lang === 'bn' ? 'হোম' : 'Home'}
+                      onError={(e) => {
+                        const img = e.currentTarget as HTMLImageElement;
+                        if (!img.src.endsWith('/brand-logo.png')) img.src = '/brand-logo.png';
+                      }}
+                      className="w-full h-full rounded-full object-cover bg-[var(--surface-2)]"
+                    />
+                  </span>
+                  <span
+                    className={`text-[11px] leading-none whitespace-nowrap ${
+                      isActive
+                        ? 'text-[var(--primary)] font-bold'
+                        : 'text-[var(--text-soft)] font-medium'
+                    }`}
+                  >
+                    {lang === 'bn' ? 'হোম' : 'Home'}
+                  </span>
+                </>
               )}
             </NavLink>
-          )}
-        </div>
+
+            {/* Slot 2: Orders (Meta Content stacked icon) */}
+            <NavLink
+              to="/orders"
+              onClick={() => {
+                triggerHaptic('light');
+                if (location.pathname === '/orders') {
+                  window.scrollTo({ top: 0, behavior: 'auto' });
+                }
+              }}
+              className="h-full flex flex-col items-center justify-center gap-0.5 touch-manipulation select-none cursor-pointer"
+            >
+              {({ isActive }) => (
+                <>
+                  <Layers
+                    className={`w-[22px] h-[22px] ${
+                      isActive ? 'text-[var(--primary)] stroke-[2.3]' : 'text-[var(--text-soft)] stroke-[1.9]'
+                    }`}
+                  />
+                  <span
+                    className={`text-[11px] leading-none whitespace-nowrap ${
+                      isActive
+                        ? 'text-[var(--primary)] font-bold'
+                        : 'text-[var(--text-soft)] font-medium'
+                    }`}
+                  >
+                    {lang === 'bn' ? 'অর্ডার' : 'Orders'}
+                  </span>
+                </>
+              )}
+            </NavLink>
+
+            {/* Slot 3: Center Raised Rounded-Square Meta Blue "+" Button */}
+            <div className="h-full flex items-center justify-center">
+              <NavLink
+                to={perms.create_orders ? '/new' : '/messages?tab=catalog'}
+                onClick={() => triggerHaptic('medium')}
+                title={t('nav_new')}
+                aria-label={t('nav_new')}
+                className="touch-manipulation select-none cursor-pointer"
+              >
+                {({ isActive }) => (
+                  <span
+                    className={`w-[48px] h-[44px] -mt-3 rounded-[14px] bg-[#1877f2] hover:bg-[#0866ff] text-white flex items-center justify-center shadow-[0_4px_14px_rgba(24,119,242,0.36)] ${
+                      isActive ? 'ring-3 ring-[#1877f2]/30' : ''
+                    }`}
+                  >
+                    <Plus
+                      className={`w-6 h-6 stroke-[2.5] transition-transform duration-150 ${
+                        isActive ? 'rotate-45' : 'rotate-0'
+                      }`}
+                    />
+                  </span>
+                )}
+              </NavLink>
+            </div>
+
+            {/* Slot 4: Inbox / Messages */}
+            <NavLink
+              to="/messages"
+              onClick={() => {
+                triggerHaptic('light');
+                if (location.pathname === '/messages') {
+                  window.scrollTo({ top: 0, behavior: 'auto' });
+                }
+              }}
+              className="h-full flex flex-col items-center justify-center gap-0.5 touch-manipulation select-none cursor-pointer"
+            >
+              {({ isActive }) => (
+                <>
+                  <span className="relative inline-flex">
+                    <MessageCircle
+                      className={`w-[22px] h-[22px] ${
+                        isActive ? 'text-[var(--primary)] stroke-[2.3]' : 'text-[var(--text-soft)] stroke-[1.9]'
+                      }`}
+                    />
+                    {sync.pendingCount > 0 && (
+                      <span
+                        aria-hidden="true"
+                        className="absolute -top-0.5 -right-1 w-2 h-2 rounded-full bg-[#e41e3f] ring-2 ring-[var(--nav-glass)]"
+                      />
+                    )}
+                  </span>
+                  <span
+                    className={`text-[11px] leading-none whitespace-nowrap ${
+                      isActive
+                        ? 'text-[var(--primary)] font-bold'
+                        : 'text-[var(--text-soft)] font-medium'
+                    }`}
+                  >
+                    {lang === 'bn' ? 'মেসেজ' : 'Inbox'}
+                  </span>
+                </>
+              )}
+            </NavLink>
+
+            {/* Slot 5: More (3-line Hamburger Menu) */}
+            <NavLink
+              to="/more"
+              onClick={() => {
+                triggerHaptic('light');
+                if (location.pathname === '/more') {
+                  window.scrollTo({ top: 0, behavior: 'auto' });
+                }
+              }}
+              className="h-full flex flex-col items-center justify-center gap-0.5 touch-manipulation select-none cursor-pointer"
+            >
+              {({ isActive }) => (
+                <>
+                  <span className="relative inline-flex">
+                    <Menu
+                      className={`w-[22px] h-[22px] ${
+                        isActive ? 'text-[var(--primary)] stroke-[2.4]' : 'text-[var(--text-soft)] stroke-[2]'
+                      }`}
+                    />
+                    {updateReady && (
+                      <span
+                        aria-hidden="true"
+                        className="absolute -top-0.5 -right-1 w-2 h-2 rounded-full bg-[#e41e3f] ring-2 ring-[var(--nav-glass)]"
+                      />
+                    )}
+                  </span>
+                  <span
+                    className={`text-[11px] leading-none whitespace-nowrap ${
+                      isActive
+                        ? 'text-[var(--primary)] font-bold'
+                        : 'text-[var(--text-soft)] font-medium'
+                    }`}
+                  >
+                    {lang === 'bn' ? 'আরও' : 'More'}
+                  </span>
+                </>
+              )}
+            </NavLink>
+          </div>
+        </nav>
       )}
 
       {syncModalOpen && (

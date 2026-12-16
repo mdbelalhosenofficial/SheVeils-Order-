@@ -4,11 +4,11 @@ import { useAuth } from '@/hooks/useAuth';
 import { Layout } from '@/components/Layout';
 import LoginPage from '@/pages/LoginPage';
 import NewOrderPage from '@/pages/NewOrderPage';
-import SettingsPage from '@/pages/SettingsPage';
 import {
   AnalyticsPage,
   HomePage,
   MessagesPage,
+  MorePage,
   OrdersPage,
 } from '@/components/MainTabViews';
 
@@ -121,7 +121,8 @@ export default function App() {
             <Route path="/orders" element={<OrdersPage />} />
             <Route path="/analytics" element={<AnalyticsPage />} />
             <Route path="/messages" element={<MessagesPage />} />
-            <Route path="/settings" element={<SettingsPage />} />
+            <Route path="/more" element={<MorePage />} />
+            <Route path="/settings" element={<Navigate to="/more" replace />} />
           </Route>
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>

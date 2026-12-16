@@ -1,4 +1,5 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
   ArrowDown,
   ArrowUp,
@@ -23,7 +24,11 @@ import { supabase } from '@/lib/supabase';
 import { copyTextNativeOrWeb } from '@/lib/native';
 import { triggerHaptic } from '@/lib/haptics';
 import { QuotationModal } from '@/components/QuotationModal';
+import { ProductCatalogTable } from '@/components/ProductCatalogTable';
+import { DailyNotepad } from '@/components/DailyNotepad';
 import type { SavedMessage } from '@/types';
+
+type WorkspaceSubTab = 'messages' | 'catalog' | 'notepad';
 
 export const MessagesPage: React.FC = () => {
   const { lang, t } = useI18n();
@@ -32,7 +37,26 @@ export const MessagesPage: React.FC = () => {
   const canManageMessages = perms.manage_messages;
   const qc = useQueryClient();
   const { data: messages = [], isLoading, isError, refetch } = useSavedMessages();
+  const [searchParams, setSearchParams] = useSearchParams();
 
+  const tabParam = searchParams.get('tab');
+  const resolvedTab: WorkspaceSubTab =
+    tabParam === 'catalog' || tabParam === 'notepad' ? tabParam : 'messages';
+
+  const [activeTab, setActiveTab] = useState<WorkspaceSubTab>(resolvedTab);
+
+  useEffect(() => {
+    setActiveTab(resolvedTab);
+  }, [resolvedTab]);
+
+  const selectSubTab = (tab: WorkspaceSubTab) => {
+    setActiveTab(tab);
+    if (tab === 'messages') {
+      setSearchParams({}, { replace: true });
+    } else {
+      setSearchParams({ tab }, { replace: true });
+    }
+  };
   const [composerOpen, setComposerOpen] = useState(false);
   const [title, setTitle] = useState('');
   const [body, setBody] = useState('');
@@ -324,124 +348,157 @@ export const MessagesPage: React.FC = () => {
 
   return (
     <div className="space-y-3 pb-4">
-      {/* Header + Collapsible New Saved Message Composer */}
-      {canManageMessages ? (
-        <section className="glass-panel rounded-3xl p-3 space-y-2.5">
-          <div className="flex items-center justify-between gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                triggerHaptic('light');
-                setComposerOpen((v) => !v);
-              }}
-              className="flex-1 min-w-0 flex items-center gap-2 cursor-pointer text-left"
-            >
-              <span className="w-7 h-7 rounded-xl bg-[var(--primary)]/12 text-[var(--primary)] flex items-center justify-center shrink-0">
-                <Plus className="w-4 h-4" />
-              </span>
-              <span className="text-xs font-extrabold text-[var(--text)] uppercase tracking-wider truncate">
-                {t('saved_messages')}
-              </span>
-              <ChevronDown
-                className={`w-4 h-4 text-[var(--text-soft)] shrink-0 ${
-                  composerOpen ? 'rotate-180' : ''
-                }`}
-              />
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                triggerHaptic('medium');
-                setQuoteOpen(true);
-              }}
-              className="h-8 px-2.5 rounded-xl bg-[var(--primary)] text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer tactile shrink-0 shadow-xs"
-            >
-              <Calculator className="w-3.5 h-3.5" />
-              <span>{t('quick_quote')}</span>
-            </button>
-          </div>
-
-          {composerOpen && (
-            <form onSubmit={handleAdd} className="space-y-2.5 pt-1 border-t border-[var(--border-subtle)]">
-              <input
-                type="text"
-                required
-                value={title}
-                onChange={(e) => setTitle(e.target.value)}
-                placeholder={t('msg_title')}
-                className="w-full px-3.5 py-2.5 rounded-2xl glass-input text-sm font-semibold text-[var(--text)]"
-              />
-              <textarea
-                rows={3}
-                required
-                value={body}
-                onChange={(e) => setBody(e.target.value)}
-                placeholder={t('msg_text')}
-                className="w-full px-3.5 py-2 rounded-2xl glass-input text-xs leading-relaxed text-[var(--text)] resize-none"
-              />
-              <div className="flex flex-wrap gap-1.5">
-                {quickSnippets.map((snip) => (
-                  <button
-                    key={snip.label}
-                    type="button"
-                    onClick={() => {
-                      triggerHaptic('light');
-                      setBody((prev) => appendSnippet(prev, snip.text));
-                    }}
-                    className="px-2.5 py-1 rounded-xl glass-sub border border-[var(--border-subtle)] text-[11px] font-semibold text-[var(--text-soft)] hover:text-[var(--text)] cursor-pointer tactile"
-                  >
-                    + {snip.label}
-                  </button>
-                ))}
-              </div>
+      {/* Sleek Workspace Switcher + Quick Quote */}
+      <div className="glass-panel rounded-3xl p-2 flex items-center justify-between gap-2">
+        <div
+          className="flex-1 min-w-0 grid grid-cols-3 gap-1 p-0.5 rounded-2xl bg-[var(--surface-2)] border border-[var(--border-subtle)]"
+          role="tablist"
+        >
+          {(
+            [
+              { id: 'messages', bn: 'সেভ মেসেজ', en: 'Saved Msgs' },
+              { id: 'catalog', bn: 'প্রোডাক্ট টেবিল', en: 'Product Table' },
+              { id: 'notepad', bn: 'নোটপ্যাড', en: 'Notepad' },
+            ] as const
+          ).map((tab) => {
+            const active = activeTab === tab.id;
+            return (
               <button
-                type="submit"
-                disabled={adding}
-                className="w-full h-10 rounded-2xl bg-[var(--primary)] hover:bg-[var(--primary-dark)] text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer tactile shadow-sm disabled:opacity-60"
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => {
+                  triggerHaptic('light');
+                  selectSubTab(tab.id);
+                }}
+                className={`h-8 px-1.5 rounded-xl text-[11px] font-bold truncate cursor-pointer transition-colors ${
+                  active
+                    ? 'bg-[var(--surface)] text-[var(--primary)] shadow-xs border border-[var(--border)]'
+                    : 'text-[var(--text-soft)] hover:text-[var(--text)]'
+                }`}
               >
-                <Plus className="w-4 h-4" />
-                <span>{t('add_message')}</span>
+                {lang === 'bn' ? tab.bn : tab.en}
               </button>
-            </form>
-          )}
-        </section>
-      ) : (
-        <section className="glass-panel rounded-3xl px-3.5 py-2.5 flex items-center justify-between gap-2">
-          <div className="min-w-0 flex items-center gap-2">
-            <h2 className="text-xs font-extrabold text-[var(--text)] uppercase tracking-wider truncate">
-              {t('saved_messages')}
-            </h2>
-            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full glass-sub text-[10px] font-bold text-[var(--text-soft)] shrink-0">
-              <Lock className="w-2.5 h-2.5 text-[var(--primary)]" />
-              <span>{lang === 'bn' ? 'রিড-অনলি' : 'Read-only'}</span>
-            </span>
-          </div>
-          <button
-            type="button"
-            onClick={() => {
-              triggerHaptic('medium');
-              setQuoteOpen(true);
-            }}
-            className="h-8 px-2.5 rounded-xl bg-[var(--primary)] text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer tactile shrink-0 shadow-xs"
-          >
-            <Calculator className="w-3.5 h-3.5" />
-            <span>{t('quick_quote')}</span>
-          </button>
-        </section>
-      )}
+            );
+          })}
+        </div>
 
-      {/* Instant Search Bar */}
-      {messages.length > 0 && (
-        <div className="relative">
-          <Search className="w-4 h-4 text-[var(--text-soft)] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-          <input
-            type="search"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder={lang === 'bn' ? 'সেভ করা মেসেজ খুঁজুন...' : 'Search saved messages...'}
-            className="w-full pl-9.5 pr-9 py-2.5 rounded-2xl glass-input text-xs sm:text-sm text-[var(--text)]"
-          />
+        <button
+          type="button"
+          onClick={() => {
+            triggerHaptic('medium');
+            setQuoteOpen(true);
+          }}
+          className="h-8 px-2.5 rounded-xl bg-[var(--primary)] text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer tactile shrink-0 shadow-xs"
+        >
+          <Calculator className="w-3.5 h-3.5" />
+          <span className="hidden sm:inline">{t('quick_quote')}</span>
+          <span className="sm:hidden">{lang === 'bn' ? 'কোট' : 'Quote'}</span>
+        </button>
+      </div>
+
+      {activeTab === 'catalog' ? (
+        <ProductCatalogTable />
+      ) : activeTab === 'notepad' ? (
+        <DailyNotepad />
+      ) : (
+        <>
+          {/* Header + Collapsible New Saved Message Composer */}
+          {canManageMessages ? (
+            <section className="glass-panel rounded-3xl p-3 space-y-2.5">
+              <button
+                type="button"
+                onClick={() => {
+                  triggerHaptic('light');
+                  setComposerOpen((v) => !v);
+                }}
+                className="w-full min-w-0 flex items-center justify-between gap-2 cursor-pointer text-left"
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="w-7 h-7 rounded-xl bg-[var(--primary)]/12 text-[var(--primary)] flex items-center justify-center shrink-0">
+                    <Plus className="w-4 h-4" />
+                  </span>
+                  <span className="text-xs font-extrabold text-[var(--text)] uppercase tracking-wider truncate">
+                    {t('add_message')}
+                  </span>
+                </div>
+                <ChevronDown
+                  className={`w-4 h-4 text-[var(--text-soft)] shrink-0 ${
+                    composerOpen ? 'rotate-180' : ''
+                  }`}
+                />
+              </button>
+
+              {composerOpen && (
+                <form onSubmit={handleAdd} className="space-y-2.5 pt-1 border-t border-[var(--border-subtle)]">
+                  <input
+                    type="text"
+                    required
+                    value={title}
+                    onChange={(e) => setTitle(e.target.value)}
+                    placeholder={t('msg_title')}
+                    className="w-full px-3.5 py-2.5 rounded-2xl glass-input text-sm font-semibold text-[var(--text)]"
+                  />
+                  <textarea
+                    rows={3}
+                    required
+                    value={body}
+                    onChange={(e) => setBody(e.target.value)}
+                    placeholder={t('msg_text')}
+                    className="w-full px-3.5 py-2 rounded-2xl glass-input text-xs leading-relaxed text-[var(--text)] resize-none"
+                  />
+                  <div className="flex flex-wrap gap-1.5">
+                    {quickSnippets.map((snip) => (
+                      <button
+                        key={snip.label}
+                        type="button"
+                        onClick={() => {
+                          triggerHaptic('light');
+                          setBody((prev) => appendSnippet(prev, snip.text));
+                        }}
+                        className="px-2.5 py-1 rounded-xl glass-sub border border-[var(--border-subtle)] text-[11px] font-semibold text-[var(--text-soft)] hover:text-[var(--text)] cursor-pointer tactile"
+                      >
+                        + {snip.label}
+                      </button>
+                    ))}
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={adding}
+                    className="w-full h-10 rounded-2xl bg-[var(--primary)] hover:bg-[var(--primary-dark)] text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer tactile shadow-sm disabled:opacity-60"
+                  >
+                    <Plus className="w-4 h-4" />
+                    <span>{t('add_message')}</span>
+                  </button>
+                </form>
+              )}
+            </section>
+          ) : (
+            <section className="glass-panel rounded-3xl px-3.5 py-2.5 flex items-center justify-between gap-2">
+              <div className="min-w-0 flex items-center gap-2">
+                <h2 className="text-xs font-extrabold text-[var(--text)] uppercase tracking-wider truncate">
+                  {t('saved_messages')}
+                </h2>
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full glass-sub text-[10px] font-bold text-[var(--text-soft)] shrink-0">
+                  <Lock className="w-2.5 h-2.5 text-[var(--primary)]" />
+                  <span>{lang === 'bn' ? 'রিড-অনলি' : 'Read-only'}</span>
+                </span>
+              </div>
+            </section>
+          )}
+
+          {/* Instant Search Bar */}
+          {messages.length > 0 && (
+            <div className="relative">
+              <Search className="w-4 h-4 text-[var(--text-soft)] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="search"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder={lang === 'bn' ? 'সেভ করা মেসেজ খুঁজুন...' : 'Search saved messages...'}
+                className="w-full pl-9.5 pr-9 py-2.5 rounded-2xl glass-input text-xs sm:text-sm text-[var(--text)]"
+              />
           {searchQuery && (
             <button
               type="button"
@@ -647,6 +704,8 @@ export const MessagesPage: React.FC = () => {
             </button>
           </div>
         </div>
+      )}
+        </>
       )}
       {quoteOpen && (
         <QuotationModal

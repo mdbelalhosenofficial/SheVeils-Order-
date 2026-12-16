@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
+  BarChart3,
   Calculator,
   Calendar,
   ChevronRight,
@@ -8,8 +9,11 @@ import {
   Copy,
   FileSpreadsheet,
   ListOrdered,
+  NotebookPen,
+  Plus,
   Printer,
   ShoppingBag,
+  TableProperties,
   TrendingUp,
   User,
   Wallet,
@@ -55,6 +59,7 @@ import {
 import { resolveStaffProfile } from '@/lib/permissions';
 import { exportOrdersCSV } from '@/lib/exportData';
 import { copyTextNativeOrWeb, isNativeApp } from '@/lib/native';
+import { getMediaUrl } from '@/lib/supabase';
 import {
   buildOrdersPrintHtml,
   hasNativePrintBridge,
@@ -353,55 +358,70 @@ export const HomePage: React.FC = () => {
 
   return (
     <div className="space-y-3 pb-4">
-      {/* Greeting Banner (Sleek & Compact) */}
-      <section className="glass-panel rounded-2xl px-3 py-2.5 flex items-center justify-between gap-2">
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-1.5 flex-wrap">
-            <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[var(--primary)]">
-              <Calendar className="w-3 h-3" />
-              <span>{formatDateShort(new Date().toISOString(), lang)}</span>
-            </span>
-            {ownDutyRow && (
-              <button
-                type="button"
-                onClick={() => {
-                  triggerHaptic('light');
-                  setDutyModalOpen(true);
-                }}
-                className={`h-5 px-2 rounded-full border text-[10px] font-extrabold inline-flex items-center gap-1 cursor-pointer tactile ${
-                  ownDutyRow.ev.isOnDuty
-                    ? 'border-emerald-500/35 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
-                    : 'glass-sub border-[var(--border-subtle)] text-[var(--text-soft)]'
-                }`}
-              >
-                <span
-                  className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                    ownDutyRow.ev.isOnDuty
-                      ? 'bg-emerald-500'
-                      : 'bg-slate-400 dark:bg-slate-500'
-                  }`}
-                />
-                <span>
-                  {ownDutyRow.ev.isOnDuty
-                    ? lang === 'bn'
-                      ? 'অন ডিউটি'
-                      : 'On Duty'
-                    : lang === 'bn'
-                      ? 'অফ ডিউটি'
-                      : 'Off Duty'}
-                </span>
-              </button>
-            )}
-            {isOwner && (
-              <span className={`h-5 px-2 rounded-full border text-[10px] font-bold inline-flex items-center ${ownBadgeClass}`}>
-                {lang === 'bn' ? positionLabelBn : positionLabelEn}
+      {/* Meta Business Suite Welcome Header */}
+      <section className="glass-panel rounded-2xl px-3.5 py-3 flex items-center justify-between gap-3">
+        <div className="flex items-center gap-3 min-w-0 flex-1">
+          <img
+            src={getMediaUrl(company.logo_path) || '/brand-logo.png'}
+            alt={company.name || 'SheVeils'}
+            onError={(e) => {
+              const img = e.currentTarget as HTMLImageElement;
+              if (!img.src.endsWith('/brand-logo.png')) img.src = '/brand-logo.png';
+            }}
+            className="w-10 h-10 rounded-full object-cover bg-[var(--surface-2)] border border-[var(--border)] shrink-0"
+          />
+          <div className="min-w-0 flex-1">
+            <h1 className="text-[15px] sm:text-base font-extrabold text-[var(--text)] tracking-tight truncate">
+              {lang === 'bn' ? `স্বাগতম, ${firstName}` : `Welcome, ${firstName}`}
+            </h1>
+            <div className="flex items-center gap-1.5 text-[11px] font-medium text-[var(--text-soft)] truncate mt-0.5">
+              <span className="inline-flex items-center gap-1 text-[var(--primary)] font-semibold">
+                <Calendar className="w-3 h-3" />
+                <span>{formatDateShort(new Date().toISOString(), lang)}</span>
               </span>
-            )}
+              {isOwner && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="font-semibold text-[var(--text-soft)]">
+                    {lang === 'bn' ? positionLabelBn : positionLabelEn}
+                  </span>
+                </>
+              )}
+            </div>
           </div>
-          <h1 className="text-[15px] sm:text-base font-extrabold text-[var(--text)] tracking-tight truncate mt-0.5">
-            {lang === 'bn' ? `স্বাগতম, ${firstName}` : `Welcome, ${firstName}`}
-          </h1>
         </div>
+
+        {ownDutyRow && (
+          <button
+            type="button"
+            onClick={() => {
+              triggerHaptic('light');
+              setDutyModalOpen(true);
+            }}
+            className={`h-8 px-2.5 rounded-xl border text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer shrink-0 ${
+              ownDutyRow.ev.isOnDuty
+                ? 'border-emerald-500/35 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
+                : 'glass-sub border-[var(--border-subtle)] text-[var(--text-soft)]'
+            }`}
+          >
+            <span
+              className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                ownDutyRow.ev.isOnDuty
+                  ? 'bg-emerald-500'
+                  : 'bg-slate-400 dark:bg-slate-500'
+              }`}
+            />
+            <span>
+              {ownDutyRow.ev.isOnDuty
+                ? lang === 'bn'
+                  ? 'অন ডিউটি'
+                  : 'On Duty'
+                : lang === 'bn'
+                  ? 'অফ ডিউটি'
+                  : 'Off Duty'}
+            </span>
+          </button>
+        )}
       </section>
 
       {/* Live Team Duty Strip (সবুজ বাতি) */}
@@ -521,163 +541,252 @@ export const HomePage: React.FC = () => {
         </section>
       )}
 
-      {/* 2x2 Frosted Glass Today Summary Grid */}
-      <section className="grid grid-cols-2 gap-2.5">
-        <button
-          type="button"
-          onClick={() => {
-            triggerHaptic('light');
-            navigate('/orders');
-          }}
-          className="glass-card rounded-3xl p-3.5 text-left cursor-pointer tactile"
-        >
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-bold text-[var(--text-soft)]">
-              {lang === 'bn' ? 'আজকের অর্ডার' : "Today's Orders"}
-            </span>
-            <span className="w-7 h-7 rounded-xl bg-blue-500/12 text-[var(--primary)] flex items-center justify-center">
-              <ShoppingBag className="w-3.5 h-3.5" />
-            </span>
+      {/* Meta Business Suite Insights Overview Card (Clean 2x2 Hairline Grid) */}
+      <section className="glass-card rounded-2xl overflow-hidden">
+        <div className="px-3.5 py-2.5 border-b border-[var(--border-subtle)] flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <BarChart3 className="w-4 h-4 text-[var(--primary)] shrink-0" />
+            <h2 className="text-xs font-extrabold text-[var(--text)] truncate">
+              {lang === 'bn' ? 'আজকের ইনসাইটস ও সারসংক্ষেপ' : "Today's Insights"}
+            </h2>
           </div>
-          <div className="text-2xl font-extrabold text-[var(--text)] tabular-nums mt-1.5">
-            {stats.todayOrders}
-          </div>
-          {stats.todayCancelledCount > 0 && (
-            <div className="text-[10px] font-bold text-rose-600 dark:text-rose-400 tabular-nums mt-0.5 truncate">
-              {lang === 'bn'
-                ? `ক্যানসেল: ${stats.todayCancelledCount}টি (${fmtBDT(stats.todayCancelledAmount)})`
-                : `Cancel: ${stats.todayCancelledCount} (${fmtBDT(stats.todayCancelledAmount)})`}
-            </div>
+          {perms.view_analytics && (
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic('light');
+                navigate('/analytics');
+              }}
+              className="text-[11px] font-bold text-[var(--primary)] inline-flex items-center gap-0.5 cursor-pointer shrink-0"
+            >
+              <span>{lang === 'bn' ? 'ব্যবসার পূর্ণ চিত্র' : 'Full Analytics'}</span>
+              <ChevronRight className="w-3.5 h-3.5" />
+            </button>
           )}
-        </button>
+        </div>
 
-        <button
-          type="button"
-          onClick={() => {
-            triggerHaptic('light');
-            navigate('/orders');
-          }}
-          className="glass-card rounded-3xl p-3.5 text-left cursor-pointer tactile"
-        >
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-bold text-[var(--text-soft)]">
-              {lang === 'bn' ? 'পেন্ডিং অর্ডার' : 'Pending Orders'}
-            </span>
-            <span className="w-7 h-7 rounded-xl bg-amber-500/14 text-amber-600 dark:text-amber-400 flex items-center justify-center">
-              <Clock className="w-3.5 h-3.5" />
-            </span>
-          </div>
-          <div className="text-2xl font-extrabold text-amber-600 dark:text-amber-400 tabular-nums mt-1.5">
-            {stats.pendingOrders}
-          </div>
-        </button>
+        <div className="grid grid-cols-2 divide-x divide-[var(--border-subtle)]">
+          <button
+            type="button"
+            onClick={() => {
+              triggerHaptic('light');
+              navigate('/orders');
+            }}
+            className="p-3.5 text-left cursor-pointer border-b border-[var(--border-subtle)] hover:bg-[var(--surface-2)]/40"
+          >
+            <div className="flex items-center justify-between gap-1">
+              <span className="text-[11px] font-semibold text-[var(--text-soft)]">
+                {lang === 'bn' ? 'আজকের অর্ডার' : "Today's Orders"}
+              </span>
+              <ShoppingBag className="w-3.5 h-3.5 text-[var(--primary)] shrink-0" />
+            </div>
+            <div className="text-2xl font-extrabold text-[var(--text)] tabular-nums mt-1">
+              {stats.todayOrders}
+            </div>
+            {stats.todayCancelledCount > 0 && (
+              <div className="text-[10px] font-semibold text-rose-600 dark:text-rose-400 tabular-nums mt-0.5 truncate">
+                {lang === 'bn'
+                  ? `ক্যানসেল: ${stats.todayCancelledCount}টি (${fmtBDT(stats.todayCancelledAmount)})`
+                  : `Cancel: ${stats.todayCancelledCount} (${fmtBDT(stats.todayCancelledAmount)})`}
+              </div>
+            )}
+          </button>
 
-        <button
-          type="button"
-          onClick={() => {
-            triggerHaptic('light');
-            navigate(perms.view_analytics ? '/analytics' : '/orders');
-          }}
-          className="glass-card rounded-3xl p-3.5 text-left cursor-pointer tactile"
-        >
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-bold text-[var(--text-soft)]">
-              {lang === 'bn' ? 'আজকের বিক্রি' : "Today's Sales"}
-            </span>
-            <span className="w-7 h-7 rounded-xl bg-emerald-500/14 text-emerald-600 dark:text-emerald-400 flex items-center justify-center">
-              <TrendingUp className="w-3.5 h-3.5" />
-            </span>
-          </div>
-          <div className="text-xl sm:text-2xl font-extrabold text-emerald-600 dark:text-emerald-400 tabular-nums mt-1.5">
-            {fmtBDT(stats.todaySalesAmount)}
-          </div>
-        </button>
+          <button
+            type="button"
+            onClick={() => {
+              triggerHaptic('light');
+              navigate('/orders');
+            }}
+            className="p-3.5 text-left cursor-pointer border-b border-[var(--border-subtle)] hover:bg-[var(--surface-2)]/40"
+          >
+            <div className="flex items-center justify-between gap-1">
+              <span className="text-[11px] font-semibold text-[var(--text-soft)]">
+                {lang === 'bn' ? 'পেন্ডিং অর্ডার' : 'Pending Orders'}
+              </span>
+              <Clock className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+            </div>
+            <div className="text-2xl font-extrabold text-amber-600 dark:text-amber-400 tabular-nums mt-1">
+              {stats.pendingOrders}
+            </div>
+          </button>
 
-        <button
-          type="button"
-          onClick={() => {
-            triggerHaptic('light');
-            navigate('/orders');
-          }}
-          className="glass-card rounded-3xl p-3.5 text-left cursor-pointer tactile"
-        >
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-bold text-[var(--text-soft)]">
-              {lang === 'bn' ? 'মোট বকেয়া' : 'Total Due'}
-            </span>
-            <span className="w-7 h-7 rounded-xl bg-rose-500/12 text-rose-600 dark:text-rose-400 flex items-center justify-center">
-              <Wallet className="w-3.5 h-3.5" />
-            </span>
-          </div>
-          <div className="text-xl sm:text-2xl font-extrabold text-[var(--text)] tabular-nums mt-1.5">
-            {fmtBDT(stats.totalDueAmount)}
-          </div>
-        </button>
+          <button
+            type="button"
+            onClick={() => {
+              triggerHaptic('light');
+              navigate(perms.view_analytics ? '/analytics' : '/orders');
+            }}
+            className="p-3.5 text-left cursor-pointer hover:bg-[var(--surface-2)]/40"
+          >
+            <div className="flex items-center justify-between gap-1">
+              <span className="text-[11px] font-semibold text-[var(--text-soft)]">
+                {lang === 'bn' ? 'আজকের বিক্রি' : "Today's Sales"}
+              </span>
+              <TrendingUp className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+            </div>
+            <div className="text-xl sm:text-2xl font-extrabold text-emerald-600 dark:text-emerald-400 tabular-nums mt-1">
+              {fmtBDT(stats.todaySalesAmount)}
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              triggerHaptic('light');
+              navigate('/orders');
+            }}
+            className="p-3.5 text-left cursor-pointer hover:bg-[var(--surface-2)]/40"
+          >
+            <div className="flex items-center justify-between gap-1">
+              <span className="text-[11px] font-semibold text-[var(--text-soft)]">
+                {lang === 'bn' ? 'মোট বকেয়া' : 'Total Due'}
+              </span>
+              <Wallet className="w-3.5 h-3.5 text-rose-500 shrink-0" />
+            </div>
+            <div className="text-xl sm:text-2xl font-extrabold text-[var(--text)] tabular-nums mt-1">
+              {fmtBDT(stats.totalDueAmount)}
+            </div>
+          </button>
+        </div>
       </section>
 
-      {/* Thumb-Zone Quick Actions */}
-      <section className={`grid gap-2 ${perms.export_print_orders ? 'grid-cols-4' : 'grid-cols-2'}`}>
-        <button
-          type="button"
-          onClick={() => {
-            triggerHaptic('medium');
-            setQuoteOpen(true);
-          }}
-          className="glass-panel border-[var(--primary)]/35 bg-[var(--primary)]/8 rounded-2xl py-2.5 px-1.5 flex flex-col items-center justify-center gap-1 text-center cursor-pointer tactile"
+      {/* Meta Business Suite Quick Tools Strip */}
+      <section className="glass-panel rounded-2xl p-2.5">
+        <div
+          data-no-swipe="true"
+          className="flex items-stretch gap-2 overflow-x-auto no-scrollbar"
         >
-          <span className="w-8 h-8 rounded-xl bg-[var(--primary)] text-white flex items-center justify-center shadow-xs">
-            <Calculator className="w-4 h-4" />
-          </span>
-          <span className="text-[11px] font-extrabold text-[var(--primary)] leading-tight whitespace-nowrap truncate max-w-full">
-            {t('quick_quote')}
-          </span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => {
-            triggerHaptic('light');
-            navigate('/orders');
-          }}
-          className="glass-panel rounded-2xl py-2.5 px-1.5 flex flex-col items-center justify-center gap-1 text-center cursor-pointer tactile"
-        >
-          <span className="w-8 h-8 rounded-xl bg-[var(--primary)]/12 text-[var(--primary)] flex items-center justify-center">
-            <ListOrdered className="w-4 h-4" />
-          </span>
-          <span className="text-[11px] font-bold text-[var(--text)] leading-tight whitespace-nowrap truncate max-w-full">
-            {lang === 'bn' ? 'অর্ডার লিস্ট' : 'Orders'}
-          </span>
-        </button>
-
-        {perms.export_print_orders && (
-          <>
+          {perms.create_orders && (
             <button
               type="button"
-              onClick={handleQuickPrint}
-              className="glass-panel rounded-2xl py-2.5 px-1.5 flex flex-col items-center justify-center gap-1 text-center cursor-pointer tactile"
+              onClick={() => {
+                triggerHaptic('medium');
+                navigate('/new');
+              }}
+              className="min-w-[74px] flex-1 rounded-xl py-2 px-1.5 flex flex-col items-center justify-center gap-1.5 text-center cursor-pointer hover:bg-[var(--surface-2)]"
             >
-              <span className="w-8 h-8 rounded-xl bg-indigo-500/12 text-indigo-600 dark:text-indigo-400 flex items-center justify-center">
-                <Printer className="w-4 h-4" />
+              <span className="w-9 h-9 rounded-full bg-[#1877f2] text-white flex items-center justify-center shadow-xs">
+                <Plus className="w-4 h-4 stroke-[2.5]" />
               </span>
-              <span className="text-[11px] font-bold text-[var(--text)] leading-tight whitespace-nowrap truncate max-w-full">
-                {lang === 'bn' ? 'প্রিন্ট' : 'Print'}
+              <span className="text-[11px] font-bold text-[var(--text)] whitespace-nowrap">
+                {lang === 'bn' ? 'নতুন অর্ডার' : 'New Order'}
               </span>
             </button>
+          )}
 
+          {perms.view_analytics && (
             <button
               type="button"
-              onClick={handleQuickExport}
-              className="glass-panel rounded-2xl py-2.5 px-1.5 flex flex-col items-center justify-center gap-1 text-center cursor-pointer tactile"
+              onClick={() => {
+                triggerHaptic('light');
+                navigate('/analytics');
+              }}
+              className="min-w-[74px] flex-1 rounded-xl py-2 px-1.5 flex flex-col items-center justify-center gap-1.5 text-center cursor-pointer hover:bg-[var(--surface-2)]"
             >
-              <span className="w-8 h-8 rounded-xl bg-emerald-500/12 text-emerald-600 dark:text-emerald-400 flex items-center justify-center">
-                <FileSpreadsheet className="w-4 h-4" />
+              <span className="w-9 h-9 rounded-full bg-blue-500/12 text-[#1877f2] flex items-center justify-center">
+                <BarChart3 className="w-4 h-4" />
               </span>
-              <span className="text-[11px] font-bold text-[var(--text)] leading-tight whitespace-nowrap truncate max-w-full">
-                {lang === 'bn' ? 'এক্সেল' : 'Excel'}
+              <span className="text-[11px] font-bold text-[var(--text)] whitespace-nowrap">
+                {lang === 'bn' ? 'অ্যানালিটিক্স' : 'Analytics'}
               </span>
             </button>
-          </>
-        )}
+          )}
+
+          <button
+            type="button"
+            onClick={() => {
+              triggerHaptic('medium');
+              setQuoteOpen(true);
+            }}
+            className="min-w-[76px] flex-1 rounded-xl py-2 px-2 flex flex-col items-center justify-center gap-1.5 text-center cursor-pointer hover:bg-[var(--surface-2)]"
+          >
+            <span className="w-9 h-9 rounded-full bg-[var(--primary)]/12 text-[var(--primary)] flex items-center justify-center">
+              <Calculator className="w-4 h-4" />
+            </span>
+            <span className="text-[11px] font-bold text-[var(--text)] whitespace-nowrap">
+              {t('quick_quote')}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              triggerHaptic('light');
+              navigate('/messages?tab=catalog');
+            }}
+            className="min-w-[76px] flex-1 rounded-xl py-2 px-2 flex flex-col items-center justify-center gap-1.5 text-center cursor-pointer hover:bg-[var(--surface-2)]"
+          >
+            <span className="w-9 h-9 rounded-full bg-indigo-500/12 text-indigo-600 dark:text-indigo-400 flex items-center justify-center">
+              <TableProperties className="w-4 h-4" />
+            </span>
+            <span className="text-[11px] font-bold text-[var(--text)] whitespace-nowrap">
+              {lang === 'bn' ? 'প্রোডাক্ট টেবিল' : 'Catalog'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              triggerHaptic('light');
+              navigate('/messages?tab=notepad');
+            }}
+            className="min-w-[76px] flex-1 rounded-xl py-2 px-2 flex flex-col items-center justify-center gap-1.5 text-center cursor-pointer hover:bg-[var(--surface-2)]"
+          >
+            <span className="w-9 h-9 rounded-full bg-amber-500/14 text-amber-600 dark:text-amber-400 flex items-center justify-center">
+              <NotebookPen className="w-4 h-4" />
+            </span>
+            <span className="text-[11px] font-bold text-[var(--text)] whitespace-nowrap">
+              {lang === 'bn' ? 'নোটপ্যাড' : 'Notepad'}
+            </span>
+          </button>
+
+          {perms.export_print_orders ? (
+            <>
+              <button
+                type="button"
+                onClick={handleQuickPrint}
+                className="min-w-[68px] flex-1 rounded-xl py-2 px-2 flex flex-col items-center justify-center gap-1.5 text-center cursor-pointer hover:bg-[var(--surface-2)]"
+              >
+                <span className="w-9 h-9 rounded-full glass-sub text-[var(--text)] flex items-center justify-center">
+                  <Printer className="w-4 h-4" />
+                </span>
+                <span className="text-[11px] font-bold text-[var(--text)] whitespace-nowrap">
+                  {lang === 'bn' ? 'প্রিন্ট' : 'Print'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleQuickExport}
+                className="min-w-[68px] flex-1 rounded-xl py-2 px-2 flex flex-col items-center justify-center gap-1.5 text-center cursor-pointer hover:bg-[var(--surface-2)]"
+              >
+                <span className="w-9 h-9 rounded-full bg-emerald-500/12 text-emerald-600 dark:text-emerald-400 flex items-center justify-center">
+                  <FileSpreadsheet className="w-4 h-4" />
+                </span>
+                <span className="text-[11px] font-bold text-[var(--text)] whitespace-nowrap">
+                  {lang === 'bn' ? 'এক্সেল' : 'Excel'}
+                </span>
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic('light');
+                navigate('/orders');
+              }}
+              className="min-w-[76px] flex-1 rounded-xl py-2 px-2 flex flex-col items-center justify-center gap-1.5 text-center cursor-pointer hover:bg-[var(--surface-2)]"
+            >
+              <span className="w-9 h-9 rounded-full glass-sub text-[var(--primary)] flex items-center justify-center">
+                <ListOrdered className="w-4 h-4" />
+              </span>
+              <span className="text-[11px] font-bold text-[var(--text)] whitespace-nowrap">
+                {lang === 'bn' ? 'সব অর্ডার' : 'Orders'}
+              </span>
+            </button>
+          )}
+        </div>
       </section>
 
       {/* Recent Orders (Latest 3-4 orders) */}
