@@ -20,7 +20,11 @@ import {
 } from '@/lib/format';
 import { copyTextNativeOrWeb } from '@/lib/native';
 import { triggerHaptic } from '@/lib/haptics';
-import { getTelHref } from '@/lib/phone';
+import {
+  buildOrderWhatsAppMessage,
+  getTelHref,
+  getWhatsAppBusinessHref,
+} from '@/lib/phone';
 import { maskPhoneNumber } from '@/lib/permissions';
 import { getOrderStatusLabel, getOrderStatusMeta } from '@/lib/orderStatus';
 import { SourceIcon, getSourceLabel } from './SourceBadge';
@@ -268,9 +272,42 @@ export const OrderCard = React.memo<OrderCardProps>(({
       {/* Line 3: Phone + Quick Actions (Copy, Call) | Copy Courier Address */}
       <div className="flex items-center justify-between gap-2 min-w-0">
         <div className="flex items-center gap-1 min-w-0">
-          <span className="text-[12px] font-semibold text-[var(--text-soft)] tabular-nums truncate">
-            {maskPhone ? maskPhoneNumber(order.phone) : order.phone}
-          </span>
+          {maskPhone ? (
+            <span className="text-[12px] font-semibold text-[var(--text-soft)] tabular-nums truncate">
+              {maskPhoneNumber(order.phone)}
+            </span>
+          ) : (() => {
+            const waMessage = buildOrderWhatsAppMessage(order);
+            const waHref = getWhatsAppBusinessHref(order.phone, waMessage);
+            return waHref ? (
+              <a
+                href={waHref}
+                target="_blank"
+                rel="noopener noreferrer"
+                data-card-action="true"
+                onPointerDown={(e) => e.stopPropagation()}
+                onPointerUp={(e) => e.stopPropagation()}
+                onClick={(e) => e.stopPropagation()}
+                title={
+                  waMessage
+                    ? lang === 'bn'
+                      ? 'WhatsApp-এ ডেলিভারি রিভিউ মেসেজ পাঠান'
+                      : 'Send delivered feedback message on WhatsApp'
+                    : lang === 'bn'
+                      ? 'WhatsApp-এ চ্যাট খুলুন'
+                      : 'Open WhatsApp chat'
+                }
+                aria-label={`WhatsApp ${order.phone}`}
+                className="text-[12px] font-semibold text-[var(--text-soft)] hover:text-emerald-700 dark:hover:text-emerald-400 hover:underline underline-offset-2 tabular-nums truncate cursor-pointer"
+              >
+                {order.phone}
+              </a>
+            ) : (
+              <span className="text-[12px] font-semibold text-[var(--text-soft)] tabular-nums truncate">
+                {order.phone}
+              </span>
+            );
+          })()}
           {!maskPhone && (
             <>
               <button

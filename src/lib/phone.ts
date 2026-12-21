@@ -65,6 +65,78 @@ export function getTelHref(raw?: string | null): string {
 }
 
 /**
+ * Return WhatsApp-ready international phone digits (e.g. 01XXXXXXXXX -> 8801XXXXXXXXX).
+ */
+export function getWhatsAppPhone(raw?: string | null): string {
+  const norm = normalizeBdPhone(raw);
+  if (/^01[3-9]\d{8}$/.test(norm)) {
+    return `88${norm}`;
+  }
+  const digits = getFirstPhone(raw).replace(/\D/g, '');
+  if (/^8801[3-9]\d{8}$/.test(digits)) return digits;
+  return digits.length >= 10 ? digits : '';
+}
+
+function getProductNounBn(productNames: string): string {
+  const n = productNames.toLowerCase();
+  if (n.includes('niqab') || n.includes('নিকাব')) return 'নিকাবটির';
+  if (n.includes('hijab') || n.includes('হিজাব')) return 'হিজাবটির';
+  if (n.includes('abaya') || n.includes('আবায়া') || n.includes('আবায়া') || n.includes('বোরকা')) {
+    return 'আবায়াটির';
+  }
+  return 'পণ্যটির';
+}
+
+/**
+ * Build a warm, natural, personalized Bengali WhatsApp message based on order status,
+ * customer name, and ordered product(s).
+ */
+export function buildOrderWhatsAppMessage(order: {
+  name?: string | null;
+  order_no?: number;
+  status?: string | null;
+  items?: Array<{ kind?: string; name?: string | null }>;
+}): string {
+  const rawName = String(order.name || '').trim();
+  const cleanName = rawName && !/^\d+$/.test(rawName) ? rawName : '';
+  const greeting = cleanName
+    ? `আসসালামু আলাইকুম, ${cleanName} 🌸`
+    : 'আসসালামু আলাইকুম 🌸';
+
+  const productList = Array.from(
+    new Set(
+      (order.items || [])
+        .filter((it) => it.kind !== 'return')
+        .map((it) => String(it.name || '').trim())
+        .filter(Boolean),
+    ),
+  );
+  const productsText = productList.length > 0 ? productList.join(' ও ') : 'পণ্য';
+  const itemNoun = getProductNounBn(productsText);
+
+  const st = String(order.status || '').toLowerCase();
+  if (!st.includes('delivered')) {
+    return '';
+  }
+
+  return [
+    greeting,
+    `আপনি আমাদের SheVeils পেজ থেকে ${productsText} অর্ডার করেছিলেন। আশা করি পার্সেলটি হাতে পেয়েছেন।`,
+    `${itemNoun} কাপড় ও ফিনিশিং কেমন লেগেছে—একটু জানাবেন কি? আপনার মতামত আমাদের জন্য অনেক মূল্যবান।`,
+  ].join('\n\n');
+}
+
+/**
+ * Return direct WhatsApp / WhatsApp Business deep link URL with pre-filled text.
+ */
+export function getWhatsAppBusinessHref(rawPhone?: string | null, message?: string): string {
+  const phone = getWhatsAppPhone(rawPhone);
+  if (!phone) return '';
+  const textParam = message ? `&text=${encodeURIComponent(message)}` : '';
+  return `https://api.whatsapp.com/send?phone=${phone}${textParam}`;
+}
+
+/**
  * Check if an address looks reasonably complete (e.g. at least 6 chars and ideally contains comma/space-separated parts).
  */
 export function checkAddressQuality(address: string): { valid: boolean; warning: boolean } {

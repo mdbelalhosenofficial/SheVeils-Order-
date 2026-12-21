@@ -405,70 +405,51 @@ export const DutyStatusModal: React.FC<DutyStatusModalProps> = ({ open, onClose 
         </div>
 
         {/* Duty Shift Notification Setting */}
-        <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700/80 flex items-center justify-between gap-2.5">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <span
-              className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${
-                alertsOn
-                  ? 'bg-[var(--primary)]/12 text-[var(--primary)]'
-                  : 'bg-slate-200 dark:bg-slate-700 text-slate-500'
-              }`}
-            >
-              {alertsOn ? <Bell className="w-4 h-4" /> : <BellOff className="w-4 h-4" />}
-            </span>
-            <div className="min-w-0">
-              <div className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
-                {isBn ? 'ডিউটি শুরুর নোটিফিকেশন' : 'Shift Start Notifications'}
-              </div>
-              <div className="text-[10.5px] text-slate-500 dark:text-slate-400 truncate">
-                {!alertsOn
-                  ? isBn
-                    ? 'অ্যালার্ট বন্ধ আছে'
-                    : 'Alerts muted'
-                  : notifPerm === 'granted'
+        <div className="p-3.5 rounded-2xl bg-[var(--surface-2)] border border-[var(--border)] space-y-2.5">
+          <div className="flex items-center justify-between gap-2.5">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <span
+                className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                  alertsOn && notifPerm !== 'denied'
+                    ? 'bg-emerald-500/14 text-emerald-700 dark:text-emerald-300'
+                    : 'bg-slate-200 dark:bg-slate-700 text-slate-500 dark:text-slate-400'
+                }`}
+              >
+                {alertsOn ? <Bell className="w-4 h-4" /> : <BellOff className="w-4 h-4" />}
+              </span>
+              <div className="min-w-0">
+                <div className="text-xs font-extrabold text-[var(--text)] truncate">
+                  {isBn ? 'ডিউটি ও অ্যাপ নোটিফিকেশন' : 'Shift & App Notifications'}
+                </div>
+                <div className="text-[11px] text-[var(--text-soft)] leading-tight mt-0.5">
+                  {!alertsOn
                     ? isBn
-                      ? 'অ্যাপ ও ডিভাইস নোটিফিকেশন চালু'
-                      : 'In-app & device alerts active'
-                    : isBn
-                      ? 'ডিউটি হলেই অ্যালার্ট ও সাউন্ড বাজবে'
-                      : 'In-app banner & chime at shift start'}
+                      ? 'সব অ্যালার্ট বন্ধ রাখা হয়েছে'
+                      : 'Alerts are muted'
+                    : notifPerm === 'granted'
+                      ? isBn
+                        ? 'চালু আছে — ডিভাইস ও অ্যাপে অ্যালার্ট পাবেন'
+                        : 'Active on this device'
+                      : notifPerm === 'denied'
+                        ? isBn
+                          ? 'ব্রাউজার/ফোন সেটিংস থেকে অনুমতি দিন'
+                          : 'Blocked — enable in device settings'
+                        : notifPerm === 'unsupported'
+                          ? isBn
+                            ? 'শুধু অ্যাপের ভেতরে অ্যালার্ট ও সাউন্ড বাজবে'
+                            : 'In-app banner & chime active'
+                          : isBn
+                            ? 'অনুমতি দিলে অ্যাপ বন্ধ থাকলেও অ্যালার্ট পাবেন'
+                            : 'Allow for alerts even when app is closed'}
+                </div>
               </div>
             </div>
-          </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
-            {alertsOn && notifPerm === 'default' && (
-              <button
-                type="button"
-                onClick={async () => {
-                  const res = await requestDutyNotificationPermission();
-                  setNotifPerm(res);
-                  if (res === 'granted') {
-                    triggerHaptic('success');
-                    playDutyChime();
-                    void sendDutySystemNotification(
-                      isBn ? 'ডিউটি অ্যালার্ট চালু হয়েছে' : 'Duty Alerts Enabled',
-                      isBn
-                        ? 'আপনার শিফট শুরু হলে নোটিফিকেশন পাবেন।'
-                        : 'You will be notified when your shift starts.',
-                    );
-                    showToast(
-                      isBn ? 'ডিভাইস নোটিফিকেশন চালু হয়েছে' : 'Device notifications enabled',
-                    );
-                  } else {
-                    showToast(
-                      isBn ? 'শুধু অ্যাপ অ্যালার্ট চালু থাকবে' : 'In-app alerts will stay active',
-                      { variant: 'info' },
-                    );
-                  }
-                }}
-                className="px-2.5 py-1.5 rounded-xl bg-[var(--primary)] text-white text-[11px] font-bold cursor-pointer tactile"
-              >
-                {isBn ? 'চালু করুন' : 'Allow'}
-              </button>
-            )}
             <button
               type="button"
+              role="switch"
+              aria-checked={alertsOn}
+              aria-label={isBn ? 'নোটিফিকেশন চালু বা বন্ধ' : 'Toggle notifications'}
               onClick={() => {
                 const next = !alertsOn;
                 setAlertsOn(next);
@@ -486,15 +467,70 @@ export const DutyStatusModal: React.FC<DutyStatusModalProps> = ({ open, onClose 
                   { variant: next ? 'success' : 'info' },
                 );
               }}
-              className={`px-2.5 py-1.5 rounded-xl border text-[11px] font-bold cursor-pointer tactile ${
-                alertsOn
-                  ? 'bg-emerald-500/12 border-emerald-500/30 text-emerald-700 dark:text-emerald-300'
-                  : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-500'
+              className={`w-11 h-6 rounded-full p-0.5 transition-colors cursor-pointer shrink-0 flex items-center ${
+                alertsOn ? 'bg-[var(--primary)] justify-end' : 'bg-slate-300 dark:bg-slate-600 justify-start'
               }`}
             >
-              {alertsOn ? (isBn ? 'চালু' : 'ON') : isBn ? 'বন্ধ' : 'OFF'}
+              <span className="w-5 h-5 rounded-full bg-white shadow-sm block" />
             </button>
           </div>
+
+          {alertsOn && (notifPerm === 'default' || notifPerm === 'granted') && (
+            <div className="flex items-center gap-2 pt-2 border-t border-[var(--border-subtle)]">
+              {notifPerm === 'default' && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const res = await requestDutyNotificationPermission();
+                    setNotifPerm(res);
+                    if (res === 'granted') {
+                      triggerHaptic('success');
+                      playDutyChime();
+                      void sendDutySystemNotification(
+                        isBn ? 'ডিউটি অ্যালার্ট চালু হয়েছে' : 'Duty Alerts Enabled',
+                        isBn
+                          ? 'আপনার শিফট শুরু হলে নোটিফিকেশন পাবেন।'
+                          : 'You will be notified when your shift starts.',
+                      );
+                      showToast(
+                        isBn ? 'ডিভাইস নোটিফিকেশন চালু হয়েছে' : 'Device notifications enabled',
+                      );
+                    } else {
+                      showToast(
+                        isBn ? 'শুধু অ্যাপ অ্যালার্ট চালু থাকবে' : 'In-app alerts will stay active',
+                        { variant: 'info' },
+                      );
+                    }
+                  }}
+                  className="flex-1 h-8 px-3 rounded-xl bg-[var(--primary)] text-white text-[11px] font-bold cursor-pointer tactile"
+                >
+                  {isBn ? 'নোটিফিকেশন অনুমতি দিন' : 'Allow Notifications'}
+                </button>
+              )}
+              {notifPerm === 'granted' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    triggerHaptic('light');
+                    playDutyChime();
+                    void sendDutySystemNotification(
+                      isBn ? 'SheVeils টেস্ট নোটিফিকেশন' : 'SheVeils Test Notification',
+                      isBn
+                        ? 'সব কিছু ঠিকভাবে কাজ করছে।'
+                        : 'Notifications are working smoothly.',
+                    );
+                    showToast(
+                      isBn ? 'টেস্ট নোটিফিকেশন পাঠানো হয়েছে' : 'Test notification sent',
+                      { variant: 'success' },
+                    );
+                  }}
+                  className="h-8 px-3 rounded-xl border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] text-[11px] font-semibold cursor-pointer hover:border-[var(--primary)]/40"
+                >
+                  {isBn ? 'টেস্ট নোটিফিকেশন পাঠান' : 'Send Test Notification'}
+                </button>
+              )}
+            </div>
+          )}
         </div>
 
         {/* Multi-Shift Duty Time Editor */}

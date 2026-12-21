@@ -14,6 +14,7 @@ import {
   RotateCcw,
   Search,
   Share2,
+  SlidersHorizontal,
   TableProperties,
   Trash2,
   X,
@@ -39,13 +40,24 @@ import {
   formatAllCatalogForCopy,
   formatCatalogRowForCopy,
 } from '@/data/defaultCatalogTable';
+import {
+  CATALOG_BRAND_SLOGAN,
+  CATALOG_LOGO_DARK_URL,
+  CATALOG_WATERMARK_SOFT_URL,
+  DEFAULT_WATERMARK_CONFIG,
+  exportCatalogSheetPng,
+  exportSingleProductCardPng,
+  loadWatermarkConfig,
+  saveWatermarkConfig,
+  type ExportableCatalogItem,
+  type WatermarkConfig,
+} from '@/lib/catalogExporter';
 import type { AppSettings, Product, ProductCatalogSpec } from '@/types';
 
 const LOCAL_CATALOG_KEY = 'sheveils_catalog_table_v3';
-const ATTACHED_CATALOG_IMAGE = '/assets/aistudio/SheVeils-All-Products-Catalog__1__10b7e6e2.png';
-const LOGO_DARK_URL = '/assets/catalog/sheveils-logo-dark.png';
-const WATERMARK_SOFT_URL = '/assets/catalog/sheveils-watermark-soft.png';
-const BRAND_SLOGAN = 'Experience Elegance';
+const LOGO_DARK_URL = CATALOG_LOGO_DARK_URL;
+const WATERMARK_SOFT_URL = CATALOG_WATERMARK_SOFT_URL;
+const BRAND_SLOGAN = CATALOG_BRAND_SLOGAN;
 
 type CategoryKey = 'all' | 'niqab' | 'hijab' | 'abaya';
 
@@ -244,98 +256,19 @@ function isAspectNearCard(ratio?: number): boolean {
   return ratio >= 0.96 && ratio <= 1.7;
 }
 
-function getNaturalAspect(src: string): Promise<number> {
-  return new Promise((resolve) => {
-    const img = new Image();
-    img.crossOrigin = 'anonymous';
-    img.onload = () => {
-      const w = img.naturalWidth || 0;
-      const h = img.naturalHeight || 0;
-      resolve(w > 0 && h > 0 ? w / h : 668 / 522);
-    };
-    img.onerror = () => resolve(668 / 522);
-    img.src = src;
-  });
-}
-
-async function waitForImagesDecoded(container: HTMLElement): Promise<void> {
-  const imgs = Array.from(container.querySelectorAll('img'));
-  await Promise.all(
-    imgs.map(async (img) => {
-      if (!img.complete) {
-        await new Promise<void>((resolve) => {
-          img.addEventListener('load', () => resolve(), { once: true });
-          img.addEventListener('error', () => resolve(), { once: true });
-        });
-      }
-      if (typeof img.decode === 'function') {
-        await img.decode().catch(() => undefined);
-      }
-    }),
-  );
-}
-
-async function urlToDataUrl(url: string): Promise<string> {
-  const resp = await fetch(url);
-  if (!resp.ok) throw new Error('Failed to fetch image');
-  const blob = await resp.blob();
-  return new Promise<string>((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onloadend = () => resolve(String(reader.result || ''));
-    reader.onerror = () => reject(new Error('Failed to read image'));
-    reader.readAsDataURL(blob);
-  });
-}
-
-function escapeHtml(raw: string): string {
-  return String(raw || '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
-}
-
-function loadImage(src: string): Promise<HTMLImageElement> {
-  return new Promise((resolve, reject) => {
-    const img = new Image();
-    img.crossOrigin = 'anonymous';
-    img.onload = () => resolve(img);
-    img.onerror = () => reject(new Error('Failed to load image'));
-    img.src = src;
-  });
-}
-
-/**
- * Applies a single tasteful, whisper-soft centered watermark onto standalone
- * product photos so they stay clear and elegant when zoomed while remaining branded.
- */
-async function bakeWatermarkOntoImage(imageUrl: string): Promise<string> {
-  const baseSrc = imageUrl.startsWith('data:') ? imageUrl : await urlToDataUrl(imageUrl);
-  const wmSrc = await urlToDataUrl(WATERMARK_SOFT_URL);
-  const [baseImg, wmImg] = await Promise.all([loadImage(baseSrc), loadImage(wmSrc)]);
-
-  const w = baseImg.naturalWidth || baseImg.width;
-  const h = baseImg.naturalHeight || baseImg.height;
-  const canvas = document.createElement('canvas');
-  canvas.width = w;
-  canvas.height = h;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return baseSrc;
-
-  ctx.drawImage(baseImg, 0, 0, w, h);
-
-  const wmRatio = (wmImg.naturalHeight || 1) / (wmImg.naturalWidth || 1);
-  const centerW = w * 0.42;
-  const centerH = centerW * wmRatio;
-  ctx.save();
-  ctx.translate(w / 2, h / 2);
-  ctx.rotate((-12 * Math.PI) / 180);
-  ctx.globalAlpha = 0.24;
-  ctx.drawImage(wmImg, -centerW / 2, -centerH / 2, centerW, centerH);
-  ctx.restore();
-
-  return canvas.toDataURL('image/png', 1.0);
-}
+const WM_QUICK_POSITIONS: Array<{
+  id: string;
+  labelBn: string;
+  labelEn: string;
+  x: number;
+  y: number;
+}> = [
+  { id: 'tl', labelBn: 'উপরে বামে', labelEn: 'Top Left', x: 26, y: 24 },
+  { id: 'tr', labelBn: 'উপরে ডানে', labelEn: 'Top Right', x: 74, y: 24 },
+  { id: 'c', labelBn: 'মাঝে', labelEn: 'Center', x: 50, y: 50 },
+  { id: 'bl', labelBn: 'নিচে বামে', labelEn: 'Bottom Left', x: 26, y: 76 },
+  { id: 'br', labelBn: 'নিচে ডানে', labelEn: 'Bottom Right', x: 74, y: 76 },
+];
 
 export const ProductCatalogTable: React.FC = () => {
   const { lang, t } = useI18n();
@@ -360,7 +293,21 @@ export const ProductCatalogTable: React.FC = () => {
   const [selectedVariants, setSelectedVariants] = useState<Record<string, string>>({});
   const [lightboxId, setLightboxId] = useState<string | null>(null);
   const [lightboxDims, setLightboxDims] = useState<{ w: number; h: number } | null>(null);
-  const [watermarkEnabled, setWatermarkEnabled] = useState<boolean>(true);
+  const [watermarkConfig, setWatermarkConfig] = useState<WatermarkConfig>(() =>
+    loadWatermarkConfig(),
+  );
+  const [wmPanelOpen, setWmPanelOpen] = useState(false);
+
+  const updateWatermark = (patch: Partial<WatermarkConfig>) => {
+    setWatermarkConfig((prev) => {
+      const next = { ...prev, ...patch };
+      saveWatermarkConfig(next);
+      return next;
+    });
+  };
+
+  const activeWatermarkSrc =
+    watermarkConfig.style === 'dark' ? LOGO_DARK_URL : WATERMARK_SOFT_URL;
 
   const cardRefs = useRef<Record<string, HTMLElement | null>>({});
 
@@ -722,172 +669,56 @@ export const ProductCatalogTable: React.FC = () => {
     }
   };
 
+  const toExportable = (row: EnrichedCatalogRow): ExportableCatalogItem => {
+    const picked = selectedVariants[row.id];
+    const variantText = picked
+      ? picked
+      : row.variants && row.variants.length > 0
+        ? row.variants.join(' · ')
+        : '';
+    return {
+      id: row.id,
+      displaySku: row.displaySku,
+      categoryLabel: lang === 'bn' ? row.categoryLabelBn : row.categoryLabelEn,
+      name: row.name,
+      price: row.price,
+      sizes: row.sizes,
+      colors: row.colors,
+      fabric: row.fabric,
+      features: row.features,
+      variantText,
+      resolvedImage: row.resolvedImage,
+    };
+  };
+
   /**
-   * Renders a crisp offscreen desktop-width HD editorial poster (fixed designer layout,
-   * never squished to phone width) for ANY category or single product card.
+   * Unified pure Canvas 2D export handler used by EVERY download/share button
+   * (single card, table row, lightbox, category, and full catalog).
    */
-  const exportStyledCatalogPng = async (params: {
+  const runUnifiedExport = async (params: {
     targetRows: EnrichedCatalogRow[];
-    subtitle: string;
+    subtitle?: string;
     fileName: string;
     preferShare: boolean;
     key: string;
   }) => {
     if (params.targetRows.length === 0) return;
     setDownloadingId(params.key);
-    let host: HTMLDivElement | null = null;
     try {
-      if (document.fonts?.ready) await document.fonts.ready;
-      const count = params.targetRows.length;
-      const cols = count === 1 ? 1 : count === 2 ? 2 : 3;
-      const widthPx = cols === 1 ? 560 : cols === 2 ? 900 : 1220;
+      const exportItems = params.targetRows.map(toExportable);
+      const opts = {
+        lang,
+        companyName,
+        companyPhone,
+        companyAddress,
+        watermark: watermarkConfig,
+        subtitle: params.subtitle,
+      };
+      const dataUrl =
+        exportItems.length === 1
+          ? await exportSingleProductCardPng(exportItems[0], opts)
+          : await exportCatalogSheetPng(exportItems, opts);
 
-      // Pre-convert images + official logo + soft watermark to data URLs so html2canvas renders razor sharp
-      const [logoDarkDataUrl, wmSoftDataUrl, prepared] = await Promise.all([
-        urlToDataUrl(LOGO_DARK_URL).catch(() => LOGO_DARK_URL),
-        watermarkEnabled && cols === 1
-          ? urlToDataUrl(WATERMARK_SOFT_URL).catch(() => WATERMARK_SOFT_URL)
-          : Promise.resolve(''),
-        Promise.all(
-          params.targetRows.map(async (r) => {
-            let src = '';
-            let aspect = 668 / 522;
-            if (r.resolvedImage) {
-              try {
-                src = r.resolvedImage.startsWith('data:')
-                  ? r.resolvedImage
-                  : await urlToDataUrl(r.resolvedImage);
-                aspect = await getNaturalAspect(src);
-              } catch {
-                src = r.resolvedImage;
-              }
-            }
-            return { ...r, dataSrc: src, aspect };
-          }),
-        ),
-      ]);
-
-      host = document.createElement('div');
-      host.style.position = 'relative';
-      host.style.overflow = 'hidden';
-      host.style.width = `${widthPx}px`;
-      host.style.background = '#FAF8F4';
-      host.style.padding = cols === 1 ? '34px 28px 28px' : '48px 36px 34px';
-      host.style.boxSizing = 'border-box';
-      host.style.fontFamily = "'Noto Sans Bengali', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif";
-      host.style.color = '#1A1916';
-
-      const wrapper = document.createElement('div');
-      wrapper.style.position = 'fixed';
-      wrapper.style.left = '-9999px';
-      wrapper.style.top = '0';
-      wrapper.appendChild(host);
-
-      const cardsHtml = prepared
-        .map((r) => {
-          const nearCard = isAspectNearCard(r.aspect);
-          const pickedVar = selectedVariants[r.id];
-          const varList = pickedVar ? pickedVar : r.variants?.join(' · ') || '';
-          const imageHtml = r.dataSrc
-            ? nearCard
-              ? `<img src="${r.dataSrc}" style="width:100%;height:100%;object-fit:cover;object-position:center;display:block;" alt="${escapeHtml(r.name)}" />`
-              : `<img src="${r.dataSrc}" style="max-width:100%;max-height:100%;width:auto;height:auto;object-fit:contain;display:block;" alt="${escapeHtml(r.name)}" />`
-            : `<img src="${logoDarkDataUrl}" style="width:55%;height:auto;opacity:0.7;display:block;" alt="${escapeHtml(companyName)}" />`;
-          return `
-          <div style="position:relative;z-index:2;background:#FFFFFF;border:1px solid #E5DDD0;border-radius:18px;overflow:hidden;display:flex;flex-direction:column;box-shadow:0 4px 16px rgba(20,19,17,0.04);">
-            <div style="position:relative;width:100%;aspect-ratio:668/522;background:#F3EFE8;overflow:hidden;display:flex;align-items:center;justify-content:center;">
-              ${imageHtml}
-              ${
-                cols === 1 && watermarkEnabled && wmSoftDataUrl && r.dataSrc
-                  ? `<img src="${wmSoftDataUrl}" alt="" style="position:absolute;z-index:2;left:50%;top:50%;width:42%;height:auto;transform:translate(-50%,-50%) rotate(-12deg);opacity:0.24;pointer-events:none;" />`
-                  : ''
-              }
-            </div>
-            <div style="padding:18px 20px 20px;display:flex;flex-direction:column;gap:10px;flex:1;">
-              <div>
-                <div style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;letter-spacing:0.08em;color:#7C756A;margin-bottom:4px;">
-                  ${escapeHtml(r.displaySku)} · ${escapeHtml(lang === 'bn' ? r.categoryLabelBn : r.categoryLabelEn)}
-                </div>
-                <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:12px;">
-                  <div style="font-size:17px;font-weight:700;color:#181715;line-height:1.3;">${escapeHtml(r.name)}</div>
-                  <div style="font-size:21px;font-weight:800;color:#144530;white-space:nowrap;">৳${escapeHtml(r.price)}</div>
-                </div>
-              </div>
-              <div style="border-top:1px solid #EFE9DF;padding-top:10px;display:flex;flex-direction:column;gap:5px;font-size:12.5px;color:#3E3A33;">
-                <div style="display:flex;justify-content:space-between;gap:12px;">
-                  <span style="color:#7C756A;">${lang === 'bn' ? 'সাইজ' : 'Sizes'}</span>
-                  <span style="font-weight:600;text-align:right;">${escapeHtml(r.sizes)}</span>
-                </div>
-                <div style="display:flex;justify-content:space-between;gap:12px;">
-                  <span style="color:#7C756A;">${lang === 'bn' ? 'কালার' : 'Color'}</span>
-                  <span style="font-weight:500;text-align:right;">${escapeHtml(r.colors)}</span>
-                </div>
-                ${
-                  varList
-                    ? `<div style="display:flex;justify-content:space-between;gap:12px;">
-                        <span style="color:#7C756A;">${lang === 'bn' ? 'ভেরিয়েন্ট' : 'Variants'}</span>
-                        <span style="font-weight:600;color:#144530;text-align:right;">${escapeHtml(varList)}</span>
-                      </div>`
-                    : ''
-                }
-                <div style="display:flex;justify-content:space-between;gap:12px;">
-                  <span style="color:#7C756A;">${lang === 'bn' ? 'ফেব্রিক' : 'Fabric'}</span>
-                  <span style="font-weight:500;text-align:right;">${escapeHtml(r.fabric)}</span>
-                </div>
-              </div>
-              <div style="font-size:12px;color:#635D54;line-height:1.55;margin-top:2px;">
-                ${escapeHtml(r.features)}
-              </div>
-            </div>
-          </div>
-        `;
-        })
-        .join('');
-
-      const cleanSubtitle = params.subtitle.trim();
-      host.innerHTML = `
-        <div style="position:relative;z-index:2;text-align:center;margin-bottom:${cols === 1 ? '22px' : '32px'};">
-          <img src="${logoDarkDataUrl}" alt="${escapeHtml(companyName)} — ${BRAND_SLOGAN}" style="height:${cols === 1 ? '88px' : '116px'};width:auto;margin:0 auto;display:block;" />
-          ${
-            cleanSubtitle
-              ? `<div style="margin-top:10px;display:flex;align-items:center;justify-content:center;gap:12px;font-size:11px;letter-spacing:0.18em;text-transform:uppercase;color:#6E675C;">
-                  <span style="display:inline-block;width:32px;height:1px;background:#D6CEC0;"></span>
-                  <span>${escapeHtml(cleanSubtitle)}</span>
-                  <span style="display:inline-block;width:32px;height:1px;background:#D6CEC0;"></span>
-                </div>`
-              : ''
-          }
-        </div>
-        <div style="position:relative;z-index:2;display:grid;grid-template-columns:repeat(${cols},minmax(0,1fr));gap:20px;align-items:stretch;">
-          ${cardsHtml}
-        </div>
-        <div style="position:relative;z-index:2;text-align:center;margin-top:${cols === 1 ? '18px' : '28px'};font-size:11.5px;color:#7C756A;">
-          ${companyPhone ? `${escapeHtml(companyPhone)} · ` : ''}${escapeHtml(companyAddress)}
-        </div>
-        ${
-          cols > 1 && watermarkEnabled
-            ? `<img src="${logoDarkDataUrl}" alt="" style="position:absolute;left:50%;top:54%;width:66%;height:auto;transform:translate(-50%,-50%) rotate(-14deg);opacity:0.08;pointer-events:none;z-index:3;" />`
-            : ''
-        }
-      `;
-
-      // Replace host reference so finally block removes the outer wrapper cleanly
-      document.body.appendChild(wrapper);
-      const captureNode = host;
-      host = wrapper;
-
-      await waitForImagesDecoded(captureNode);
-
-      const { default: html2canvas } = await import('html2canvas');
-      const canvas = await html2canvas(captureNode, {
-        scale: cols === 1 ? 2.6 : 2.1,
-        backgroundColor: '#FAF8F4',
-        useCORS: true,
-        allowTaint: false,
-        logging: false,
-      });
-
-      const dataUrl = canvas.toDataURL('image/png', 1.0);
       const result = await saveOrShareDataUrl({
         dataUrl,
         fileName: params.fileName,
@@ -907,9 +738,12 @@ export const ProductCatalogTable: React.FC = () => {
             : `Downloaded ${params.fileName}`,
       );
     } catch (err) {
-      showToast((err as Error)?.message || 'Export failed', { variant: 'error' });
+      showToast(
+        (err as Error)?.message ||
+          (lang === 'bn' ? 'ছবি তৈরি করা যায়নি' : 'Export failed'),
+        { variant: 'error' },
+      );
     } finally {
-      if (host && host.parentNode) host.parentNode.removeChild(host);
       setDownloadingId(null);
     }
   };
@@ -923,373 +757,13 @@ export const ProductCatalogTable: React.FC = () => {
       return;
     }
     const meta = CATEGORY_META[cat];
-    void exportStyledCatalogPng({
+    void runUnifiedExport({
       targetRows: list,
       subtitle: meta.collectionTitle,
       fileName: `SheVeils-${meta.fileSlug}-Catalog.png`,
       preferShare: false,
       key: `cat-${cat}`,
     });
-  };
-
-  const handleDownloadRawPhoto = async (
-    url: string,
-    fileName: string,
-    preferShare: boolean,
-    key: string,
-    applyWatermark = false,
-  ) => {
-    setDownloadingId(key);
-    try {
-      const dataUrl =
-        applyWatermark && watermarkEnabled
-          ? await bakeWatermarkOntoImage(url)
-          : await urlToDataUrl(url);
-      const mimeType =
-        applyWatermark && watermarkEnabled
-          ? 'image/png'
-          : url.toLowerCase().endsWith('.webp')
-            ? 'image/webp'
-            : url.toLowerCase().endsWith('.jpg') || url.toLowerCase().endsWith('.jpeg')
-              ? 'image/jpeg'
-              : 'image/png';
-      const result = await saveOrShareDataUrl({
-        dataUrl,
-        fileName,
-        mimeType,
-        shareTitle: fileName.replace(/\.[^.]+$/, ''),
-        preferShare,
-      });
-      triggerHaptic('success');
-      showToast(
-        result === 'shared'
-          ? lang === 'bn'
-            ? 'ওয়াটারমার্কযুক্ত HD ছবি শেয়ারের জন্য প্রস্তুত'
-            : 'Watermarked HD photo ready to share'
-          : lang === 'bn'
-            ? `${fileName} ডাউনলোড হয়েছে`
-            : `Downloaded ${fileName}`,
-      );
-    } catch {
-      showToast(lang === 'bn' ? 'ছবি ডাউনলোড করা যায়নি' : 'Failed to download image', {
-        variant: 'error',
-      });
-    } finally {
-      setDownloadingId(null);
-    }
-  };
-
-  const exportLightboxCardPng = async (
-    row: EnrichedCatalogRow,
-    preferShare: boolean,
-    key: string,
-  ) => {
-    if (!row.resolvedImage) return;
-    setDownloadingId(key);
-    try {
-      if (document.fonts?.ready) await document.fonts.ready;
-
-      const [photoSrc, wmSoftSrc] = await Promise.all([
-        row.resolvedImage.startsWith('data:')
-          ? Promise.resolve(row.resolvedImage)
-          : urlToDataUrl(row.resolvedImage).catch(() => row.resolvedImage!),
-        watermarkEnabled
-          ? urlToDataUrl(WATERMARK_SOFT_URL).catch(() => WATERMARK_SOFT_URL)
-          : Promise.resolve(''),
-      ]);
-
-      const [photoImg, wmImg] = await Promise.all([
-        loadImage(photoSrc),
-        wmSoftSrc ? loadImage(wmSoftSrc).catch(() => null) : Promise.resolve(null),
-      ]);
-
-      const natW = photoImg.naturalWidth || photoImg.width || 1336;
-      const natH = photoImg.naturalHeight || photoImg.height || 1040;
-
-      // Render directly at high native HD resolution (up to 2400px, zero html2canvas CSS blur)
-      const canvasW = Math.max(1440, Math.min(2400, Math.round(natW)));
-      const s = canvasW / 720;
-      const fontFamily =
-        "'Noto Sans Bengali', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
-      const monoFamily =
-        "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace";
-
-      const categoryLabel = lang === 'bn' ? row.categoryLabelBn : row.categoryLabelEn;
-      const sizeLabel = lang === 'bn' ? 'সাইজ:' : 'Sizes:';
-      const colorLabel = lang === 'bn' ? 'কালার:' : 'Color:';
-      const fabricLabel = lang === 'bn' ? 'ফেব্রিক:' : 'Fabric:';
-      const fileName = `${row.displaySku}-${row.name.replace(/\s+/g, '_')}.png`;
-
-      const measureCanvas = document.createElement('canvas');
-      const mctx = measureCanvas.getContext('2d');
-      if (!mctx) throw new Error('Canvas not supported');
-
-      const wrapPlainText = (
-        ctx: CanvasRenderingContext2D,
-        text: string,
-        maxWidth: number,
-        font: string,
-      ): string[] => {
-        ctx.font = font;
-        const clean = String(text || '').trim();
-        if (!clean) return [];
-        const words = clean.split(/\s+/);
-        const lines: string[] = [];
-        let current = '';
-        for (const word of words) {
-          const candidate = current ? `${current} ${word}` : word;
-          if (ctx.measureText(candidate).width <= maxWidth) {
-            current = candidate;
-          } else {
-            if (current) lines.push(current);
-            current = word;
-          }
-        }
-        if (current) lines.push(current);
-        return lines;
-      };
-
-      type SpecToken = { text: string; bold: boolean; color: string };
-      const buildSpecLines = (
-        ctx: CanvasRenderingContext2D,
-        segments: { label: string; value: string }[],
-        maxWidth: number,
-        fontSize: number,
-      ): SpecToken[][] => {
-        const regularFont = `400 ${fontSize}px ${fontFamily}`;
-        const boldFont = `700 ${fontSize}px ${fontFamily}`;
-        const tokens: SpecToken[] = [];
-
-        segments.forEach((seg, idx) => {
-          if (idx > 0) {
-            tokens.push({ text: ' · ', bold: false, color: '#9E9689' });
-          }
-          tokens.push({ text: `${seg.label} `, bold: true, color: '#1A1916' });
-          const valWords = String(seg.value || '').trim().split(/\s+/).filter(Boolean);
-          valWords.forEach((w, wi) => {
-            tokens.push({
-              text: wi < valWords.length - 1 ? `${w} ` : w,
-              bold: false,
-              color: '#5C564D',
-            });
-          });
-        });
-
-        const lines: SpecToken[][] = [];
-        let line: SpecToken[] = [];
-        let lineW = 0;
-
-        for (const tok of tokens) {
-          ctx.font = tok.bold ? boldFont : regularFont;
-          const tw = ctx.measureText(tok.text).width;
-          if (line.length > 0 && lineW + tw > maxWidth) {
-            lines.push(line);
-            const trimmed = tok.text.replace(/^\s*·?\s*/, '');
-            if (!trimmed) {
-              line = [];
-              lineW = 0;
-              continue;
-            }
-            const newTok = { ...tok, text: trimmed };
-            line = [newTok];
-            lineW = ctx.measureText(newTok.text).width;
-          } else {
-            line.push(tok);
-            lineW += tw;
-          }
-        }
-        if (line.length > 0) lines.push(line);
-        return lines;
-      };
-
-      const padX = Math.round(24 * s);
-      const innerW = canvasW - padX * 2;
-
-      // Header measurements
-      const skuFont = `600 ${Math.round(13 * s)}px ${monoFamily}`;
-      const nameFont = `700 ${Math.round(21 * s)}px ${fontFamily}`;
-      const priceFont = `800 ${Math.round(28 * s)}px ${fontFamily}`;
-      const priceText = `৳${row.price}`;
-      mctx.font = priceFont;
-      const priceW = mctx.measureText(priceText).width;
-      const nameMaxW = Math.max(200 * s, innerW - priceW - 20 * s);
-      const nameLines = wrapPlainText(mctx, row.name, nameMaxW, nameFont);
-      const nameLineH = Math.round(27 * s);
-      const skuLineH = Math.round(18 * s);
-      const headerPadY = Math.round(17 * s);
-      const headerH =
-        headerPadY * 2 + skuLineH + Math.round(3 * s) + nameLines.length * nameLineH;
-
-      // Full-bleed edge-to-edge photo (zero padding on any side)
-      const photoH = Math.round(canvasW * (natH / natW));
-
-      // Footer measurements (specs + optional variants + balanced description filling the button-row area)
-      const pickedVariant = selectedVariants[row.id];
-      const variantText = pickedVariant
-        ? pickedVariant
-        : row.variants && row.variants.length > 0
-          ? row.variants.join(' · ')
-          : '';
-      const specSegments: { label: string; value: string }[] = [
-        { label: sizeLabel, value: row.sizes },
-        { label: colorLabel, value: row.colors },
-        { label: fabricLabel, value: row.fabric },
-      ];
-      if (variantText) {
-        specSegments.push({
-          label: lang === 'bn' ? 'ভেরিয়েন্ট:' : 'Variants:',
-          value: variantText,
-        });
-      }
-
-      const specFontSize = Math.round(13.5 * s);
-      const specLines = buildSpecLines(mctx, specSegments, innerW, specFontSize);
-      const specLineH = Math.round(21 * s);
-
-      const descText = String(row.features || '').trim() || BRAND_SLOGAN;
-      const descFontSize = Math.round(13.5 * s);
-      const descFont = `400 ${descFontSize}px ${fontFamily}`;
-      const descLines = wrapPlainText(mctx, descText, innerW, descFont);
-      const descLineH = Math.round(21 * s);
-
-      const footerPadTop = Math.round(16 * s);
-      const footerPadBottom = Math.round(18 * s);
-      const dividerGapTop = Math.round(12 * s);
-      const dividerGapBottom = Math.round(12 * s);
-      // Guarantee generous balanced space matching the on-screen action button bar
-      const descBlockH = Math.max(Math.round(36 * s), descLines.length * descLineH);
-      const footerH =
-        footerPadTop +
-        specLines.length * specLineH +
-        dividerGapTop +
-        dividerGapBottom +
-        descBlockH +
-        footerPadBottom;
-
-      const totalH = headerH + photoH + footerH;
-      const canvas = document.createElement('canvas');
-      canvas.width = canvasW;
-      canvas.height = totalH;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) throw new Error('Canvas context unavailable');
-
-      ctx.imageSmoothingEnabled = true;
-      ctx.imageSmoothingQuality = 'high';
-
-      // White card base
-      ctx.fillStyle = '#FFFFFF';
-      ctx.fillRect(0, 0, canvasW, totalH);
-
-      // 1. Top Header
-      ctx.textBaseline = 'top';
-      ctx.fillStyle = '#7C756A';
-      ctx.font = skuFont;
-      ctx.fillText(`${row.displaySku} · ${categoryLabel}`, padX, headerPadY);
-
-      ctx.fillStyle = '#181715';
-      ctx.font = nameFont;
-      let ny = headerPadY + skuLineH + Math.round(3 * s);
-      for (const line of nameLines) {
-        ctx.fillText(line, padX, ny);
-        ny += nameLineH;
-      }
-
-      ctx.fillStyle = '#144530';
-      ctx.font = priceFont;
-      ctx.textAlign = 'right';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(priceText, canvasW - padX, headerH / 2);
-      ctx.textAlign = 'left';
-      ctx.textBaseline = 'top';
-
-      // Crisp 1px header hairline
-      ctx.fillStyle = '#E5DDD0';
-      ctx.fillRect(0, headerH - Math.max(1, Math.round(s)), canvasW, Math.max(1, Math.round(s)));
-
-      // 2. Full-bleed edge-to-edge HD Photo
-      ctx.drawImage(photoImg, 0, headerH, canvasW, photoH);
-
-      // Single soft centered watermark (only when enabled)
-      if (watermarkEnabled && wmImg) {
-        const wmRatio = (wmImg.naturalHeight || 1) / (wmImg.naturalWidth || 1);
-        const wmW = canvasW * 0.42;
-        const wmH = wmW * wmRatio;
-        ctx.save();
-        ctx.translate(canvasW / 2, headerH + photoH / 2);
-        ctx.rotate((-12 * Math.PI) / 180);
-        ctx.globalAlpha = 0.24;
-        ctx.drawImage(wmImg, -wmW / 2, -wmH / 2, wmW, wmH);
-        ctx.restore();
-      }
-
-      // 3. Bottom Footer
-      const footerTop = headerH + photoH;
-      ctx.fillStyle = '#FFFFFF';
-      ctx.fillRect(0, footerTop, canvasW, footerH);
-
-      // Crisp 1px footer hairline
-      ctx.fillStyle = '#E5DDD0';
-      ctx.fillRect(0, footerTop, canvasW, Math.max(1, Math.round(s)));
-
-      // Specs line (rich bold labels + muted values)
-      let sy = footerTop + footerPadTop;
-      const regularSpecFont = `400 ${specFontSize}px ${fontFamily}`;
-      const boldSpecFont = `700 ${specFontSize}px ${fontFamily}`;
-      for (const tokens of specLines) {
-        let sx = padX;
-        for (const tok of tokens) {
-          ctx.font = tok.bold ? boldSpecFont : regularSpecFont;
-          ctx.fillStyle = tok.color;
-          ctx.fillText(tok.text, sx, sy);
-          sx += ctx.measureText(tok.text).width;
-        }
-        sy += specLineH;
-      }
-
-      // Subtle inner divider matching the button-row separator in the modal
-      const divY = sy + dividerGapTop;
-      ctx.fillStyle = '#EFEAE0';
-      ctx.fillRect(padX, divY, innerW, Math.max(1, Math.round(s)));
-
-      // Description filling the button-row area
-      const descAreaTop = divY + dividerGapBottom;
-      const actualDescTextH = descLines.length * descLineH;
-      let dy = descAreaTop + Math.max(0, Math.round((descBlockH - actualDescTextH) / 2));
-      ctx.font = descFont;
-      ctx.fillStyle = '#4B463F';
-      for (const line of descLines) {
-        ctx.fillText(line, padX, dy);
-        dy += descLineH;
-      }
-
-      const dataUrl = canvas.toDataURL('image/png', 1.0);
-      const result = await saveOrShareDataUrl({
-        dataUrl,
-        fileName,
-        mimeType: 'image/png',
-        shareTitle: fileName.replace(/\.png$/i, ''),
-        preferShare,
-      });
-
-      triggerHaptic('success');
-      showToast(
-        result === 'shared'
-          ? lang === 'bn'
-            ? 'ডিজাইনসহ HD ছবি শেয়ারের জন্য প্রস্তুত'
-            : 'Framed HD photo ready to share'
-          : lang === 'bn'
-            ? `${fileName} ডাউনলোড হয়েছে`
-            : `Downloaded ${fileName}`,
-      );
-    } catch (err) {
-      showToast(
-        (err as Error)?.message ||
-          (lang === 'bn' ? 'ছবি ডাউনলোড করা যায়নি' : 'Failed to download image'),
-        { variant: 'error' },
-      );
-    } finally {
-      setDownloadingId(null);
-    }
   };
 
   const openCreateModal = () => {
@@ -1561,123 +1035,316 @@ export const ProductCatalogTable: React.FC = () => {
           </div>
         </div>
 
-        {/* Dedicated 1-Tap Category Download Strip */}
-        <div
-          data-no-swipe="true"
-          className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pt-0.5"
-        >
-          <button
-            type="button"
-            disabled={downloadingId !== null}
-            onClick={() => handleDownloadCategory('all')}
-            className="h-8 px-3 rounded-xl bg-[#144530] hover:bg-[#0f3625] text-white text-[11px] font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
-          >
-            {downloadingId === 'cat-all' ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-            ) : (
-              <Download className="w-3.5 h-3.5" />
-            )}
-            <span>{lang === 'bn' ? 'সবগুলো একসাথে' : 'All Catalog PNG'}</span>
-          </button>
+        {/* Clean Action Bar: Downloads | Watermark Controls | Copy | Add (no cramped overflow on installed apps) */}
+        <div className="space-y-2 pt-0.5">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              disabled={downloadingId !== null}
+              onClick={() => handleDownloadCategory('all')}
+              className="h-9 px-3 rounded-xl bg-[#144530] hover:bg-[#0f3625] text-white text-[11.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+            >
+              {downloadingId === 'cat-all' ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Download className="w-3.5 h-3.5" />
+              )}
+              <span>{lang === 'bn' ? 'সবগুলো ডাউনলোড' : 'Download All'}</span>
+            </button>
 
-          {(['niqab', 'hijab', 'abaya'] as CategoryKey[]).map((cat) => {
-            if (categoryCounts[cat] === 0) return null;
-            const meta = CATEGORY_META[cat];
-            const busy = downloadingId === `cat-${cat}`;
-            return (
+            {(['niqab', 'hijab', 'abaya'] as CategoryKey[]).map((cat) => {
+              if (categoryCounts[cat] === 0) return null;
+              const meta = CATEGORY_META[cat];
+              const busy = downloadingId === `cat-${cat}`;
+              return (
+                <button
+                  key={cat}
+                  type="button"
+                  disabled={downloadingId !== null}
+                  onClick={() => handleDownloadCategory(cat)}
+                  className="h-9 px-2.5 rounded-xl border border-[#144530]/25 bg-[#144530]/8 hover:bg-[#144530]/14 text-[#144530] dark:text-emerald-300 dark:border-emerald-500/30 dark:bg-emerald-500/10 text-[11.5px] font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 whitespace-nowrap tabular-nums"
+                >
+                  {busy ? (
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                  ) : (
+                    <Download className="w-3 h-3" />
+                  )}
+                  <span>
+                    {lang === 'bn'
+                      ? `${meta.bn} (${categoryCounts[cat]})`
+                      : `${meta.en} (${categoryCounts[cat]})`}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
               <button
-                key={cat}
                 type="button"
-                disabled={downloadingId !== null}
-                onClick={() => handleDownloadCategory(cat)}
-                className="h-8 px-2.5 rounded-xl border border-[#144530]/25 bg-[#144530]/8 hover:bg-[#144530]/14 text-[#144530] dark:text-emerald-300 dark:border-emerald-500/30 dark:bg-emerald-500/10 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
+                onClick={() => {
+                  triggerHaptic('light');
+                  updateWatermark({ enabled: !watermarkConfig.enabled });
+                }}
+                className={`h-8 px-2.5 rounded-xl border text-[11px] font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
+                  watermarkConfig.enabled
+                    ? 'border-[#144530]/35 bg-[#144530]/10 text-[#144530] dark:border-emerald-500/35 dark:bg-emerald-500/12 dark:text-emerald-300'
+                    : 'border-[var(--border)] bg-[var(--surface-2)] text-[var(--text-soft)]'
+                }`}
               >
-                {busy ? (
-                  <Loader2 className="w-3 h-3 animate-spin" />
-                ) : (
-                  <Download className="w-3 h-3" />
-                )}
+                <span
+                  className={`w-2 h-2 rounded-full ${
+                    watermarkConfig.enabled ? 'bg-[#144530] dark:bg-emerald-400' : 'bg-[var(--text-muted)]'
+                  }`}
+                />
                 <span>
-                  {lang === 'bn'
-                    ? `${meta.bn} (${categoryCounts[cat]})`
-                    : `${meta.en} (${categoryCounts[cat]})`}
+                  {watermarkConfig.enabled
+                    ? lang === 'bn'
+                      ? 'ওয়াটারমার্ক চালু'
+                      : 'Watermark On'
+                    : lang === 'bn'
+                      ? 'ওয়াটারমার্ক বন্ধ'
+                      : 'Watermark Off'}
                 </span>
               </button>
-            );
-          })}
 
-          <button
-            type="button"
-            onClick={() => setWatermarkEnabled((v) => !v)}
-            className={`h-8 px-2.5 rounded-xl border text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 ${
-              watermarkEnabled
-                ? 'border-[#144530]/35 bg-[#144530]/10 text-[#144530] dark:border-emerald-500/35 dark:bg-emerald-500/12 dark:text-emerald-300'
-                : 'border-[var(--border-subtle)] bg-[var(--surface-2)] text-[var(--text-soft)]'
-            }`}
-          >
-            <Check className={`w-3 h-3 ${watermarkEnabled ? 'opacity-100' : 'opacity-30'}`} />
-            <span>
-              {watermarkEnabled
-                ? lang === 'bn'
-                  ? 'ওয়াটারমার্ক চালু'
-                  : 'Watermark On'
-                : lang === 'bn'
-                  ? 'ওয়াটারমার্ক বন্ধ'
-                  : 'Watermark Off'}
-            </span>
-          </button>
+              <button
+                type="button"
+                onClick={() => {
+                  triggerHaptic('light');
+                  setWmPanelOpen((v) => !v);
+                }}
+                aria-expanded={wmPanelOpen}
+                className={`h-8 px-2.5 rounded-xl border text-[11px] font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
+                  wmPanelOpen
+                    ? 'border-[var(--primary)] bg-[var(--primary)]/12 text-[var(--primary)]'
+                    : 'border-[var(--border)] bg-[var(--surface-2)] text-[var(--text)]'
+                }`}
+              >
+                <SlidersHorizontal className="w-3 h-3" />
+                <span>{lang === 'bn' ? 'সেটিংস' : 'Adjust'}</span>
+              </button>
 
-          <button
-            type="button"
-            disabled={downloadingId !== null}
-            onClick={() =>
-              void handleDownloadRawPhoto(
-                ATTACHED_CATALOG_IMAGE,
-                'SheVeils-Original-2K-Catalog.png',
-                false,
-                'original',
-                true,
-              )
-            }
-            className="h-8 px-2.5 rounded-xl glass-sub text-[var(--text)] text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
-          >
-            {downloadingId === 'original' ? (
-              <Loader2 className="w-3 h-3 animate-spin" />
-            ) : (
-              <Download className="w-3 h-3 text-[var(--primary)]" />
+              <button
+                type="button"
+                onClick={handleCopyAll}
+                className="h-8 px-2.5 rounded-xl border border-[var(--border)] bg-[var(--surface-2)] text-[var(--text)] text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+              >
+                <Copy className="w-3 h-3 text-[var(--primary)]" />
+                <span>{lang === 'bn' ? 'টেক্সট কপি' : 'Copy Text'}</span>
+              </button>
+            </div>
+
+            {isOwner && (
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={openCreateModal}
+                  className="h-8 px-3 rounded-xl bg-[var(--primary)] text-white text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>{lang === 'bn' ? 'নতুন যোগ' : 'Add'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleResetDefault}
+                  disabled={saving}
+                  title={lang === 'bn' ? 'ডিফল্ট তালিকা ফিরিয়ে আনুন' : 'Reset to default'}
+                  aria-label={lang === 'bn' ? 'ডিফল্ট তালিকা ফিরিয়ে আনুন' : 'Reset to default'}
+                  className="h-8 w-8 rounded-xl border border-[var(--border)] bg-[var(--surface-2)] text-[var(--text-soft)] hover:text-[var(--text)] inline-flex items-center justify-center cursor-pointer disabled:opacity-50 shrink-0"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                </button>
+              </div>
             )}
-            <span>{lang === 'bn' ? 'মূল ২K' : 'Original 2K'}</span>
-          </button>
+          </div>
 
-          <button
-            type="button"
-            onClick={handleCopyAll}
-            className="h-8 px-2.5 rounded-xl glass-sub text-[var(--text)] text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
-          >
-            <Copy className="w-3 h-3 text-[var(--primary)]" />
-            <span>{lang === 'bn' ? 'টেক্সট কপি' : 'Copy Text'}</span>
-          </button>
+          {/* Interactive Watermark Studio Panel */}
+          {wmPanelOpen && (
+            <div className="mt-2 p-3.5 rounded-2xl bg-[var(--surface-2)] border border-[var(--border)] space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="text-xs font-bold text-[var(--text)]">
+                    {lang === 'bn' ? 'ওয়াটারমার্ক কন্ট্রোল' : 'Watermark Controls'}
+                  </div>
+                  <div className="text-[10.5px] text-[var(--text-soft)] mt-0.5">
+                    {lang === 'bn'
+                      ? 'প্রিভিউ ও সব ডাউনলোডে একই সাথে কাজ করবে'
+                      : 'Applies live to previews and all exported images'}
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => updateWatermark({ style: 'soft-white' })}
+                    className={`h-7 px-2.5 rounded-lg text-[11px] font-semibold border cursor-pointer ${
+                      watermarkConfig.style === 'soft-white'
+                        ? 'bg-[#144530] text-white border-[#144530]'
+                        : 'bg-[var(--surface)] text-[var(--text-soft)] border-[var(--border)]'
+                    }`}
+                  >
+                    {lang === 'bn' ? 'সাদা' : 'Light'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => updateWatermark({ style: 'dark' })}
+                    className={`h-7 px-2.5 rounded-lg text-[11px] font-semibold border cursor-pointer ${
+                      watermarkConfig.style === 'dark'
+                        ? 'bg-[#144530] text-white border-[#144530]'
+                        : 'bg-[var(--surface)] text-[var(--text-soft)] border-[var(--border)]'
+                    }`}
+                  >
+                    {lang === 'bn' ? 'ডার্ক' : 'Dark'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      triggerHaptic('light');
+                      updateWatermark({ ...DEFAULT_WATERMARK_CONFIG });
+                    }}
+                    className="h-7 px-2.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[var(--text-soft)] hover:text-[var(--text)] text-[11px] font-semibold cursor-pointer"
+                  >
+                    {lang === 'bn' ? 'রিসেট' : 'Reset'}
+                  </button>
+                </div>
+              </div>
 
-          {isOwner && (
-            <>
-              <button
-                type="button"
-                onClick={openCreateModal}
-                className="h-8 px-2.5 rounded-xl bg-[var(--primary)] text-white text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 ml-auto"
+              <div
+                className={`grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-2.5 transition-opacity ${
+                  watermarkConfig.enabled ? 'opacity-100' : 'opacity-45 pointer-events-none'
+                }`}
               >
-                <Plus className="w-3.5 h-3.5" />
-                <span>{lang === 'bn' ? 'নতুন' : 'Add'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={handleResetDefault}
-                disabled={saving}
-                title={lang === 'bn' ? 'ডিফল্ট তালিকা ফিরিয়ে আনুন' : 'Reset to default'}
-                className="h-8 w-8 rounded-xl glass-sub text-[var(--text-soft)] hover:text-[var(--text)] inline-flex items-center justify-center cursor-pointer disabled:opacity-50 shrink-0"
+                <label className="space-y-1">
+                  <div className="flex items-center justify-between text-[11px] font-semibold text-[var(--text)]">
+                    <span>{lang === 'bn' ? 'স্পষ্টতা (কম–বেশি)' : 'Opacity'}</span>
+                    <span className="tabular-nums text-[var(--primary)]">
+                      {Math.round(watermarkConfig.opacity * 100)}%
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={5}
+                    max={65}
+                    step={1}
+                    value={Math.round(watermarkConfig.opacity * 100)}
+                    onChange={(e) => updateWatermark({ opacity: Number(e.target.value) / 100 })}
+                    className="w-full accent-[#144530] cursor-pointer"
+                  />
+                </label>
+
+                <label className="space-y-1">
+                  <div className="flex items-center justify-between text-[11px] font-semibold text-[var(--text)]">
+                    <span>{lang === 'bn' ? 'সাইজ (ছোট–বড়)' : 'Size'}</span>
+                    <span className="tabular-nums text-[var(--primary)]">
+                      {Math.round(watermarkConfig.scale * 100)}%
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={18}
+                    max={65}
+                    step={1}
+                    value={Math.round(watermarkConfig.scale * 100)}
+                    onChange={(e) => updateWatermark({ scale: Number(e.target.value) / 100 })}
+                    className="w-full accent-[#144530] cursor-pointer"
+                  />
+                </label>
+
+                <label className="space-y-1">
+                  <div className="flex items-center justify-between text-[11px] font-semibold text-[var(--text)]">
+                    <span>{lang === 'bn' ? 'বাম–ডান অবস্থান (X)' : 'Left–Right (X)'}</span>
+                    <span className="tabular-nums text-[var(--primary)]">
+                      {Math.round(watermarkConfig.x)}%
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={10}
+                    max={90}
+                    step={1}
+                    value={Math.round(watermarkConfig.x)}
+                    onChange={(e) => updateWatermark({ x: Number(e.target.value) })}
+                    className="w-full accent-[#144530] cursor-pointer"
+                  />
+                </label>
+
+                <label className="space-y-1">
+                  <div className="flex items-center justify-between text-[11px] font-semibold text-[var(--text)]">
+                    <span>{lang === 'bn' ? 'উপর–নিচ অবস্থান (Y)' : 'Up–Down (Y)'}</span>
+                    <span className="tabular-nums text-[var(--primary)]">
+                      {Math.round(watermarkConfig.y)}%
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={10}
+                    max={90}
+                    step={1}
+                    value={Math.round(watermarkConfig.y)}
+                    onChange={(e) => updateWatermark({ y: Number(e.target.value) })}
+                    className="w-full accent-[#144530] cursor-pointer"
+                  />
+                </label>
+
+                <label className="space-y-1 sm:col-span-2">
+                  <div className="flex items-center justify-between text-[11px] font-semibold text-[var(--text)]">
+                    <span>{lang === 'bn' ? 'বাঁকানো কোণ (Rotation)' : 'Rotation'}</span>
+                    <span className="tabular-nums text-[var(--primary)]">
+                      {watermarkConfig.angle}°
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={-25}
+                    max={25}
+                    step={1}
+                    value={watermarkConfig.angle}
+                    onChange={(e) => updateWatermark({ angle: Number(e.target.value) })}
+                    className="w-full accent-[#144530] cursor-pointer"
+                  />
+                </label>
+              </div>
+
+              <div
+                className={`flex flex-wrap items-center gap-1.5 ${
+                  watermarkConfig.enabled ? '' : 'opacity-45 pointer-events-none'
+                }`}
               >
-                <RotateCcw className="w-3.5 h-3.5" />
-              </button>
-            </>
+                <span className="text-[10.5px] font-semibold text-[var(--text-soft)] mr-1">
+                  {lang === 'bn' ? 'দ্রুত অবস্থান:' : 'Quick position:'}
+                </span>
+                {WM_QUICK_POSITIONS.map((pos) => {
+                  const active =
+                    Math.abs(watermarkConfig.x - pos.x) <= 2 &&
+                    Math.abs(watermarkConfig.y - pos.y) <= 2;
+                  return (
+                    <button
+                      key={pos.id}
+                      type="button"
+                      onClick={() => updateWatermark({ x: pos.x, y: pos.y })}
+                      className={`h-7 px-2.5 rounded-lg text-[10.5px] font-semibold border cursor-pointer whitespace-nowrap ${
+                        active
+                          ? 'bg-[#144530] text-white border-[#144530]'
+                          : 'bg-[var(--surface)] text-[var(--text)] border-[var(--border)] hover:border-[#144530]/40'
+                      }`}
+                    >
+                      {lang === 'bn' ? pos.labelBn : pos.labelEn}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <p className="text-[10.5px] text-[var(--text-soft)] leading-relaxed m-0">
+                {watermarkConfig.enabled
+                  ? lang === 'bn'
+                    ? 'উপরের স্লাইডার সরিয়ে ওয়াটারমার্কের স্পষ্টতা, সাইজ ও অবস্থান সরাসরি ছবির ওপর দেখে নিতে পারবেন।'
+                    : 'Drag sliders above to preview opacity, size, and position directly on product photos.'
+                  : lang === 'bn'
+                    ? 'অ্যাপের ওয়াটারমার্ক সম্পূর্ণ বন্ধ আছে—ডাউনলোড ও প্রিভিউয়ে যুক্ত হবে না। (আগে থেকে ছবির ভেতরে থাকা ছোট দাগ শুধু "HD আপলোড" দিয়ে নতুন পরিষ্কার ছবি দিলে যাবে।)'
+                    : 'App watermark is completely off for previews and exports. (Tiny marks baked into original source photos can only be removed by uploading a clean photo via HD Upload.)'}
+              </p>
+            </div>
           )}
         </div>
       </div>
@@ -1707,20 +1374,31 @@ export const ProductCatalogTable: React.FC = () => {
             </div>
           ) : (
             <div
-              className={`grid gap-5 items-stretch ${
+              className={`grid gap-4 sm:gap-5 items-stretch ${
                 filteredRows.length === 1
                   ? 'grid-cols-1 max-w-md mx-auto'
                   : filteredRows.length === 2
-                    ? 'grid-cols-1 sm:grid-cols-2 max-w-3xl mx-auto'
-                    : 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3'
+                    ? 'grid-cols-1 sm:grid-cols-2 max-w-4xl mx-auto'
+                    : filteredRows.length === 4
+                      ? 'grid-cols-1 sm:grid-cols-2'
+                      : filteredRows.length === 5
+                        ? 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-6'
+                        : 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3'
               }`}
             >
-              {filteredRows.map((row) => {
+              {filteredRows.map((row, idx) => {
                 const isCopied = copiedId === row.id;
                 const isUploading = uploadingId === row.id;
                 const isLowRes = Boolean(lowResIds[row.id]);
                 const busyDownload = downloadingId === `dl-${row.id}`;
                 const busyShare = downloadingId === `sh-${row.id}`;
+                const bentoSpanCls =
+                  filteredRows.length === 5
+                    ? idx < 3
+                      ? 'lg:col-span-2'
+                      : 'lg:col-span-3'
+                    : '';
+                const isWideBento = filteredRows.length === 5 && idx >= 3;
 
                 return (
                   <article
@@ -1728,9 +1406,9 @@ export const ProductCatalogTable: React.FC = () => {
                     ref={(el) => {
                       cardRefs.current[row.id] = el;
                     }}
-                    className="group rounded-2xl bg-white border border-[#E5DDD0] overflow-hidden flex flex-col transition-transform duration-200 ease-out hover:-translate-y-0.5 shadow-[0_3px_14px_rgba(20,19,17,0.04)]"
+                    className={`group rounded-2xl bg-white border border-[#DFD5C3] overflow-hidden flex flex-col transition-transform duration-200 ease-out hover:-translate-y-0.5 shadow-[0_4px_18px_rgba(20,32,26,0.06)] ${bentoSpanCls}`}
                   >
-                    {/* Native Aspect Ratio HD Photo Stage */}
+                    {/* Crisp Uncropped 1:1 Square / Balanced Hero Photo Stage (ZERO slicing) */}
                     <div
                       onClick={() => {
                         if (row.resolvedImage) {
@@ -1738,54 +1416,35 @@ export const ProductCatalogTable: React.FC = () => {
                           setLightboxId(row.id);
                         }
                       }}
-                      className={`relative w-full aspect-[668/522] bg-[#F3EFE8] overflow-hidden flex items-center justify-center ${
-                        row.resolvedImage ? 'cursor-zoom-in' : ''
-                      }`}
+                      className={`relative w-full bg-[#FAF8F4] overflow-hidden flex items-center justify-center ${
+                        isWideBento ? 'aspect-[4/3]' : 'aspect-square'
+                      } ${row.resolvedImage ? 'cursor-zoom-in' : ''}`}
                     >
                       {row.resolvedImage ? (
-                        (() => {
-                          const nearCard = isAspectNearCard(aspectById[row.id]);
-                          return (
-                            <>
-                              {!nearCard && (
-                                <img
-                                  src={row.resolvedImage}
-                                  alt=""
-                                  aria-hidden="true"
-                                  className="absolute inset-0 w-full h-full object-cover blur-xl scale-115 opacity-35 pointer-events-none select-none"
-                                />
-                              )}
-                              <img
-                                src={row.resolvedImage}
-                                crossOrigin="anonymous"
-                                referrerPolicy="no-referrer"
-                                alt={row.name}
-                                onLoad={(e) => {
-                                  const img = e.currentTarget;
-                                  const nw = img.naturalWidth;
-                                  const nh = img.naturalHeight;
-                                  const low = nw > 0 && nw < 450;
-                                  setLowResIds((prev) =>
-                                    prev[row.id] === low ? prev : { ...prev, [row.id]: low },
-                                  );
-                                  if (nw > 0 && nh > 0) {
-                                    const r = nw / nh;
-                                    setAspectById((prev) =>
-                                      prev[row.id] && Math.abs(prev[row.id] - r) < 0.01
-                                        ? prev
-                                        : { ...prev, [row.id]: r },
-                                    );
-                                  }
-                                }}
-                                className={
-                                  nearCard
-                                    ? 'relative z-[1] w-full h-full object-cover object-center transition-transform duration-300 ease-out group-hover:scale-[1.02]'
-                                    : 'relative z-[1] max-w-full max-h-full w-auto h-auto object-contain transition-transform duration-300 ease-out group-hover:scale-[1.02]'
-                                }
-                              />
-                            </>
-                          );
-                        })()
+                        <img
+                          src={row.resolvedImage}
+                          crossOrigin="anonymous"
+                          referrerPolicy="no-referrer"
+                          alt={row.name}
+                          onLoad={(e) => {
+                            const img = e.currentTarget;
+                            const nw = img.naturalWidth;
+                            const nh = img.naturalHeight;
+                            const low = nw > 0 && nw < 450;
+                            setLowResIds((prev) =>
+                              prev[row.id] === low ? prev : { ...prev, [row.id]: low },
+                            );
+                            if (nw > 0 && nh > 0) {
+                              const r = nw / nh;
+                              setAspectById((prev) =>
+                                prev[row.id] && Math.abs(prev[row.id] - r) < 0.01
+                                  ? prev
+                                  : { ...prev, [row.id]: r },
+                              );
+                            }
+                          }}
+                          className="relative z-[1] w-full h-full object-contain object-center transition-transform duration-300 ease-out group-hover:scale-[1.015]"
+                        />
                       ) : (
                         <div className="w-full h-full flex flex-col items-center justify-center p-5 text-center space-y-1 bg-gradient-to-br from-[#F6F2EA] to-[#ECE6DA]">
                           <img
@@ -1795,6 +1454,22 @@ export const ProductCatalogTable: React.FC = () => {
                           />
                           <div className="text-[11px] font-mono text-[#7A7367]">{row.displaySku}</div>
                         </div>
+                      )}
+
+                      {row.resolvedImage && watermarkConfig.enabled && (
+                        <img
+                          src={activeWatermarkSrc}
+                          alt=""
+                          aria-hidden="true"
+                          style={{
+                            left: `${watermarkConfig.x}%`,
+                            top: `${watermarkConfig.y}%`,
+                            width: `${watermarkConfig.scale * 100}%`,
+                            opacity: watermarkConfig.opacity,
+                            transform: `translate(-50%, -50%) rotate(${watermarkConfig.angle}deg)`,
+                          }}
+                          className="absolute z-[2] h-auto pointer-events-none select-none"
+                        />
                       )}
 
                       {row.resolvedImage && (
@@ -1959,7 +1634,7 @@ export const ProductCatalogTable: React.FC = () => {
                           type="button"
                           disabled={downloadingId !== null}
                           onClick={() =>
-                            void exportStyledCatalogPng({
+                            void runUnifiedExport({
                               targetRows: [row],
                               subtitle: `${row.displaySku} · ${row.categoryLabelEn}`,
                               fileName: `${row.displaySku}-${row.name.replace(/\s+/g, '_')}.png`,
@@ -1981,7 +1656,7 @@ export const ProductCatalogTable: React.FC = () => {
                           type="button"
                           disabled={downloadingId !== null}
                           onClick={() =>
-                            void exportStyledCatalogPng({
+                            void runUnifiedExport({
                               targetRows: [row],
                               subtitle: `${row.displaySku} · ${row.categoryLabelEn}`,
                               fileName: `${row.displaySku}-${row.name.replace(/\s+/g, '_')}.png`,
@@ -2081,14 +1756,14 @@ export const ProductCatalogTable: React.FC = () => {
                             <button
                               type="button"
                               onClick={() => row.resolvedImage && setLightboxId(row.id)}
-                              className="w-12 aspect-[668/522] rounded-lg overflow-hidden bg-[var(--surface-2)] border border-[var(--border-subtle)] shrink-0 cursor-zoom-in"
+                              className="w-12 h-12 rounded-lg overflow-hidden bg-white border border-[var(--border-subtle)] shrink-0 cursor-zoom-in flex items-center justify-center"
                             >
                               {row.resolvedImage ? (
                                 <img
                                   src={row.resolvedImage}
                                   referrerPolicy="no-referrer"
                                   alt={row.name}
-                                  className="w-full h-full object-cover"
+                                  className="w-full h-full object-contain"
                                 />
                               ) : (
                                 <span className="w-full h-full flex items-center justify-center text-[9px] text-[var(--text-soft)]">
@@ -2137,7 +1812,7 @@ export const ProductCatalogTable: React.FC = () => {
                               type="button"
                               disabled={downloadingId !== null}
                               onClick={() =>
-                                void exportStyledCatalogPng({
+                                void runUnifiedExport({
                                   targetRows: [row],
                                   subtitle: `${row.displaySku} · ${row.categoryLabelEn}`,
                                   fileName: `${row.displaySku}-${row.name.replace(/\s+/g, '_')}.png`,
@@ -2274,12 +1949,19 @@ export const ProductCatalogTable: React.FC = () => {
                   }}
                   className="w-full h-auto max-h-[64dvh] object-contain block"
                 />
-                {watermarkEnabled && (
+                {watermarkConfig.enabled && (
                   <img
-                    src={WATERMARK_SOFT_URL}
+                    src={activeWatermarkSrc}
                     alt=""
                     aria-hidden="true"
-                    className="absolute left-1/2 top-1/2 w-[42%] h-auto -translate-x-1/2 -translate-y-1/2 -rotate-12 opacity-25 pointer-events-none select-none"
+                    style={{
+                      left: `${watermarkConfig.x}%`,
+                      top: `${watermarkConfig.y}%`,
+                      width: `${watermarkConfig.scale * 100}%`,
+                      opacity: watermarkConfig.opacity,
+                      transform: `translate(-50%, -50%) rotate(${watermarkConfig.angle}deg)`,
+                    }}
+                    className="absolute h-auto pointer-events-none select-none"
                   />
                 )}
               </div>
@@ -2371,7 +2053,12 @@ export const ProductCatalogTable: React.FC = () => {
                   type="button"
                   disabled={downloadingId !== null}
                   onClick={() =>
-                    void exportLightboxCardPng(lightboxRow, false, `lb-dl-${lightboxRow.id}`)
+                    void runUnifiedExport({
+                      targetRows: [lightboxRow],
+                      fileName: `${lightboxRow.displaySku}-${lightboxRow.name.replace(/\s+/g, '_')}.png`,
+                      preferShare: false,
+                      key: `lb-dl-${lightboxRow.id}`,
+                    })
                   }
                   className="flex-1 min-w-[130px] h-9 px-3 rounded-xl bg-[#144530] hover:bg-[#0f3625] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
                 >
@@ -2386,7 +2073,12 @@ export const ProductCatalogTable: React.FC = () => {
                   type="button"
                   disabled={downloadingId !== null}
                   onClick={() =>
-                    void exportLightboxCardPng(lightboxRow, true, `lb-sh-${lightboxRow.id}`)
+                    void runUnifiedExport({
+                      targetRows: [lightboxRow],
+                      fileName: `${lightboxRow.displaySku}-${lightboxRow.name.replace(/\s+/g, '_')}.png`,
+                      preferShare: true,
+                      key: `lb-sh-${lightboxRow.id}`,
+                    })
                   }
                   className="h-9 px-3 rounded-xl bg-[#E9F1ED] hover:bg-[#D9E7DF] text-[#144530] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                 >

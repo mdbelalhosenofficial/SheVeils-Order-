@@ -55,6 +55,7 @@ import {
   syncScheduledShiftAlerts,
 } from '@/lib/dutyNotification';
 import { SyncStatusModal } from './SyncStatusModal';
+import { NotificationPermissionPrompt } from './NotificationPermissionPrompt';
 
 interface DutyAlertState {
   title: string;
@@ -848,6 +849,8 @@ export const Layout: React.FC = () => {
           }}
         />
       )}
+
+      <NotificationPermissionPrompt />
     </div>
   );
 };

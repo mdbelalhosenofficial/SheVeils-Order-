@@ -41,6 +41,7 @@ import {
 } from '@/components/AnalyticsDrilldownModal';
 import { OrderDetailModal } from '@/components/OrderDetailModal';
 import { ExpenseManagerPanel } from '@/components/ExpenseManagerPanel';
+import { CustomerDistrictAnalytics } from '@/components/CustomerDistrictAnalytics';
 import type { Order } from '@/types';
 
 type PeriodKind = 'today' | 'week' | 'month' | 'year' | 'all' | 'custom';
@@ -932,6 +933,14 @@ export const AnalyticsPage: React.FC = () => {
           )}
         </>
       )}
+
+      {/* District Sales, Customer Extremes, Cancelled & Repeat Customers Pie Charts */}
+      <CustomerDistrictAnalytics
+        orders={rangedOrders}
+        lang={lang}
+        periodLabel={periodLabel}
+        onOpenOrder={(ord) => setDetailOrder(ord)}
+      />
 
       {/* Authorized Profit & Loss Section */}
       {canViewProfit && (

@@ -107,21 +107,31 @@ export const LoginPage: React.FC = () => {
       {/* Clean Login Card */}
       <div className="w-full max-w-sm bg-[var(--surface)] border border-[var(--border)] rounded-3xl p-6 sm:p-7 shadow-sm">
         <div className="flex flex-col items-center text-center mb-6">
-          <div className="w-20 h-20 rounded-2xl overflow-hidden bg-black border border-[var(--border)] mb-3">
-            <img
-              src={logoSrc}
-              alt="SheVeils"
-              onError={(e) => {
-                const img = e.currentTarget as HTMLImageElement;
-                if (!img.src.endsWith('/brand-logo.png')) img.src = '/brand-logo.png';
-              }}
-              className="w-full h-full object-cover"
-            />
-          </div>
-          <h1 className="text-3xl font-extrabold tracking-tight">
-            <span className="text-[var(--primary)]">She</span>Veils
-          </h1>
-          <p className="text-xs font-medium text-[var(--text-soft)] mt-1">
+          {getMediaUrl(settings?.company?.logo_path) ? (
+            <div className="w-16 h-16 rounded-full overflow-hidden bg-[var(--surface-2)] border border-[var(--border)] mb-3">
+              <img
+                src={logoSrc}
+                alt={settings?.company?.name || 'SheVeils'}
+                onError={(e) => {
+                  const img = e.currentTarget as HTMLImageElement;
+                  if (!img.src.endsWith('/brand-logo.png')) img.src = '/brand-logo.png';
+                }}
+                className="w-full h-full object-cover"
+              />
+            </div>
+          ) : null}
+          <h1 className="sr-only">{settings?.company?.name || 'SheVeils'}</h1>
+          <img
+            src="/assets/catalog/sheveils-logo-dark.png"
+            alt={settings?.company?.name || 'SheVeils'}
+            className="h-20 sm:h-24 w-auto object-contain select-none dark:hidden"
+          />
+          <img
+            src="/assets/catalog/sheveils-logo-light.png"
+            alt={settings?.company?.name || 'SheVeils'}
+            className="h-20 sm:h-24 w-auto object-contain select-none hidden dark:block"
+          />
+          <p className="text-xs font-medium text-[var(--text-soft)] mt-2">
             {t('login_subtitle')}
           </p>
         </div>

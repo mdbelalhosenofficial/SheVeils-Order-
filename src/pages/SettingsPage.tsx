@@ -983,17 +983,34 @@ export const SettingsPage: React.FC<{ topSlot?: React.ReactNode }> = ({ topSlot 
             }}
             aria-expanded={orgDetailsOpen}
             aria-label={lang === 'bn' ? 'প্রতিষ্ঠানের তথ্য দেখুন' : 'Show organization details'}
-            className="w-14 h-14 rounded-2xl bg-[var(--surface-2)] border border-[var(--border)] overflow-hidden flex items-center justify-center shrink-0 relative cursor-pointer tactile"
+            className="w-14 h-14 rounded-2xl bg-[var(--surface-2)] border border-[var(--border)] overflow-hidden flex items-center justify-center shrink-0 relative cursor-pointer tactile p-1"
           >
-            <img
-              src={logoUrl || '/brand-logo.png'}
-              alt={compName || 'SheVeils'}
-              onError={(e) => {
-                const img = e.currentTarget as HTMLImageElement;
-                if (!img.src.endsWith('/brand-logo.png')) img.src = '/brand-logo.png';
-              }}
-              className={`w-full h-full ${logoUrl ? 'object-contain' : 'object-cover bg-black'}`}
-            />
+            {logoUrl ? (
+              <img
+                src={logoUrl}
+                alt={compName || 'SheVeils'}
+                onError={(e) => {
+                  const img = e.currentTarget as HTMLImageElement;
+                  if (!img.src.endsWith('/assets/catalog/sheveils-logo-dark.png')) {
+                    img.src = '/assets/catalog/sheveils-logo-dark.png';
+                  }
+                }}
+                className="w-full h-full object-contain"
+              />
+            ) : (
+              <>
+                <img
+                  src="/assets/catalog/sheveils-logo-dark.png"
+                  alt={compName || 'SheVeils'}
+                  className="w-full h-full object-contain dark:hidden"
+                />
+                <img
+                  src="/assets/catalog/sheveils-logo-light.png"
+                  alt={compName || 'SheVeils'}
+                  className="w-full h-full object-contain hidden dark:block"
+                />
+              </>
+            )}
           </button>
 
           <button
@@ -1004,10 +1021,25 @@ export const SettingsPage: React.FC<{ topSlot?: React.ReactNode }> = ({ topSlot 
             }}
             className="flex-1 min-w-0 text-left cursor-pointer"
           >
-            <div className="flex items-center gap-1.5 flex-wrap">
-              <span className="text-[15px] font-extrabold text-[var(--text)] truncate">
-                {compName || 'SheVeils'}
-              </span>
+            <div className="flex items-center gap-2 flex-wrap">
+              {(!compName || compName.trim().toLowerCase() === 'sheveils') ? (
+                <>
+                  <img
+                    src="/assets/catalog/sheveils-logo-dark.png"
+                    alt="SheVeils"
+                    className="h-6 w-auto object-contain dark:hidden"
+                  />
+                  <img
+                    src="/assets/catalog/sheveils-logo-light.png"
+                    alt="SheVeils"
+                    className="h-6 w-auto object-contain hidden dark:block"
+                  />
+                </>
+              ) : (
+                <span className="text-[15px] font-extrabold text-[var(--text)] truncate">
+                  {compName}
+                </span>
+              )}
               <span
                 className={`px-2 py-0.5 rounded-full border text-[10px] font-bold shrink-0 ${ownAccess.badgeClass}`}
               >
