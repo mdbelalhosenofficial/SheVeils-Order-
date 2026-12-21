@@ -28,7 +28,12 @@ export const supabase = createClient(
 
 export function getMediaUrl(path?: string | null): string | null {
   if (!path) return null;
-  if (path.startsWith('http://') || path.startsWith('https://') || path.startsWith('data:')) {
+  if (
+    path.startsWith('http://') ||
+    path.startsWith('https://') ||
+    path.startsWith('data:') ||
+    path.startsWith('/')
+  ) {
     return path;
   }
   if (!isSupabaseConfigured) return null;

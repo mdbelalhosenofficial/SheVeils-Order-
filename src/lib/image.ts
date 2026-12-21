@@ -52,8 +52,35 @@ function loadImageElement(file: File): Promise<HTMLImageElement> {
 }
 
 export async function uploadProductThumbnail(productId: string, file: File): Promise<string> {
-  const blob = await compressImageToWebP(file, 200, 0.8);
+  const blob = await compressImageToWebP(file, 720, 0.88);
   const path = `products/${productId}_${Date.now()}.webp`;
+  const { error } = await supabase.storage.from('sheveils-media').upload(path, blob, {
+    contentType: 'image/webp',
+    cacheControl: '31536000',
+    upsert: true,
+  });
+  if (error) throw error;
+  return path;
+}
+
+/**
+ * Upload a crisp high-definition catalog image (up to 1600px, q=0.94 WebP,
+ * or lossless PNG preserved when under 2MB so embedded text stays razor sharp).
+ */
+export async function uploadCatalogPhotoHD(itemId: string, file: File): Promise<string> {
+  const keepPng = file.type === 'image/png' && file.size <= 2 * 1024 * 1024;
+  if (keepPng) {
+    const path = `catalog/${itemId}_${Date.now()}.png`;
+    const { error } = await supabase.storage.from('sheveils-media').upload(path, file, {
+      contentType: 'image/png',
+      cacheControl: '31536000',
+      upsert: true,
+    });
+    if (error) throw error;
+    return path;
+  }
+  const blob = await compressImageToWebP(file, 1600, 0.94);
+  const path = `catalog/${itemId}_${Date.now()}.webp`;
   const { error } = await supabase.storage.from('sheveils-media').upload(path, blob, {
     contentType: 'image/webp',
     cacheControl: '31536000',
