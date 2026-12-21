@@ -18,7 +18,9 @@ import {
   TableProperties,
   Trash2,
   X,
+  ZoomIn,
 } from 'lucide-react';
+import PhotoMagnifierModal from '@/components/PhotoMagnifierModal';
 import { useQueryClient } from '@tanstack/react-query';
 import { useI18n } from '@/i18n';
 import { useAuth } from '@/hooks/useAuth';
@@ -302,6 +304,10 @@ export const ProductCatalogTable: React.FC = () => {
     loadWatermarkConfig(),
   );
   const [wmPanelOpen, setWmPanelOpen] = useState(false);
+  const [magnifierTarget, setMagnifierTarget] = useState<{
+    imageUrl?: string;
+    title?: string;
+  } | null>(null);
 
   const updateWatermark = (patch: Partial<WatermarkConfig>) => {
     setWatermarkConfig((prev) => {
@@ -363,23 +369,20 @@ export const ProductCatalogTable: React.FC = () => {
         ? {
             ...def,
             ...raw,
-            id: def.id,
-            name: isPlaceholder(raw.name) ? def.name : raw.name,
-            price: isPlaceholder(raw.price) ? def.price : raw.price,
-            sizes: isPlaceholder(raw.sizes) ? def.sizes : raw.sizes,
-            colors: isPlaceholder(raw.colors) ? def.colors : raw.colors,
-            fabric: isPlaceholder(raw.fabric) ? def.fabric : raw.fabric,
-            features: isPlaceholder(raw.features) ? def.features : raw.features,
+            id: raw.id || def.id,
+            name: raw.name !== undefined ? raw.name : def.name,
+            price: raw.price !== undefined ? raw.price : def.price,
+            sizes: raw.sizes !== undefined ? raw.sizes : def.sizes,
+            colors: raw.colors !== undefined ? raw.colors : def.colors,
+            fabric: raw.fabric !== undefined ? raw.fabric : def.fabric,
+            features: raw.features !== undefined ? raw.features : def.features,
             image_path: raw.image_path || def.image_path,
-            variants:
-              Array.isArray(raw.variants) && raw.variants.length > 0
-                ? raw.variants
-                : def.variants,
+            variants: Array.isArray(raw.variants) ? raw.variants : def.variants,
           }
         : { ...raw };
 
       const existing = byCanonical.get(cKey);
-      if (!existing || rowRichnessScore(mergedRow) > rowRichnessScore(existing.row)) {
+      if (!existing || rowRichnessScore(mergedRow) >= rowRichnessScore(existing.row)) {
         byCanonical.set(cKey, { row: mergedRow });
       }
     }
@@ -464,10 +467,11 @@ export const ProductCatalogTable: React.FC = () => {
       const core = CORE_SKU_BY_CANONICAL[cKey];
       let displaySku = '';
 
-      if (core?.sku) {
+      const customSku = row.sku?.trim();
+      if (customSku) {
+        displaySku = customSku.toUpperCase();
+      } else if (core?.sku) {
         displaySku = core.sku;
-      } else if (row.sku && row.sku.trim() && !/^SV-(PRD|SN|\d+$)/i.test(row.sku.trim())) {
-        displaySku = row.sku.trim().toUpperCase();
       } else {
         const prefix =
           cat.key === 'niqab'
@@ -613,16 +617,40 @@ export const ProductCatalogTable: React.FC = () => {
     }
 
     try {
-      const { error } = await supabase.from('settings').update(patch).eq('id', 1);
+      const { data, error } = await supabase
+        .from('settings')
+        .update(patch)
+        .eq('id', 1)
+        .select('id, company');
       if (error) {
         if (isNetworkError(error)) await queueOffline();
         else throw error;
+      } else if (!data || data.length === 0) {
+        throw new Error(
+          lang === 'bn'
+            ? 'ডাটাবেসে আপডেট সংরক্ষণ হয়নি — ওনার অ্যাকাউন্ট দিয়ে লগইন আছেন কিনা দেখুন'
+            : 'Update was not saved to database — please confirm owner permissions',
+        );
       } else {
+        const serverSettings: AppSettings = {
+          ...nextSettings,
+          company: (data[0] as { company?: AppSettings['company'] })?.company || nextCompany,
+        };
+        qc.setQueryData<AppSettings>(['settings'], serverSettings);
+        writeLocalJson('settings', serverSettings);
         await qc.invalidateQueries({ queryKey: ['settings'] });
       }
     } catch (err) {
-      if (isNetworkError(err)) await queueOffline();
-      else showToast((err as Error).message, { variant: 'error' });
+      if (isNetworkError(err)) {
+        await queueOffline();
+      } else {
+        qc.setQueryData<AppSettings>(['settings'], curSettings);
+        writeLocalJson('settings', curSettings);
+        if (Array.isArray(curSettings.company?.product_catalog)) {
+          writeLocalCatalogFallback(curSettings.company.product_catalog);
+        }
+        showToast((err as Error).message, { variant: 'error' });
+      }
     } finally {
       setSaving(false);
     }
@@ -643,24 +671,42 @@ export const ProductCatalogTable: React.FC = () => {
         await qc.invalidateQueries({ queryKey: ['products'] });
       }
 
-      const exists = baseRows.some((r) => r.id === row.id);
-      const nextRows: ProductCatalogSpec[] = exists
-        ? baseRows.map((r) => (r.id === row.id ? { ...r, image_path: uploadedPath } : r))
-        : [
-            ...baseRows,
-            {
-              id: row.id,
-              product_id: row.product_id || null,
-              sku: row.displaySku,
-              name: row.name,
-              price: row.price,
-              sizes: row.sizes,
-              colors: row.colors,
-              fabric: row.fabric,
-              features: row.features,
+      const targetCanon = getCanonicalProductKey(row.name, row.id);
+      const matchesTarget = (r: ProductCatalogSpec) =>
+        r.id === row.id ||
+        Boolean(row.product_id && r.product_id === row.product_id) ||
+        getCanonicalProductKey(r.name, r.id) === targetCanon;
+
+      let replaced = false;
+      const nextRows: ProductCatalogSpec[] = [];
+      for (const r of baseRows) {
+        if (matchesTarget(r)) {
+          if (!replaced) {
+            nextRows.push({
+              ...r,
+              product_id: r.product_id || row.product_id || null,
               image_path: uploadedPath,
-            },
-          ];
+            });
+            replaced = true;
+          }
+        } else {
+          nextRows.push(r);
+        }
+      }
+      if (!replaced) {
+        nextRows.push({
+          id: row.id,
+          product_id: row.product_id || null,
+          sku: row.displaySku,
+          name: row.name,
+          price: row.price,
+          sizes: row.sizes,
+          colors: row.colors,
+          fabric: row.fabric,
+          features: row.features,
+          image_path: uploadedPath,
+        });
+      }
 
       setLowResIds((prev) => ({ ...prev, [row.id]: false }));
       await persistCatalog(
@@ -855,22 +901,46 @@ export const ProductCatalogTable: React.FC = () => {
     const updated: ProductCatalogSpec = {
       id: editingRow.id,
       product_id: editingRow.product_id || null,
-      sku: formSku.trim() || undefined,
+      sku: formSku.trim() ? formSku.trim().toUpperCase() : undefined,
       name: formName.trim(),
-      price: formPrice.trim() || '০',
+      price: formPrice.trim() || '0',
       sizes: formSizes.trim() || '-',
       colors: formColors.trim() || '-',
       fabric: formFabric.trim() || '-',
       features: formFeatures.trim() || '-',
       image_path: formImagePath || editingRow.image_path || null,
-      variants: parsedVariants.length > 0 ? parsedVariants : undefined,
+      variants: parsedVariants,
     };
 
-    const exists = baseRows.some((r) => r.id === updated.id);
-    const nextRows =
-      isCreating || !exists
-        ? [...baseRows, updated]
-        : baseRows.map((r) => (r.id === updated.id ? updated : r));
+    const editingCanon = getCanonicalProductKey(editingRow.name, editingRow.id);
+    const matchesEditing = (r: ProductCatalogSpec) => {
+      if (r.id === updated.id) return true;
+      if (updated.product_id && r.product_id === updated.product_id) return true;
+      const rc = getCanonicalProductKey(r.name, r.id);
+      return rc === editingCanon;
+    };
+
+    let nextRows: ProductCatalogSpec[];
+    if (isCreating) {
+      nextRows = [...baseRows, updated];
+    } else {
+      let replaced = false;
+      nextRows = [];
+      for (const r of baseRows) {
+        if (matchesEditing(r)) {
+          if (!replaced) {
+            nextRows.push(updated);
+            replaced = true;
+          }
+          // Skip any stale duplicate row matching the same canonical product
+        } else {
+          nextRows.push(r);
+        }
+      }
+      if (!replaced) {
+        nextRows.push(updated);
+      }
+    }
 
     if (updated.product_id) {
       const enPrice = Number(
@@ -878,13 +948,13 @@ export const ProductCatalogTable: React.FC = () => {
           .replace(/[০-৯]/g, (d) => String('০১২৩৪৫৬৭৮৯'.indexOf(d)))
           .replace(/[^\d.]/g, ''),
       );
-      if (enPrice > 0) {
-        void supabase
-          .from('products')
-          .update({ name: updated.name, price: enPrice })
-          .eq('id', updated.product_id)
-          .then(() => qc.invalidateQueries({ queryKey: ['products'] }));
-      }
+      const productPatch: { name: string; price?: number } = { name: updated.name };
+      if (Number.isFinite(enPrice) && enPrice > 0) productPatch.price = enPrice;
+      void supabase
+        .from('products')
+        .update(productPatch)
+        .eq('id', updated.product_id)
+        .then(() => qc.invalidateQueries({ queryKey: ['products'] }));
     }
 
     setEditingRow(null);
@@ -902,7 +972,14 @@ export const ProductCatalogTable: React.FC = () => {
 
   const handleDeleteRow = async (id: string) => {
     setConfirmDeleteId(null);
-    const nextRows = baseRows.filter((r) => r.id !== id);
+    const target = rows.find((r) => r.id === id);
+    const targetCanon = target ? getCanonicalProductKey(target.name, target.id) : '';
+    const nextRows = baseRows.filter((r) => {
+      if (r.id === id) return false;
+      if (target?.product_id && r.product_id === target.product_id) return false;
+      if (targetCanon && getCanonicalProductKey(r.name, r.id) === targetCanon) return false;
+      return true;
+    });
     await persistCatalog(nextRows, lang === 'bn' ? 'মুছে ফেলা হয়েছে' : 'Row removed');
   };
 
@@ -1090,6 +1167,23 @@ export const ProductCatalogTable: React.FC = () => {
                 </button>
               );
             })}
+
+            <button
+              type="button"
+              onClick={() => {
+                const firstNiqab = rows.find((r) => r.category === 'niqab' && r.resolvedImage);
+                const fallback = rows.find((r) => r.resolvedImage);
+                const picked = firstNiqab || fallback;
+                setMagnifierTarget({
+                  imageUrl: picked?.resolvedImage,
+                  title: picked ? `${picked.displaySku}-${picked.name}` : 'SheVeils-Detail',
+                });
+              }}
+              className="h-9 px-2.5 rounded-xl border border-[#B88435]/40 bg-[#B88435]/12 hover:bg-[#B88435]/20 text-[#7A5218] dark:text-[#E8C27A] text-[11.5px] font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+            >
+              <ZoomIn className="w-3.5 h-3.5" />
+              <span>{lang === 'bn' ? 'জুম এডিটর' : 'Zoom Studio'}</span>
+            </button>
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1667,6 +1761,21 @@ export const ProductCatalogTable: React.FC = () => {
 
                         <button
                           type="button"
+                          onClick={() =>
+                            setMagnifierTarget({
+                              imageUrl: row.resolvedImage,
+                              title: `${row.displaySku}-${row.name}`,
+                            })
+                          }
+                          aria-label={lang === 'bn' ? 'জুম ডিটেলস এডিট করুন' : 'Magnifier zoom'}
+                          title={lang === 'bn' ? 'ম্যাগনিফায়ার জুম এডিটর' : 'Magnifier Detail Studio'}
+                          className="h-8 w-8 rounded-lg bg-[#B88435]/14 hover:bg-[#B88435]/24 text-[#875916] inline-flex items-center justify-center cursor-pointer shrink-0"
+                        >
+                          <ZoomIn className="w-3.5 h-3.5" />
+                        </button>
+
+                        <button
+                          type="button"
                           disabled={downloadingId !== null}
                           onClick={() =>
                             void runUnifiedExport({
@@ -2104,6 +2213,19 @@ export const ProductCatalogTable: React.FC = () => {
                 </button>
                 <button
                   type="button"
+                  onClick={() =>
+                    setMagnifierTarget({
+                      imageUrl: lightboxRow.resolvedImage,
+                      title: `${lightboxRow.displaySku}-${lightboxRow.name}`,
+                    })
+                  }
+                  className="h-9 px-3 rounded-xl bg-[#B88435]/16 hover:bg-[#B88435]/24 text-[#7A5218] dark:text-[#E8C27A] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <ZoomIn className="w-3.5 h-3.5" />
+                  <span>{lang === 'bn' ? 'জুম এডিট' : 'Zoom'}</span>
+                </button>
+                <button
+                  type="button"
                   onClick={() => handleCopyRow(lightboxRow)}
                   className="h-9 px-3 rounded-xl bg-[#F2EEE7] hover:bg-[#E7E1D6] text-[#1A1916] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
                 >
@@ -2343,6 +2465,16 @@ export const ProductCatalogTable: React.FC = () => {
           </form>
         </div>
       )}
+
+      <PhotoMagnifierModal
+        open={magnifierTarget !== null}
+        onClose={() => setMagnifierTarget(null)}
+        initialImageUrl={magnifierTarget?.imageUrl}
+        initialTitle={magnifierTarget?.title}
+        companyPhone={companyPhone}
+        lang={lang}
+        showToast={showToast}
+      />
     </div>
   );
 };
