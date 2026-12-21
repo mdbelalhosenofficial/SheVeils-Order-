@@ -30,7 +30,8 @@ import {
   useSyncStore,
 } from '@/hooks/useAppData';
 import { isNativeApp, subscribeNativeKeyboard } from '@/lib/native';
-import { getMediaUrl } from '@/lib/supabase';
+import { getMediaUrl, isSupabaseConfigured, supabase } from '@/lib/supabase';
+import { isBelalAccount } from '@/lib/permissions';
 import { triggerHaptic } from '@/lib/haptics';
 import {
   applyAppUpdate,
@@ -52,6 +53,7 @@ import {
   playDutyChime,
   sendAppUpdateSystemNotification,
   sendDutySystemNotification,
+  sendTeamMessageNotification,
   syncScheduledShiftAlerts,
 } from '@/lib/dutyNotification';
 import { SyncStatusModal } from './SyncStatusModal';
@@ -93,10 +95,55 @@ const LayoutWorkers: React.FC<{
   const { data: settings } = useSettings();
   const { data: staffList = [] } = useStaffList();
   const dhakaClock = useDhakaClock();
+  const isBelal = isBelalAccount(user, staff);
 
   useEffect(() => {
     onUnreadChange(unreadCounts.total || 0);
   }, [onUnreadChange, unreadCounts.total]);
+
+  // Global realtime listener so complaints & suggestions notify ONLY Belal immediately
+  useEffect(() => {
+    const uid = user?.id || '';
+    if (!isBelal || !uid || !isSupabaseConfigured) return;
+    let active = true;
+    const suffix = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    const ch = supabase
+      .channel(`app_feedback_belal_global_${uid}_${suffix}`)
+      .on(
+        'postgres_changes',
+        { event: 'INSERT', schema: 'public', table: 'app_feedback' },
+        (payload) => {
+          if (!active) return;
+          const row = payload.new as {
+            id?: string;
+            staff_id?: string;
+            staff_name?: string;
+            title?: string;
+          };
+          if (!row?.id || row.staff_id === uid) return;
+          const sender = row.staff_name || 'Member';
+          const title = row.title || '';
+          showToast(
+            lang === 'bn'
+              ? `${sender} থেকে নতুন অভিযোগ/পরামর্শ: ${title}`
+              : `New feedback from ${sender}: ${title}`,
+            { variant: 'info', durationMs: 5000 },
+          );
+          void sendTeamMessageNotification(
+            sender,
+            title,
+            lang === 'bn' ? 'নতুন অভিযোগ/পরামর্শ' : 'New App Feedback',
+            `sheveils-fb-${row.id}`,
+          );
+        },
+      )
+      .subscribe();
+
+    return () => {
+      active = false;
+      void supabase.removeChannel(ch);
+    };
+  }, [isBelal, lang, showToast, user?.id]);
 
   useEffect(() => {
     let mounted = true;

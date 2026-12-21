@@ -1825,27 +1825,6 @@ export const NewOrderPage: React.FC = () => {
         </button>
       </section>
 
-      {/* Sticky Thumb-Zone Summary & Submit Bar (Mobile Fast Entry) */}
-      <div className="sticky bottom-[calc(64px+env(safe-area-inset-bottom))] z-20 -mx-1 px-3 py-2 rounded-2xl bg-[var(--surface)]/95 border border-[var(--border)] shadow-lg flex items-center justify-between gap-3 sm:hidden">
-        <div className="min-w-0">
-          <div className="text-[10.5px] font-semibold text-[var(--text-soft)] leading-none">
-            {t('grand_total')}
-          </div>
-          <div className="text-base font-extrabold text-[var(--primary)] tabular-nums leading-tight">
-            {fmtBDT(grandTotal)}
-          </div>
-        </div>
-        <button
-          type="submit"
-          className="h-10 px-5 rounded-xl bg-[var(--primary)] text-white text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer tactile shrink-0"
-        >
-          <CheckCircle2 className="w-4 h-4" />
-          <span>
-            {isEditMode ? t('update_order') : lang === 'bn' ? 'অর্ডার সেভ' : 'Confirm'}
-          </span>
-        </button>
-      </div>
-
       {showReview && (
         <PreSaveSummaryModal
           open={showReview}

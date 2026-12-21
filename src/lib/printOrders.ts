@@ -5,6 +5,7 @@ import { ORDER_STATUSES, getOrderStatusLabel, normalizeOrderStatus } from './ord
 import { saveTextFileNativeOrWeb } from './native';
 import { maskPhoneNumber } from './permissions';
 import { getMediaUrl } from './supabase';
+import { CATALOG_BRAND_SLOGAN, CATALOG_LOGO_DARK_URL } from './catalogExporter';
 
 declare global {
   interface Window {
@@ -113,18 +114,21 @@ export function buildOrdersPrintHtml(params: {
     })
     .join('');
 
+  const origin =
+    typeof window !== 'undefined' && window.location?.origin ? window.location.origin : '';
+  const officialLogoUrl = `${origin}${CATALOG_LOGO_DARK_URL}`;
   const rawLogoUrl = getMediaUrl(company.logo_path);
-  const logoUrl =
+  const resolvedLogoUrl =
     rawLogoUrl &&
     (rawLogoUrl.startsWith('/') ||
       rawLogoUrl.startsWith('https://') ||
       rawLogoUrl.startsWith('http://') ||
       rawLogoUrl.startsWith('data:image/'))
-      ? rawLogoUrl
-      : '';
-  const logoHtml = logoUrl
-    ? `<img src="${esc(logoUrl)}" crossorigin="anonymous" alt="Logo" style="height:32px;width:32px;object-fit:contain;border-radius:4px;" />`
-    : '';
+      ? rawLogoUrl.startsWith('/')
+        ? `${origin}${rawLogoUrl}`
+        : rawLogoUrl
+      : officialLogoUrl;
+  const logoHtml = `<img src="${esc(resolvedLogoUrl)}" crossorigin="anonymous" alt="${esc(company.name || 'SheVeils')}" style="height:40px;width:auto;max-width:160px;object-fit:contain;display:block;" onerror="this.onerror=null;this.src='${esc(officialLogoUrl)}';" />`;
 
   const printedAt = new Date().toLocaleString(isBn ? 'bn-BD' : 'en-GB');
   const headers = `<tr>
@@ -267,8 +271,7 @@ export function buildOrdersPrintHtml(params: {
           <div class="brand-wrap">
             ${logoHtml}
             <div>
-              <h1 class="brand-title">${esc(company.name || 'SheVeils')}</h1>
-              <div class="brand-sub">${isBn ? 'অর্ডার রিপোর্ট' : 'Order Report'} · ${esc(company.phone?.trim() || '+8801329205695')}${company.address?.trim() ? ` · ${esc(company.address.trim())}` : ''}</div>
+              <div class="brand-sub"><strong>${isBn ? 'অর্ডার রিপোর্ট' : 'Order Report'}</strong> · ${esc(company.phone?.trim() || '+8801329205695')}${company.address?.trim() ? ` · ${esc(company.address.trim())}` : ''}</div>
             </div>
           </div>
           <div class="meta">
@@ -295,6 +298,10 @@ export function buildOrdersPrintHtml(params: {
               .map((s) => `${esc(isBn ? s.labelBn : s.labelEn)} ${statusCounts[s.value]}`)
               .join(' · ') || '—'}
           </div>
+        </div>
+
+        <div style="margin-top:8px;text-align:center;font-size:7.2pt;font-weight:700;color:#111111;">
+          ${esc(CATALOG_BRAND_SLOGAN)}
         </div>
       </div>
     </body>

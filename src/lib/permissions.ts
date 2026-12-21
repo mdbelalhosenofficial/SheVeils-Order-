@@ -564,3 +564,22 @@ export function getPositionRank(
 ): number {
   return resolveStaffProfile(member, settings).rank;
 }
+
+const BELAL_EMAILS = new Set([
+  'mdbelalhosen5432@gmail.com',
+  'mdbelalhosan5432@gmail.com',
+]);
+
+/**
+ * Strictly identifies Belal's owner account so private feedback/complaints
+ * are routed solely to Belal (even if other co-owners exist).
+ */
+export function isBelalAccount(
+  user?: { email?: string | null } | null,
+  staff?: Pick<StaffMember, 'name' | 'role'> | null,
+): boolean {
+  const email = String(user?.email || '').trim().toLowerCase();
+  if (email && BELAL_EMAILS.has(email)) return true;
+  const name = String(staff?.name || '').trim().toLowerCase();
+  return staff?.role === 'owner' && (name === 'belal' || name.startsWith('belal '));
+}

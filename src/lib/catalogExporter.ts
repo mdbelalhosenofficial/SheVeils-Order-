@@ -28,7 +28,7 @@ export const DEFAULT_WATERMARK_CONFIG: WatermarkConfig = {
 const WM_STORAGE_KEY = 'sheveils_wm_config_v1';
 export const CATALOG_LOGO_DARK_URL = '/assets/catalog/sheveils-logo-dark.png';
 export const CATALOG_WATERMARK_SOFT_URL = '/assets/catalog/sheveils-watermark-soft.png';
-export const CATALOG_BRAND_SLOGAN = 'Experience Elegance';
+export const CATALOG_BRAND_SLOGAN = 'SheVeils - Your Modesty, Our Elegance';
 
 const FONT_FAMILY =
   "'Noto Sans Bengali', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
@@ -37,6 +37,33 @@ const MONO_FAMILY = 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, mono
 function clamp(n: number, min: number, max: number): number {
   if (!Number.isFinite(n)) return min;
   return Math.max(min, Math.min(max, n));
+}
+
+const BN_DIGIT_MAP: Record<string, string> = {
+  '০': '0',
+  '১': '1',
+  '২': '2',
+  '৩': '3',
+  '৪': '4',
+  '৫': '5',
+  '৬': '6',
+  '৭': '7',
+  '৮': '8',
+  '৯': '9',
+};
+
+function formatEnglishPrice(raw?: string): string {
+  const normalized = String(raw ?? '')
+    .replace(/[০-৯]/g, (d) => BN_DIGIT_MAP[d] ?? d)
+    .replace(/৳/g, '')
+    .trim();
+  return normalized ? `৳${normalized}` : '৳0';
+}
+
+function cleanSpecValue(val?: string): string {
+  const v = String(val ?? '').trim();
+  if (!v || v === '-' || v === '—' || v.toLowerCase() === 'n/a') return '';
+  return v;
 }
 
 export function loadWatermarkConfig(): WatermarkConfig {
@@ -134,42 +161,67 @@ function sampleSeamlessBg(img: HTMLImageElement): { css: string; isLight: boolea
   try {
     const nw = img.naturalWidth || img.width || 0;
     const nh = img.naturalHeight || img.height || 0;
-    if (nw < 8 || nh < 8) return { css: '#FFFFFF', isLight: true };
+    if (nw < 12 || nh < 12) return { css: '#FFFFFF', isLight: true };
     const c = document.createElement('canvas');
     c.width = 1;
     c.height = 1;
     const cx = c.getContext('2d', { willReadFrequently: true });
     if (!cx) return { css: '#FFFFFF', isLight: true };
 
-    // Sample true outer edge pixels at native resolution (zero downscaling bleed)
+    // Sample safe outer edge pixels while avoiding corner logo badges (like top-right marks)
     const points = [
-      [2, 2],
-      [nw - 3, 2],
-      [2, nh - 3],
-      [nw - 3, nh - 3],
+      [Math.floor(nw * 0.04), 2],
+      [Math.floor(nw * 0.25), 2],
       [Math.floor(nw * 0.5), 2],
-      [Math.floor(nw * 0.5), nh - 3],
+      [Math.floor(nw * 0.72), 2],
+      [Math.floor(nw * 0.04), nh - 3],
+      [Math.floor(nw * 0.35), nh - 3],
+      [Math.floor(nw * 0.65), nh - 3],
+      [Math.floor(nw * 0.92), nh - 3],
+      [2, Math.floor(nh * 0.25)],
+      [2, Math.floor(nh * 0.5)],
+      [2, Math.floor(nh * 0.75)],
+      [nw - 3, Math.floor(nh * 0.35)],
+      [nw - 3, Math.floor(nh * 0.55)],
+      [nw - 3, Math.floor(nh * 0.78)],
     ];
-    let rSum = 0;
-    let gSum = 0;
-    let bSum = 0;
-    let hits = 0;
+
+    const samples: Array<{ r: number; g: number; b: number; lum: number }> = [];
     for (const [px, py] of points) {
       cx.clearRect(0, 0, 1, 1);
       cx.drawImage(img, px, py, 1, 1, 0, 0, 1, 1);
       const d = cx.getImageData(0, 0, 1, 1).data;
       if (d[3] > 200) {
-        rSum += d[0];
-        gSum += d[1];
-        bSum += d[2];
-        hits += 1;
+        const lum = (0.299 * d[0] + 0.587 * d[1] + 0.114 * d[2]) / 255;
+        samples.push({ r: d[0], g: d[1], b: d[2], lum });
       }
     }
-    if (hits === 0) return { css: '#FFFFFF', isLight: true };
-    const r = Math.round(rSum / hits);
-    const g = Math.round(gSum / hits);
-    const b = Math.round(bSum / hits);
+    if (samples.length === 0) return { css: '#FFFFFF', isLight: true };
+
+    // Keep bright studio backdrop samples if most edge pixels are light (ignores dark badges/shadows)
+    const lightSamples = samples.filter((s) => s.lum >= 0.76);
+    const pool = lightSamples.length >= Math.max(3, Math.floor(samples.length * 0.4))
+      ? lightSamples
+      : samples;
+
+    // Median per channel completely rejects outlier pixels
+    const median = (arr: number[]) => {
+      const sorted = [...arr].sort((a, b) => a - b);
+      const mid = Math.floor(sorted.length / 2);
+      return sorted.length % 2 === 0
+        ? Math.round((sorted[mid - 1] + sorted[mid]) / 2)
+        : sorted[mid];
+    };
+
+    const r = median(pool.map((s) => s.r));
+    const g = median(pool.map((s) => s.g));
+    const b = median(pool.map((s) => s.b));
     const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+
+    // Snap near-white studio borders cleanly to pure #FFFFFF
+    if (r >= 246 && g >= 246 && b >= 246) {
+      return { css: '#FFFFFF', isLight: true };
+    }
     return { css: `rgb(${r}, ${g}, ${b})`, isLight: lum > 0.72 };
   } catch {
     return { css: '#FFFFFF', isLight: true };
@@ -421,7 +473,7 @@ function drawEditorialCard(params: {
     }
     cy += 26;
 
-    const priceText = `৳${item.price}`;
+    const priceText = formatEnglishPrice(item.price);
     const priceFont = `800 40px ${FONT_FAMILY}`;
     ctx.font = priceFont;
     const pw = ctx.measureText(priceText).width;
@@ -451,7 +503,7 @@ function drawEditorialCard(params: {
     const padX = isHero ? 26 : 18;
     const innerW = w - padX * 2;
 
-    const priceText = `৳${item.price}`;
+    const priceText = formatEnglishPrice(item.price);
     const priceFont = `800 ${isHero ? 30 : 24}px ${FONT_FAMILY}`;
     ctx.font = priceFont;
     const priceW = ctx.measureText(priceText).width;
@@ -493,6 +545,236 @@ function drawEditorialCard(params: {
   ctx.stroke();
 }
 
+function drawEmeraldWaveFooter(params: {
+  ctx: CanvasRenderingContext2D;
+  canvasW: number;
+  canvasH: number;
+  opts: CatalogExportOptions;
+}) {
+  const { ctx, canvasW, canvasH, opts } = params;
+
+  // Soft outer bright-green ribbon wave (matching reference 1:1 poster footer)
+  ctx.save();
+  ctx.beginPath();
+  ctx.moveTo(0, canvasH - 188);
+  ctx.bezierCurveTo(
+    canvasW * 0.12,
+    canvasH - 266,
+    canvasW * 0.3,
+    canvasH - 172,
+    canvasW * 0.52,
+    canvasH - 196,
+  );
+  ctx.bezierCurveTo(
+    canvasW * 0.72,
+    canvasH - 218,
+    canvasW * 0.87,
+    canvasH - 282,
+    canvasW,
+    canvasH - 210,
+  );
+  ctx.lineTo(canvasW, canvasH);
+  ctx.lineTo(0, canvasH);
+  ctx.closePath();
+  ctx.fillStyle = '#0D7D3C';
+  ctx.fill();
+
+  // Subtle luminous emerald ribbon accent highlight
+  ctx.beginPath();
+  ctx.moveTo(0, canvasH - 170);
+  ctx.bezierCurveTo(
+    canvasW * 0.14,
+    canvasH - 242,
+    canvasW * 0.33,
+    canvasH - 156,
+    canvasW * 0.55,
+    canvasH - 180,
+  );
+  ctx.bezierCurveTo(
+    canvasW * 0.75,
+    canvasH - 202,
+    canvasW * 0.89,
+    canvasH - 260,
+    canvasW,
+    canvasH - 190,
+  );
+  ctx.lineTo(canvasW, canvasH);
+  ctx.lineTo(0, canvasH);
+  ctx.closePath();
+  const hiGrad = ctx.createLinearGradient(0, canvasH - 240, canvasW, canvasH - 160);
+  hiGrad.addColorStop(0, '#5AD159');
+  hiGrad.addColorStop(0.5, '#27A64B');
+  hiGrad.addColorStop(1, '#7CE065');
+  ctx.fillStyle = hiGrad;
+  ctx.globalAlpha = 0.55;
+  ctx.fill();
+  ctx.globalAlpha = 1;
+
+  // Deep signature emerald wave base
+  ctx.beginPath();
+  ctx.moveTo(0, canvasH - 152);
+  ctx.bezierCurveTo(
+    canvasW * 0.16,
+    canvasH - 218,
+    canvasW * 0.36,
+    canvasH - 142,
+    canvasW * 0.58,
+    canvasH - 164,
+  );
+  ctx.bezierCurveTo(
+    canvasW * 0.77,
+    canvasH - 184,
+    canvasW * 0.9,
+    canvasH - 238,
+    canvasW,
+    canvasH - 170,
+  );
+  ctx.lineTo(canvasW, canvasH);
+  ctx.lineTo(0, canvasH);
+  ctx.closePath();
+  const baseGrad = ctx.createLinearGradient(0, canvasH - 200, 0, canvasH);
+  baseGrad.addColorStop(0, '#0C5A37');
+  baseGrad.addColorStop(1, '#084127');
+  ctx.fillStyle = baseGrad;
+  ctx.fill();
+  ctx.restore();
+
+  const textY = canvasH - 72;
+  const rightText = [opts.companyPhone, opts.companyAddress].filter(Boolean).join('  ·  ');
+
+  ctx.textBaseline = 'middle';
+  if (rightText) {
+    ctx.font = `600 31px ${FONT_FAMILY}`;
+    ctx.fillStyle = '#FFFFFF';
+    ctx.textAlign = 'left';
+    ctx.fillText(CATALOG_BRAND_SLOGAN, 58, textY);
+
+    ctx.font = `600 31px ${FONT_FAMILY}`;
+    ctx.fillStyle = '#FFFFFF';
+    ctx.textAlign = 'right';
+    ctx.fillText(rightText, canvasW - 58, textY);
+  } else {
+    ctx.font = `600 33px ${FONT_FAMILY}`;
+    ctx.fillStyle = '#FFFFFF';
+    ctx.textAlign = 'center';
+    ctx.fillText(CATALOG_BRAND_SLOGAN, canvasW / 2, textY);
+  }
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'top';
+}
+
+function drawThreeUpShowcaseCard(params: {
+  ctx: CanvasRenderingContext2D;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  item: ExportableCatalogItem;
+  photoImg: HTMLImageElement | null;
+  logoImg: HTMLImageElement | null;
+  wmImg: HTMLImageElement | null;
+  opts: CatalogExportOptions;
+}) {
+  const { ctx, x, y, w, h, item, photoImg, logoImg, wmImg, opts } = params;
+  const radius = 38;
+  const bgInfo = photoImg ? sampleSeamlessBg(photoImg) : { css: '#FFFFFF', isLight: true };
+  const cardBg = bgInfo.isLight ? bgInfo.css : '#FFFFFF';
+
+  // Soft floating editorial shadow
+  ctx.save();
+  ctx.shadowColor = 'rgba(28, 36, 22, 0.08)';
+  ctx.shadowBlur = 28;
+  ctx.shadowOffsetY = 10;
+  drawRoundedRectPath(ctx, x, y, w, h, radius);
+  ctx.fillStyle = cardBg;
+  ctx.fill();
+  ctx.restore();
+
+  ctx.save();
+  drawRoundedRectPath(ctx, x, y, w, h, radius);
+  ctx.clip();
+
+  // Fill entire card cleanly with the photo's real light studio backdrop (zero gray seam!)
+  ctx.fillStyle = cardBg;
+  ctx.fillRect(x, y, w, h);
+
+  // Generous balanced showcase zone matching the 1:1 reference poster
+  const footerZoneH = 276;
+  const photoTopPad = 24;
+  const photoSidePad = 8;
+  const photoBoxH = h - footerZoneH - photoTopPad;
+
+  drawUncroppedProductPhoto(
+    ctx,
+    x + photoSidePad,
+    y + photoTopPad,
+    w - photoSidePad * 2,
+    photoBoxH,
+    photoImg,
+    logoImg,
+  );
+  drawWatermarkClipped(
+    ctx,
+    x + photoSidePad,
+    y + photoTopPad,
+    w - photoSidePad * 2,
+    photoBoxH,
+    wmImg,
+    opts.watermark,
+  );
+
+  // Lock title top Y identically across all 3 cards (matches reference alignment)
+  const padX = 26;
+  const titleFont = `800 39px ${FONT_FAMILY}`;
+  const titleLines = wrapText(ctx, item.name, w - padX * 2, titleFont, 2);
+  const titleLineH = 48;
+  const zoneTop = y + h - footerZoneH;
+  const titleTopY = zoneTop + 18;
+
+  ctx.font = titleFont;
+  ctx.fillStyle = '#141311';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'top';
+  titleLines.forEach((line, idx) => {
+    ctx.fillText(line, x + w / 2, titleTopY + idx * titleLineH);
+  });
+
+  // Lock emerald capsule price pill baseline identically across all 3 cards (English digits)
+  const pillH = 98;
+  const pillBottomPad = 34;
+  const pillY = y + h - pillBottomPad - pillH;
+  const priceText = formatEnglishPrice(item.price);
+  const priceFont = `800 60px ${FONT_FAMILY}`;
+  ctx.font = priceFont;
+  const pw = ctx.measureText(priceText).width;
+  const pillW = Math.max(304, Math.min(w - 72, Math.round(pw + 104)));
+  const pillX = x + Math.round((w - pillW) / 2);
+
+  ctx.save();
+  ctx.shadowColor = 'rgba(11, 82, 45, 0.22)';
+  ctx.shadowBlur = 16;
+  ctx.shadowOffsetY = 6;
+  drawRoundedRectPath(ctx, pillX, pillY, pillW, pillH, pillH / 2);
+  ctx.fillStyle = '#0B522D';
+  ctx.fill();
+  ctx.restore();
+
+  ctx.fillStyle = '#FFFFFF';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(priceText, x + w / 2, pillY + pillH / 2 + 2);
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'top';
+
+  ctx.restore();
+
+  // Crisp delicate champagne border around card
+  drawRoundedRectPath(ctx, x, y, w, h, radius);
+  ctx.strokeStyle = '#E1D6C2';
+  ctx.lineWidth = 3;
+  ctx.stroke();
+}
+
 function drawPosterChrome(params: {
   ctx: CanvasRenderingContext2D;
   canvasW: number;
@@ -506,26 +788,26 @@ function drawPosterChrome(params: {
   const { ctx, canvasW, canvasH, logoImg, opts, mastheadTop, logoH, footerH } = params;
 
   // Warm luxury linen-ivory canvas
-  ctx.fillStyle = '#F7F3EB';
+  ctx.fillStyle = '#FBF7EE';
   ctx.fillRect(0, 0, canvasW, canvasH);
 
   // Subtle top emerald signature bar
-  ctx.fillStyle = '#144530';
-  ctx.fillRect(0, 0, canvasW, 12);
+  ctx.fillStyle = '#0E4E33';
+  ctx.fillRect(0, 0, canvasW, 14);
 
   // Delicate outer editorial border
   ctx.strokeStyle = '#E1D7C6';
   ctx.lineWidth = 2;
   ctx.strokeRect(24, 30, canvasW - 48, canvasH - 54);
 
-  // Centered official SheVeils logo masthead
+  // Centered official SheVeils logo masthead (retains embedded "Experience Elegance" beneath logo)
   if (logoImg) {
     const lr = (logoImg.naturalWidth || 1) / (logoImg.naturalHeight || 1);
     const lw = logoH * lr;
     ctx.drawImage(logoImg, (canvasW - lw) / 2, mastheadTop, lw, logoH);
   } else {
     ctx.font = `800 68px ${FONT_FAMILY}`;
-    ctx.fillStyle = '#144530';
+    ctx.fillStyle = '#0E4E33';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText(opts.companyName || 'SheVeils', canvasW / 2, mastheadTop + logoH / 2);
@@ -533,43 +815,42 @@ function drawPosterChrome(params: {
 
   const cleanSub = (opts.subtitle || '').trim();
   if (cleanSub) {
-    const subY = mastheadTop + logoH + 18;
-    ctx.font = `700 18px ${FONT_FAMILY}`;
-    ctx.fillStyle = '#6A6256';
+    const subY = mastheadTop + logoH + 20;
+    ctx.font = `700 22px ${FONT_FAMILY}`;
+    ctx.fillStyle = '#33312E';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     const subUpper = cleanSub.toUpperCase();
     const tw = ctx.measureText(subUpper).width;
     ctx.fillText(subUpper, canvasW / 2, subY);
-    ctx.fillStyle = '#C9BEAA';
-    ctx.fillRect(canvasW / 2 - tw / 2 - 64, subY - 1, 46, 2);
-    ctx.fillRect(canvasW / 2 + tw / 2 + 18, subY - 1, 46, 2);
+    ctx.fillStyle = '#B88435';
+    ctx.fillRect(canvasW / 2 - tw / 2 - 120, subY - 1.5, 96, 3);
+    ctx.fillRect(canvasW / 2 + tw / 2 + 24, subY - 1.5, 96, 3);
   }
 
   // Refined bottom brand contact footer strip
   const footBarY = canvasH - footerH;
-  ctx.fillStyle = '#144530';
+  ctx.fillStyle = '#0E4E33';
   ctx.fillRect(0, footBarY, canvasW, footerH);
 
-  const leftText = CATALOG_BRAND_SLOGAN.toUpperCase();
   const rightText = [opts.companyPhone, opts.companyAddress].filter(Boolean).join('  ·  ');
 
   ctx.textBaseline = 'middle';
   if (rightText) {
-    ctx.font = `600 18px ${MONO_FAMILY}`;
-    ctx.fillStyle = 'rgba(255,255,255,0.88)';
+    ctx.font = `600 20px ${FONT_FAMILY}`;
+    ctx.fillStyle = 'rgba(255,255,255,0.95)';
     ctx.textAlign = 'left';
-    ctx.fillText(leftText, 56, footBarY + footerH / 2);
+    ctx.fillText(CATALOG_BRAND_SLOGAN, 56, footBarY + footerH / 2);
 
     ctx.font = `600 20px ${FONT_FAMILY}`;
     ctx.fillStyle = '#FFFFFF';
     ctx.textAlign = 'right';
     ctx.fillText(rightText, canvasW - 56, footBarY + footerH / 2);
   } else {
-    ctx.font = `600 20px ${FONT_FAMILY}`;
+    ctx.font = `600 22px ${FONT_FAMILY}`;
     ctx.fillStyle = '#FFFFFF';
     ctx.textAlign = 'center';
-    ctx.fillText(leftText, canvasW / 2, footBarY + footerH / 2);
+    ctx.fillText(CATALOG_BRAND_SLOGAN, canvasW / 2, footBarY + footerH / 2);
   }
   ctx.textAlign = 'left';
   ctx.textBaseline = 'top';
@@ -599,9 +880,27 @@ export async function exportSingleProductCardPng(
 
   const width = 1600;
   const pad = 48;
-  const headerH = 128;
-  const footerBarH = 68;
-  const infoH = 224;
+  const headerH = 112;
+  const footerBarH = 66;
+
+  // Build compact Size · Color · Fabric strip (1 line, max 2 lines)
+  const specParts: string[] = [];
+  const sizeVal = cleanSpecValue(item.sizes);
+  const colorVal = cleanSpecValue(item.colors);
+  const fabricVal = cleanSpecValue(item.fabric);
+  if (sizeVal) specParts.push(`${opts.lang === 'bn' ? 'সাইজ' : 'Size'}: ${sizeVal}`);
+  if (colorVal) specParts.push(`${opts.lang === 'bn' ? 'কালার' : 'Color'}: ${colorVal}`);
+  if (fabricVal) specParts.push(`${opts.lang === 'bn' ? 'ফেব্রিক' : 'Fabric'}: ${fabricVal}`);
+  const specJoined = specParts.join('   ·   ');
+  const specFont = `600 26px ${FONT_FAMILY}`;
+  const specLineH = 36;
+
+  // Measure spec wrapping before sizing canvas height
+  const measureCanvas = document.createElement('canvas');
+  const mctx = measureCanvas.getContext('2d');
+  const specLines =
+    specJoined && mctx ? wrapText(mctx, specJoined, width - pad * 2, specFont, 2) : [];
+  const specH = specLines.length === 0 ? 0 : specLines.length === 1 ? 68 : 106;
 
   // Dynamically match the photo's natural aspect ratio so the photo fills 100%
   // edge-to-edge from left to right with ZERO empty side gaps and ZERO cropping!
@@ -609,7 +908,7 @@ export async function exportSingleProductCardPng(
   const natH = photoImg?.naturalHeight || 1040;
   const clampedRatio = clamp(natH / natW, 0.58, 1.38);
   const photoH = Math.round(width * clampedRatio);
-  const totalH = headerH + photoH + infoH + footerBarH;
+  const totalH = headerH + photoH + specH + footerBarH;
 
   const canvas = document.createElement('canvas');
   canvas.width = width;
@@ -627,20 +926,15 @@ export async function exportSingleProductCardPng(
   ctx.fillStyle = '#144530';
   ctx.fillRect(0, 0, width, 10);
 
-  // Top header: SKU/category + Name (left) | Bold Price Pill (right)
-  ctx.textBaseline = 'top';
-  ctx.font = `700 22px ${MONO_FAMILY}`;
-  ctx.fillStyle = '#7A7265';
-  ctx.fillText(`${item.displaySku} · ${item.categoryLabel}`, pad, 28);
-
-  const priceText = `৳${item.price}`;
+  // Clean minimal header: ONLY Product Name (left) + Bold English Price Pill (right)
+  const priceText = formatEnglishPrice(item.price);
   const priceFont = `800 44px ${FONT_FAMILY}`;
   ctx.font = priceFont;
   const pw = ctx.measureText(priceText).width;
   const pillW = pw + 48;
-  const pillH = 68;
+  const pillH = 66;
   const pillX = width - pad - pillW;
-  const pillY = 34;
+  const pillY = 10 + Math.round((headerH - 12 - pillH) / 2);
   drawRoundedRectPath(ctx, pillX, pillY, pillW, pillH, 16);
   ctx.fillStyle = '#144530';
   ctx.fill();
@@ -649,12 +943,17 @@ export async function exportSingleProductCardPng(
   ctx.textBaseline = 'middle';
   ctx.fillText(priceText, pillX + pillW / 2, pillY + pillH / 2 + 1);
   ctx.textAlign = 'left';
-  ctx.textBaseline = 'top';
 
-  const titleFont = `800 40px ${FONT_FAMILY}`;
+  const titleFont = `800 42px ${FONT_FAMILY}`;
   ctx.font = titleFont;
   ctx.fillStyle = '#151412';
-  ctx.fillText(truncateText(ctx, item.name, width - pad * 2 - pillW - 24, titleFont), pad, 60);
+  ctx.textBaseline = 'middle';
+  ctx.fillText(
+    truncateText(ctx, item.name, width - pad * 2 - pillW - 28, titleFont),
+    pad,
+    10 + Math.round((headerH - 12) / 2),
+  );
+  ctx.textBaseline = 'top';
 
   ctx.fillStyle = '#E6DEC9';
   ctx.fillRect(0, headerH - 2, width, 2);
@@ -663,67 +962,28 @@ export async function exportSingleProductCardPng(
   drawUncroppedProductPhoto(ctx, 0, headerH, width, photoH, photoImg, logoImg);
   drawWatermarkClipped(ctx, 0, headerH, width, photoH, wmImg, opts.watermark);
 
-  // Footer details block
-  const fy = headerH + photoH;
-  ctx.fillStyle = '#FFFFFF';
-  ctx.fillRect(0, fy, width, infoH);
-  ctx.fillStyle = '#E6DEC9';
-  ctx.fillRect(0, fy, width, 2);
+  // Compact 1–2 line Size · Color · Fabric info bar directly below photo
+  if (specLines.length > 0) {
+    const specY = headerH + photoH;
+    ctx.fillStyle = '#FCFAF5';
+    ctx.fillRect(0, specY, width, specH);
+    ctx.fillStyle = '#E6DEC9';
+    ctx.fillRect(0, specY, width, 2);
 
-  let cy = fy + 26;
-  const innerW = width - pad * 2;
-  const specParts: string[] = [];
-  if (item.sizes && item.sizes !== '-') {
-    specParts.push(`${opts.lang === 'bn' ? 'সাইজ' : 'Sizes'}: ${item.sizes}`);
-  }
-  if (item.colors && item.colors !== '-') {
-    specParts.push(`${opts.lang === 'bn' ? 'কালার' : 'Color'}: ${item.colors}`);
-  }
-  if (item.fabric && item.fabric !== '-') {
-    specParts.push(`${opts.lang === 'bn' ? 'ফেব্রিক' : 'Fabric'}: ${item.fabric}`);
-  }
-  const specFont = `600 24px ${FONT_FAMILY}`;
-  const specLines = wrapText(ctx, specParts.join('  ·  '), innerW, specFont, 2);
-  ctx.font = specFont;
-  ctx.fillStyle = '#2B2723';
-  for (const sl of specLines) {
-    ctx.fillText(sl, pad, cy);
-    cy += 34;
+    ctx.font = specFont;
+    ctx.fillStyle = '#2B2823';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const totalSpecTextH = specLines.length * specLineH;
+    const firstLineCenterY = specY + (specH - totalSpecTextH) / 2 + specLineH / 2 + 1;
+    specLines.forEach((line, idx) => {
+      ctx.fillText(line, width / 2, firstLineCenterY + idx * specLineH);
+    });
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
   }
 
-  if (item.variantText) {
-    const vFont = `700 23px ${FONT_FAMILY}`;
-    ctx.font = vFont;
-    ctx.fillStyle = '#144530';
-    ctx.fillText(
-      truncateText(
-        ctx,
-        `${opts.lang === 'bn' ? 'ভেরিয়েন্ট / ডিজাইন:' : 'Variants:'} ${item.variantText}`,
-        innerW,
-        vFont,
-      ),
-      pad,
-      cy + 4,
-    );
-    cy += 36;
-  }
-
-  ctx.fillStyle = '#EFE9DD';
-  ctx.fillRect(pad, cy + 8, innerW, 2);
-  cy += 22;
-
-  const desc = String(item.features || '').trim() || CATALOG_BRAND_SLOGAN;
-  const descFont = `400 23px ${FONT_FAMILY}`;
-  const descLines = wrapText(ctx, desc, innerW, descFont, 2);
-  ctx.font = descFont;
-  ctx.fillStyle = '#5C554B';
-  for (const dl of descLines) {
-    if (cy + 30 > fy + infoH - 12) break;
-    ctx.fillText(dl, pad, cy);
-    cy += 31;
-  }
-
-  // Brand footer strip
+  // Sleek brand footer strip
   const barY = totalH - footerBarH;
   ctx.fillStyle = '#FAF8F4';
   ctx.fillRect(0, barY, width, footerBarH);
@@ -802,6 +1062,90 @@ export async function exportCatalogSheetPng(
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = 'high';
 
+  const n = items.length;
+
+  // SIGNATURE 3-PRODUCT VERTICAL SHOWCASE — EXACT 1:1 SQUARE (2000×2000) matching reference poster
+  if (n === 3) {
+    const w3Canvas = 2000;
+    const h3Canvas = 2000;
+    canvas.width = w3Canvas;
+    canvas.height = h3Canvas;
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+
+    // Subtle silk-cream vertical gradient background matching reference aesthetic
+    const bgGrad = ctx.createLinearGradient(0, 0, 0, h3Canvas);
+    bgGrad.addColorStop(0, '#FFFCF6');
+    bgGrad.addColorStop(0.55, '#FAF3E5');
+    bgGrad.addColorStop(1, '#F3EBD8');
+    ctx.fillStyle = bgGrad;
+    ctx.fillRect(0, 0, w3Canvas, h3Canvas);
+
+    // Top signature emerald bar
+    ctx.fillStyle = '#0B522D';
+    ctx.fillRect(0, 0, w3Canvas, 22);
+
+    // Large centered official SheVeils logo (retains embedded "Experience Elegance" beneath wordmark)
+    const bigLogoH = 268;
+    const bigLogoTop = 50;
+    if (logoImg) {
+      const lr = (logoImg.naturalWidth || 1) / (logoImg.naturalHeight || 1);
+      const lw = bigLogoH * lr;
+      ctx.drawImage(logoImg, (w3Canvas - lw) / 2, bigLogoTop, lw, bigLogoH);
+    } else {
+      ctx.font = `800 108px ${FONT_FAMILY}`;
+      ctx.fillStyle = '#0B522D';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(opts.companyName || 'SheVeils', w3Canvas / 2, bigLogoTop + bigLogoH / 2);
+    }
+
+    // Bold gold-flanked uppercase collection title line
+    const colTitle = (opts.subtitle || 'COLLECTION').trim().toUpperCase();
+    const subLineY = 392;
+    ctx.font = `800 39px ${FONT_FAMILY}`;
+    ctx.fillStyle = '#252320';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const subTw = ctx.measureText(colTitle).width;
+    ctx.fillText(colTitle, w3Canvas / 2, subLineY);
+
+    ctx.fillStyle = '#B88435';
+    const lineGap = 32;
+    const leftLineEnd = w3Canvas / 2 - subTw / 2 - lineGap;
+    const rightLineStart = w3Canvas / 2 + subTw / 2 + lineGap;
+    const outerMargin = 54;
+    if (leftLineEnd > outerMargin + 24) {
+      ctx.fillRect(outerMargin, subLineY - 2, leftLineEnd - outerMargin, 4.5);
+      ctx.fillRect(rightLineStart, subLineY - 2, w3Canvas - outerMargin - rightLineStart, 4.5);
+    }
+
+    // 3 tall side-by-side rounded showcase cards filling the exact 1:1 composition
+    const cardsPadX = 28;
+    const cardGap = 24;
+    const cardsTop = 468;
+    const cardsH = 1200;
+    const cardW = Math.floor((w3Canvas - cardsPadX * 2 - cardGap * 2) / 3);
+
+    for (let i = 0; i < 3; i++) {
+      drawThreeUpShowcaseCard({
+        ctx,
+        x: cardsPadX + i * (cardW + cardGap),
+        y: cardsTop,
+        w: cardW,
+        h: cardsH,
+        item: items[i],
+        photoImg: photoImgs[i],
+        logoImg,
+        wmImg,
+        opts,
+      });
+    }
+
+    drawEmeraldWaveFooter({ ctx, canvasW: w3Canvas, canvasH: h3Canvas, opts });
+    return canvas.toDataURL('image/png', 1.0);
+  }
+
   drawPosterChrome({
     ctx,
     canvasW: size,
@@ -812,8 +1156,6 @@ export async function exportCatalogSheetPng(
     logoH,
     footerH,
   });
-
-  const n = items.length;
 
   const renderCardAt = (
     idx: number,
@@ -844,14 +1186,6 @@ export async function exportCatalogSheetPng(
     const ch = contentH;
     renderCardAt(0, padX, contentTop, cw, ch, 'hero');
     renderCardAt(1, padX + cw + gap, contentTop, cw, ch, 'hero');
-  } else if (n === 3) {
-    // Featured horizontal hero card on top + 2 huge equal cards side-by-side below
-    const topH = Math.round((contentH - gap) * 0.44);
-    const botH = contentH - gap - topH;
-    renderCardAt(0, padX, contentTop, innerW, topH, 'horizontal');
-    const cw = Math.floor((innerW - gap) / 2);
-    renderCardAt(1, padX, contentTop + topH + gap, cw, botH, 'hero');
-    renderCardAt(2, padX + cw + gap, contentTop + topH + gap, cw, botH, 'hero');
   } else if (n === 4) {
     // Perfect 2 × 2 symmetrical square grid
     const cw = Math.floor((innerW - gap) / 2);

@@ -3,6 +3,7 @@ import type { Lang } from '@/i18n';
 import { capitalizeMethod, getDueAmount, getPaidAmount } from './format';
 import { getMediaUrl } from './supabase';
 import { saveOrShareDataUrl } from './native';
+import { CATALOG_BRAND_SLOGAN, CATALOG_LOGO_DARK_URL } from './catalogExporter';
 
 function esc(s: unknown): string {
   return String(s ?? '').replace(/[&<>"']/g, (c) =>
@@ -45,20 +46,16 @@ export function buildReceiptHtml(
       ? 'background:#FFF4E5; color:#E65100;'
       : 'background:#FFEBEE; color:#C62828;';
 
-  const logoUrl = safeMediaUrl(getMediaUrl(company.logo_path));
-  const logoHtml = logoUrl
-    ? `<img src="${esc(logoUrl)}" crossorigin="anonymous" alt="Logo" style="max-width:76px; max-height:76px; display:block; object-fit:contain;">`
-    : `<svg viewBox="0 0 100 100" width="64" height="64" fill="none" style="display:block;">
-        <g fill="#0866FF" opacity="0.9">
-          <ellipse cx="50" cy="20" rx="12" ry="18"/><ellipse cx="50" cy="80" rx="12" ry="18"/>
-          <ellipse cx="20" cy="50" rx="18" ry="12"/><ellipse cx="80" cy="50" rx="18" ry="12"/>
-          <ellipse cx="28" cy="28" rx="12" ry="16" transform="rotate(-45 28 28)"/>
-          <ellipse cx="72" cy="28" rx="12" ry="16" transform="rotate(45 72 28)"/>
-          <ellipse cx="28" cy="72" rx="12" ry="16" transform="rotate(45 28 72)"/>
-          <ellipse cx="72" cy="72" rx="12" ry="16" transform="rotate(-45 72 72)"/>
-        </g>
-        <circle cx="50" cy="50" r="15" fill="#0866FF"/>
-      </svg>`;
+  const origin =
+    typeof window !== 'undefined' && window.location?.origin ? window.location.origin : '';
+  const officialLogoUrl = `${origin}${CATALOG_LOGO_DARK_URL}`;
+  const rawLogoUrl = safeMediaUrl(getMediaUrl(company.logo_path));
+  const resolvedLogoUrl = rawLogoUrl
+    ? rawLogoUrl.startsWith('/')
+      ? `${origin}${rawLogoUrl}`
+      : rawLogoUrl
+    : officialLogoUrl;
+  const logoHtml = `<img src="${esc(resolvedLogoUrl)}" crossorigin="anonymous" alt="${esc(company.name || 'SheVeils')}" style="height:56px; width:auto; max-width:210px; display:block; object-fit:contain;" onerror="this.onerror=null;this.src='${esc(officialLogoUrl)}';">`;
 
   const itemsHtml = (order.items || [])
     .map((it) => {
@@ -101,15 +98,14 @@ export function buildReceiptHtml(
 
   return `
     <div id="receipt-render-area" style="font-family:'Noto Sans Bengali',system-ui,-apple-system,sans-serif; background:#ffffff; color:#1a1a1a; width:794px; padding:36px 44px 32px; box-sizing:border-box; font-size:12px; line-height:1.5;">
-      <div style="display:flex; align-items:center; gap:18px; padding-bottom:18px; border-bottom:2px solid #0866FF;">
+      <div style="display:flex; align-items:center; gap:18px; padding-bottom:18px; border-bottom:2px solid #144530;">
         <div style="flex-shrink:0;">${logoHtml}</div>
         <div style="flex:1; min-width:0;">
-          <div style="font-size:24px; font-weight:700; color:#0866FF; letter-spacing:-0.5px; line-height:1.15;">${esc(company.name || 'SheVeils')}</div>
-          ${company.address ? `<div style="font-size:11px; color:#666; margin-top:5px;">${esc(company.address)}</div>` : ''}
-          ${company.phone ? `<div style="font-size:11px; color:#666; margin-top:1px;">${esc(company.phone)}</div>` : ''}
+          <div style="font-size:11px; color:#555; margin-top:2px;">${esc(company.address || '')}</div>
+          ${company.phone ? `<div style="font-size:11px; color:#555; margin-top:2px;">${esc(company.phone)}</div>` : ''}
         </div>
         <div style="text-align:right; flex-shrink:0;">
-          <div style="font-size:16px; font-weight:800; color:#0866FF; font-variant-numeric:tabular-nums;">${orderNoStr}</div>
+          <div style="font-size:16px; font-weight:800; color:#144530; font-variant-numeric:tabular-nums;">${orderNoStr}</div>
           <div style="font-size:9.5px; color:#999; text-transform:uppercase; letter-spacing:1.5px; font-weight:700; margin-top:4px;">Date</div>
           <div style="font-size:13px; font-weight:700; color:#1a1a1a; margin-top:2px;">${orderDate}</div>
           <div style="margin-top:8px; display:inline-block; padding:4px 10px; border-radius:20px; font-size:10px; font-weight:700; letter-spacing:0.5px; ${badgeStyle}">
@@ -138,10 +134,10 @@ export function buildReceiptHtml(
       <table style="width:100%; border-collapse:collapse; margin-top:14px;">
         <thead>
           <tr>
-            <th style="padding:10px 12px; text-align:left; font-size:9.5px; text-transform:uppercase; letter-spacing:1.2px; color:#666; font-weight:700; background:#f5f8ff; border-bottom:2px solid #0866FF;">Description</th>
-            <th style="padding:10px 12px; text-align:right; font-size:9.5px; text-transform:uppercase; letter-spacing:1.2px; color:#666; font-weight:700; background:#f5f8ff; border-bottom:2px solid #0866FF; width:90px;">Unit Price</th>
-            <th style="padding:10px 12px; text-align:center; font-size:9.5px; text-transform:uppercase; letter-spacing:1.2px; color:#666; font-weight:700; background:#f5f8ff; border-bottom:2px solid #0866FF; width:55px;">Qty</th>
-            <th style="padding:10px 12px; text-align:right; font-size:9.5px; text-transform:uppercase; letter-spacing:1.2px; color:#666; font-weight:700; background:#f5f8ff; border-bottom:2px solid #0866FF; width:105px;">Amount</th>
+            <th style="padding:10px 12px; text-align:left; font-size:9.5px; text-transform:uppercase; letter-spacing:1.2px; color:#4b554e; font-weight:700; background:#f3f7f4; border-bottom:2px solid #144530;">Description</th>
+            <th style="padding:10px 12px; text-align:right; font-size:9.5px; text-transform:uppercase; letter-spacing:1.2px; color:#4b554e; font-weight:700; background:#f3f7f4; border-bottom:2px solid #144530; width:90px;">Unit Price</th>
+            <th style="padding:10px 12px; text-align:center; font-size:9.5px; text-transform:uppercase; letter-spacing:1.2px; color:#4b554e; font-weight:700; background:#f3f7f4; border-bottom:2px solid #144530; width:55px;">Qty</th>
+            <th style="padding:10px 12px; text-align:right; font-size:9.5px; text-transform:uppercase; letter-spacing:1.2px; color:#4b554e; font-weight:700; background:#f3f7f4; border-bottom:2px solid #144530; width:105px;">Amount</th>
           </tr>
         </thead>
         <tbody>${itemsHtml}</tbody>
@@ -162,7 +158,7 @@ export function buildReceiptHtml(
           </div>`
               : ''
           }
-          <div style="display:flex; justify-content:space-between; padding:12px 0 8px; margin-top:6px; border-top:2px solid #1a1a1a; font-size:16px; font-weight:700; color:#0866FF;">
+          <div style="display:flex; justify-content:space-between; padding:12px 0 8px; margin-top:6px; border-top:2px solid #1a1a1a; font-size:16px; font-weight:700; color:#144530;">
             <span>Total Amount</span><span>৳${total}</span>
           </div>
           <div style="display:flex; justify-content:space-between; padding:6px 0; font-size:12px; color:#555;">
@@ -178,8 +174,11 @@ export function buildReceiptHtml(
       </div>
 
       <div style="margin-top:26px; padding-top:18px; border-top:1px dashed #d0d0d0; text-align:center;">
-        <div style="font-size:13px; font-weight:600; color:#0866FF; letter-spacing:0.2px;">${thankYouLine}</div>
-        <div style="font-size:10px; color:#999; margin-top:6px;">
+        <div style="font-size:13px; font-weight:600; color:#144530; letter-spacing:0.2px;">${thankYouLine}</div>
+        <div style="font-size:10.5px; font-weight:700; color:#555; margin-top:6px;">
+          ${esc(CATALOG_BRAND_SLOGAN)}
+        </div>
+        <div style="font-size:10px; color:#888; margin-top:4px;">
           ${esc(company.name || 'SheVeils')}${company.phone ? ' · ' + esc(company.phone) : ''}${company.address ? ' · ' + esc(company.address) : ''}
         </div>
       </div>

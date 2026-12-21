@@ -33,7 +33,12 @@ import { writeLocalJson } from '@/lib/localCache';
 import { enqueuePendingAppAction } from '@/lib/offlineQueue';
 import { getMediaUrl, supabase } from '@/lib/supabase';
 import { uploadCatalogPhotoHD } from '@/lib/image';
-import { copyTextNativeOrWeb, saveOrShareDataUrl } from '@/lib/native';
+import {
+  copyTextNativeOrWeb,
+  hasNativeMediaBridge,
+  isNativeApp,
+  saveOrShareDataUrl,
+} from '@/lib/native';
 import { triggerHaptic } from '@/lib/haptics';
 import {
   DEFAULT_PRODUCT_CATALOG,
@@ -733,9 +738,17 @@ export const ProductCatalogTable: React.FC = () => {
           ? lang === 'bn'
             ? 'HD ক্যাটালগ ছবি শেয়ারের জন্য প্রস্তুত'
             : 'HD catalog ready to share'
-          : lang === 'bn'
-            ? `${params.fileName} ডাউনলোড হয়েছে`
-            : `Downloaded ${params.fileName}`,
+          : isNativeApp()
+            ? hasNativeMediaBridge()
+              ? lang === 'bn'
+                ? 'ছবি ফোনের গ্যালারিতে (SheVeils অ্যালবামে) সেভ হয়েছে'
+                : 'Saved image to Gallery (SheVeils album)'
+              : lang === 'bn'
+                ? 'ছবি ফোনের SheVeils ফোল্ডারে সেভ হয়েছে'
+                : 'Saved image to SheVeils folder on device'
+            : lang === 'bn'
+              ? `${params.fileName} ডাউনলোড হয়েছে`
+              : `Downloaded ${params.fileName}`,
       );
     } catch (err) {
       showToast(

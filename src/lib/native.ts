@@ -5,12 +5,27 @@ import { Keyboard } from '@capacitor/keyboard';
 import { Share } from '@capacitor/share';
 import { StatusBar, Style } from '@capacitor/status-bar';
 
+declare global {
+  interface Window {
+    AndroidMedia?: {
+      saveImage?: (base64Data: string, fileName: string, mimeType: string) => string;
+    };
+  }
+}
+
 export function isNativeApp(): boolean {
   try {
     return Capacitor.isNativePlatform();
   } catch {
     return false;
   }
+}
+
+export function hasNativeMediaBridge(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    typeof window.AndroidMedia?.saveImage === 'function'
+  );
 }
 
 export async function copyTextNativeOrWeb(text: string): Promise<boolean> {
@@ -179,6 +194,52 @@ export async function saveTextFileNativeOrWeb(params: {
   return 'downloaded';
 }
 
+function withUniqueSuffix(fileName: string): string {
+  const dot = fileName.lastIndexOf('.');
+  return dot > 0
+    ? `${fileName.slice(0, dot)}-${Date.now()}${fileName.slice(dot)}`
+    : `${fileName}-${Date.now()}`;
+}
+
+async function saveBase64DirectlyNative(params: {
+  base64Data: string;
+  fileName: string;
+  mimeType: string;
+}): Promise<string> {
+  const cleanBase64 = params.base64Data.replace(/\s+/g, '');
+  const isImage = params.mimeType.startsWith('image/');
+  const targets: Array<{ directory: Directory; path: string }> = isImage
+    ? [
+        { directory: Directory.ExternalStorage, path: `Pictures/SheVeils/${params.fileName}` },
+        { directory: Directory.ExternalStorage, path: `Download/SheVeils/${params.fileName}` },
+        { directory: Directory.Documents, path: `SheVeils/${params.fileName}` },
+        { directory: Directory.Documents, path: `SheVeils/${withUniqueSuffix(params.fileName)}` },
+        { directory: Directory.Data, path: `SheVeils/${params.fileName}` },
+      ]
+    : [
+        { directory: Directory.ExternalStorage, path: `Download/SheVeils/${params.fileName}` },
+        { directory: Directory.Documents, path: `SheVeils/${params.fileName}` },
+        { directory: Directory.Documents, path: `SheVeils/${withUniqueSuffix(params.fileName)}` },
+        { directory: Directory.Data, path: `SheVeils/${params.fileName}` },
+      ];
+
+  let lastErr: unknown = null;
+  for (const target of targets) {
+    try {
+      const saved = await Filesystem.writeFile({
+        path: target.path,
+        data: cleanBase64,
+        directory: target.directory,
+        recursive: true,
+      });
+      return saved.uri;
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw lastErr instanceof Error ? lastErr : new Error('Failed to save file on device');
+}
+
 /**
  * Save and/or share a binary file (PNG / PDF) cleanly across Web, PWA, and Capacitor Android.
  */
@@ -189,18 +250,37 @@ export async function saveOrShareDataUrl(params: {
   shareTitle?: string;
   preferShare?: boolean;
 }): Promise<'shared' | 'downloaded'> {
-  const { dataUrl, fileName, mimeType, shareTitle, preferShare } = params;
+  const { dataUrl, fileName, mimeType, shareTitle, preferShare = false } = params;
   const safeName = sanitizeFileName(fileName, 'SheVeils-Image.png');
   const title = shareTitle || safeName.replace(/\.[^.]+$/, '');
 
   if (isNativeApp()) {
     const base64Data = dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl;
-    await writeNativeCacheAndShare({
+    if (preferShare) {
+      await writeNativeCacheAndShare({
+        base64Data,
+        fileName: safeName,
+        shareTitle: title,
+      });
+      return 'shared';
+    }
+    if (
+      mimeType.startsWith('image/') &&
+      typeof window !== 'undefined' &&
+      typeof window.AndroidMedia?.saveImage === 'function'
+    ) {
+      const res = window.AndroidMedia.saveImage(base64Data, safeName, mimeType);
+      if (typeof res === 'string' && res.startsWith('ok:')) {
+        return 'downloaded';
+      }
+      // If MediaStore bridge reported an error, fall back to direct Filesystem write
+    }
+    await saveBase64DirectlyNative({
       base64Data,
       fileName: safeName,
-      shareTitle: title,
+      mimeType,
     });
-    return 'shared';
+    return 'downloaded';
   }
 
   const blob = dataUrlToBlob(dataUrl, mimeType);

@@ -674,6 +674,24 @@ export const HomePage: React.FC = () => {
             </span>
           </button>
 
+          {perms.view_analytics && (
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic('light');
+                navigate('/analytics');
+              }}
+              className="min-w-[76px] flex-1 rounded-xl py-2 px-2 flex flex-col items-center justify-center gap-1.5 text-center cursor-pointer hover:bg-[var(--surface-2)]"
+            >
+              <span className="w-9 h-9 rounded-full bg-[#1877f2]/12 text-[#1877f2] flex items-center justify-center">
+                <BarChart3 className="w-4 h-4" />
+              </span>
+              <span className="text-[11px] font-bold text-[var(--text)] whitespace-nowrap">
+                {lang === 'bn' ? 'অ্যানালিটিক্স' : 'Analytics'}
+              </span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => {

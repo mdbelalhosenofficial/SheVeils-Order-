@@ -49,11 +49,16 @@ if (fs.existsSync(manifestPath)) {
   ];
 
   const missingPermissions = permissionsToEnsure.filter((perm) => !manifest.includes(perm));
-  if (missingPermissions.length > 0) {
-    const tags = missingPermissions
-      .map((perm) => `    <uses-permission android:name="${perm}" />`)
-      .join('\n');
-    manifest = manifest.replace('<application', `${tags}\n\n    <application`);
+  let extraPermTags = missingPermissions
+    .map((perm) => `    <uses-permission android:name="${perm}" />`)
+    .join('\n');
+  if (!manifest.includes('android.permission.WRITE_EXTERNAL_STORAGE')) {
+    const legacyWriteTag =
+      '    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />';
+    extraPermTags = extraPermTags ? `${extraPermTags}\n${legacyWriteTag}` : legacyWriteTag;
+  }
+  if (extraPermTags) {
+    manifest = manifest.replace('<application', `${extraPermTags}\n\n    <application`);
   }
 
   if (!manifest.includes('androidx.core.content.FileProvider')) {
@@ -286,6 +291,8 @@ const javaSource = `package com.sheveils.orders;
 import android.Manifest;
 import android.app.AlarmManager;
 import android.app.PendingIntent;
+import android.content.ContentResolver;
+import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -294,15 +301,19 @@ import android.content.pm.PackageInstaller;
 import android.content.pm.PackageManager;
 import android.content.pm.Signature;
 import android.media.AudioAttributes;
+import android.media.MediaScannerConnection;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.print.PrintAttributes;
 import android.print.PrintDocumentAdapter;
 import android.print.PrintManager;
+import android.provider.MediaStore;
 import android.provider.Settings;
+import android.util.Base64;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
@@ -385,6 +396,7 @@ public class MainActivity extends BridgeActivity {
         webView.addJavascriptInterface(new AndroidHapticsBridge(), "AndroidHaptics");
         webView.addJavascriptInterface(new AndroidUpdaterBridge(), "AndroidUpdater");
         webView.addJavascriptInterface(new AndroidDutyAlertBridge(), "AndroidDutyAlert");
+        webView.addJavascriptInterface(new AndroidMediaBridge(), "AndroidMedia");
     }
 
     private void emitUpdateState(final String state, final int progress, final String message) {
@@ -1013,8 +1025,91 @@ public class MainActivity extends BridgeActivity {
             }
         }
     }
+
+    private class AndroidMediaBridge {
+        @JavascriptInterface
+        public String saveImage(final String base64Data, final String fileName, final String mimeType) {
+            try {
+                if (base64Data == null || base64Data.trim().isEmpty()) {
+                    return "err:Empty image data";
+                }
+                String cleanBase64 = base64Data.replaceAll("\\\\s+", "");
+                byte[] bytes = Base64.decode(cleanBase64, Base64.DEFAULT);
+                if (bytes == null || bytes.length == 0) {
+                    return "err:Invalid image bytes";
+                }
+
+                String safeMime = (mimeType != null && mimeType.startsWith("image/")) ? mimeType : "image/png";
+                String safeName = (fileName != null && !fileName.trim().isEmpty())
+                        ? fileName.trim().replaceAll("[^a-zA-Z0-9._-]", "_")
+                        : ("SheVeils-" + System.currentTimeMillis() + ".png");
+                if (!safeName.contains(".")) {
+                    safeName = safeName + ".png";
+                }
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    ContentResolver resolver = MainActivity.this.getContentResolver();
+                    ContentValues values = new ContentValues();
+                    values.put(MediaStore.Images.Media.DISPLAY_NAME, safeName);
+                    values.put(MediaStore.Images.Media.MIME_TYPE, safeMime);
+                    values.put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/SheVeils");
+                    values.put(MediaStore.Images.Media.IS_PENDING, 1);
+
+                    Uri collection = MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
+                    Uri itemUri = resolver.insert(collection, values);
+                    if (itemUri == null) {
+                        return "err:Could not create gallery entry";
+                    }
+
+                    try (OutputStream out = resolver.openOutputStream(itemUri)) {
+                        if (out == null) {
+                            resolver.delete(itemUri, null, null);
+                            return "err:Could not open gallery stream";
+                        }
+                        out.write(bytes);
+                        out.flush();
+                    } catch (Exception writeEx) {
+                        resolver.delete(itemUri, null, null);
+                        throw writeEx;
+                    }
+
+                    values.clear();
+                    values.put(MediaStore.Images.Media.IS_PENDING, 0);
+                    resolver.update(itemUri, values, null, null);
+                    return "ok:" + safeName;
+                } else {
+                    File picsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES);
+                    File albumDir = new File(picsDir, "SheVeils");
+                    if (!albumDir.exists() && !albumDir.mkdirs()) {
+                        return "err:Could not create Pictures/SheVeils folder";
+                    }
+                    File outFile = new File(albumDir, safeName);
+                    if (outFile.exists()) {
+                        int dot = safeName.lastIndexOf('.');
+                        String base = dot > 0 ? safeName.substring(0, dot) : safeName;
+                        String ext = dot > 0 ? safeName.substring(dot) : ".png";
+                        outFile = new File(albumDir, base + "-" + System.currentTimeMillis() + ext);
+                    }
+                    try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                        fos.write(bytes);
+                        fos.flush();
+                    }
+                    MediaScannerConnection.scanFile(
+                            MainActivity.this,
+                            new String[]{outFile.getAbsolutePath()},
+                            new String[]{safeMime},
+                            null
+                    );
+                    return "ok:" + outFile.getName();
+                }
+            } catch (Exception ex) {
+                String msg = ex.getMessage();
+                return "err:" + (msg != null && !msg.isEmpty() ? msg : "Save failed");
+            }
+        }
+    }
 }
 `;
 
 fs.writeFileSync(mainActivityPath, javaSource, 'utf8');
-console.log('[patch-android] Patched MainActivity.java with Print, Haptics, Updater, and DutyAlert bridges.');
+console.log('[patch-android] Patched MainActivity.java with Print, Haptics, Updater, DutyAlert, and Media bridges.');

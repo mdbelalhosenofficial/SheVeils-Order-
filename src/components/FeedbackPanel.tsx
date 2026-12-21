@@ -21,6 +21,7 @@ import { sendTeamMessageNotification } from '@/lib/dutyNotification';
 import { formatDateShort, formatTimeShort } from '@/lib/format';
 import { copyTextNativeOrWeb } from '@/lib/native';
 import { triggerHaptic } from '@/lib/haptics';
+import { isBelalAccount } from '@/lib/permissions';
 import type {
   AppFeedback,
   FeedbackPriority,
@@ -30,10 +31,11 @@ import type {
 
 export const FeedbackPanel: React.FC = () => {
   const { lang } = useI18n();
-  const { user, staff, isOwner } = useAuth();
+  const { user, staff } = useAuth();
   const { showToast } = useToast();
   const location = useLocation();
   const userId = user?.id || '';
+  const isBelal = isBelalAccount(user, staff);
 
   const [items, setItems] = useState<AppFeedback[]>([]);
   const [loading, setLoading] = useState(true);
@@ -56,11 +58,15 @@ export const FeedbackPanel: React.FC = () => {
       return;
     }
     try {
-      const { data, error } = await supabase
+      let query = supabase
         .from('app_feedback')
         .select('*')
         .order('created_at', { ascending: false })
         .limit(150);
+      if (!isBelal) {
+        query = query.eq('staff_id', userId);
+      }
+      const { data, error } = await query;
 
       if (error) {
         if (isTableMissingError(error)) {
@@ -77,7 +83,7 @@ export const FeedbackPanel: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  }, [showToast, userId]);
+  }, [isBelal, showToast, userId]);
 
   useEffect(() => {
     void loadFeedback();
@@ -96,9 +102,9 @@ export const FeedbackPanel: React.FC = () => {
           if (!active) return;
           if (payload.eventType === 'INSERT') {
             const row = payload.new as AppFeedback;
-            if (!row?.id || (!isOwner && row.staff_id !== userId)) return;
+            if (!row?.id || (!isBelal && row.staff_id !== userId)) return;
             setItems((prev) => (prev.some((i) => i.id === row.id) ? prev : [row, ...prev]));
-            if (isOwner && row.staff_id !== userId) {
+            if (isBelal && row.staff_id !== userId) {
               void sendTeamMessageNotification(
                 row.staff_name || 'Member',
                 row.title,
@@ -108,6 +114,7 @@ export const FeedbackPanel: React.FC = () => {
             }
           } else if (payload.eventType === 'UPDATE') {
             const row = payload.new as AppFeedback;
+            if (!isBelal && row.staff_id !== userId) return;
             setItems((prev) => prev.map((i) => (i.id === row.id ? row : i)));
           } else if (payload.eventType === 'DELETE') {
             const oldId = (payload.old as { id?: string })?.id;
@@ -121,7 +128,7 @@ export const FeedbackPanel: React.FC = () => {
       active = false;
       void supabase.removeChannel(ch);
     };
-  }, [isOwner, lang, tableMissing, userId]);
+  }, [isBelal, lang, tableMissing, userId]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -168,7 +175,7 @@ export const FeedbackPanel: React.FC = () => {
   };
 
   const handleUpdateStatus = async (item: AppFeedback, nextStatus: FeedbackStatus) => {
-    if (!isOwner) return;
+    if (!isBelal) return;
     const reply = (replyDrafts[item.id] ?? item.owner_reply ?? '').trim() || null;
     const patch = {
       status: nextStatus,
@@ -272,8 +279,8 @@ export const FeedbackPanel: React.FC = () => {
           </h3>
           <p className="text-[11px] text-[var(--text-soft)]">
             {lang === 'bn'
-              ? 'অ্যাপের কোথাও ভুল, স্লো বা নতুন আইডিয়া পেলে এখানে লিখুন — ওনার সরাসরি দেখতে পারবেন।'
-              : 'Spot a glitch or have an idea? Send it directly to the owner.'}
+              ? 'অ্যাপের কোথাও ভুল, অভিযোগ বা পরামর্শ থাকলে এখানে লিখুন — এটি সরাসরি শুধু বেলালের কাছে যাবে।'
+              : 'Spot a glitch or have an idea? This goes privately and directly to Belal only.'}
           </p>
         </div>
 
@@ -432,7 +439,7 @@ export const FeedbackPanel: React.FC = () => {
                 {item.owner_reply && (
                   <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/25 p-2.5 text-xs text-emerald-900 dark:text-emerald-200">
                     <span className="font-bold">
-                      {lang === 'bn' ? 'ওনারের উত্তর: ' : 'Owner Reply: '}
+                      {lang === 'bn' ? 'বেলালের উত্তর: ' : "Belal's Reply: "}
                     </span>
                     {item.owner_reply}
                   </div>
@@ -448,7 +455,7 @@ export const FeedbackPanel: React.FC = () => {
                     <span>{lang === 'bn' ? 'কপি' : 'Copy'}</span>
                   </button>
 
-                  {(isOwner || item.staff_id === userId) && (
+                  {(isBelal || item.staff_id === userId) && (
                     <button
                       type="button"
                       onClick={() => void handleDelete(item.id)}
@@ -460,7 +467,7 @@ export const FeedbackPanel: React.FC = () => {
                   )}
                 </div>
 
-                {isOwner && (
+                {isBelal && (
                   <div className="pt-2 border-t border-[var(--border-subtle)] space-y-2">
                     <input
                       type="text"
