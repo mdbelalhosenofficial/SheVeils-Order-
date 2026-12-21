@@ -113,7 +113,15 @@ export function buildOrdersPrintHtml(params: {
     })
     .join('');
 
-  const logoUrl = getMediaUrl(company.logo_path);
+  const rawLogoUrl = getMediaUrl(company.logo_path);
+  const logoUrl =
+    rawLogoUrl &&
+    (rawLogoUrl.startsWith('/') ||
+      rawLogoUrl.startsWith('https://') ||
+      rawLogoUrl.startsWith('http://') ||
+      rawLogoUrl.startsWith('data:image/'))
+      ? rawLogoUrl
+      : '';
   const logoHtml = logoUrl
     ? `<img src="${esc(logoUrl)}" crossorigin="anonymous" alt="Logo" style="height:32px;width:32px;object-fit:contain;border-radius:4px;" />`
     : '';
@@ -228,12 +236,18 @@ export function buildOrdersPrintHtml(params: {
         }
         @media print {
           html, body {
+            height: auto !important;
+            overflow: visible !important;
             background: #ffffff !important;
             color: #000000 !important;
             -webkit-print-color-adjust: exact;
             print-color-adjust: exact;
           }
-          .sheet { padding: 0; }
+          .sheet { padding: 0; overflow: visible !important; }
+          table { page-break-inside: auto !important; break-inside: auto !important; }
+          thead { display: table-header-group !important; }
+          tbody { display: table-row-group !important; }
+          tr { page-break-inside: avoid !important; break-inside: avoid !important; page-break-after: auto; }
           th { background: #ebebeb !important; color: #000000 !important; }
           @page {
             size: A4 portrait;
@@ -294,20 +308,31 @@ export function printOrdersHtmlDirect(html: string, jobName = 'SheVeils-Order-Re
   }
 
   const iframe = document.createElement('iframe');
-  iframe.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0;';
+  // Keep offscreen with real A4 width so browser paginates all rows properly without clipping
+  iframe.style.cssText = 'position:fixed;left:-10000px;top:0;width:794px;height:1123px;border:0;visibility:hidden;';
   document.body.appendChild(iframe);
-  const doc = iframe.contentWindow?.document;
-  if (!doc) return false;
+  const win = iframe.contentWindow;
+  const doc = win?.document;
+  if (!doc || !win) return false;
   doc.open();
   doc.write(html);
   doc.close();
-  setTimeout(() => {
-    iframe.contentWindow?.focus();
-    iframe.contentWindow?.print();
+  const cleanup = () => {
     setTimeout(() => {
       if (iframe.parentNode) document.body.removeChild(iframe);
-    }, 1500);
-  }, 450);
+    }, 1000);
+  };
+  win.onafterprint = cleanup;
+  setTimeout(() => {
+    try {
+      win.focus();
+      win.print();
+    } finally {
+      setTimeout(() => {
+        if (iframe.parentNode) document.body.removeChild(iframe);
+      }, 60_000);
+    }
+  }, 500);
   return true;
 }
 

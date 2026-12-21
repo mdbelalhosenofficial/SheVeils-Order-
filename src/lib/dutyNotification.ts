@@ -179,6 +179,43 @@ export async function sendDutySystemNotification(title: string, body: string): P
   }
 }
 
+export async function sendTeamMessageNotification(
+  senderName: string,
+  body: string,
+  channelLabel: string,
+  tag = 'sheveils-team-msg',
+): Promise<boolean> {
+  if (typeof window === 'undefined') return false;
+  playDutyChime();
+  if (!('Notification' in window) || Notification.permission !== 'granted') return false;
+
+  const title = `${senderName} (${channelLabel})`;
+  const opts: NotificationOptions = {
+    body: body.slice(0, 140),
+    icon: '/pwa-192x192.png',
+    badge: '/pwa-192x192.png',
+    tag,
+  };
+
+  try {
+    if ('serviceWorker' in navigator) {
+      const reg = await navigator.serviceWorker.getRegistration();
+      if (reg && typeof reg.showNotification === 'function') {
+        await reg.showNotification(title, opts);
+        return true;
+      }
+    }
+  } catch {
+    // Fallback
+  }
+  try {
+    new Notification(title, opts);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 const UPDATE_NOTIFIED_VERSION_KEY = 'sheveils_update_notified_version_v1';
 
 export async function sendAppUpdateSystemNotification(

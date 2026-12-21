@@ -20,7 +20,8 @@ import { useToast } from '@/hooks/useToast';
 import { isNetworkError, refreshPendingQueueStats, useSettings } from '@/hooks/useAppData';
 import { writeLocalJson } from '@/lib/localCache';
 import { enqueuePendingAppAction } from '@/lib/offlineQueue';
-import { supabase } from '@/lib/supabase';
+import { supabase, isSupabaseConfigured } from '@/lib/supabase';
+import { isTableMissingError } from '@/hooks/useTeamChat';
 import { copyTextNativeOrWeb } from '@/lib/native';
 import { triggerHaptic } from '@/lib/haptics';
 import type { AppSettings, DailyNoteEntry } from '@/types';
@@ -67,11 +68,50 @@ export const DailyNotepad: React.FC = () => {
   const { data: settings } = useSettings();
 
   const storageKey = getStorageKey(staff?.id);
+  const userId = staff?.id || '';
   const [notes, setNotes] = useState<DailyNoteEntry[]>(() => readLocalNotes(storageKey));
+  const [cloudReady, setCloudReady] = useState(false);
 
   useEffect(() => {
     setNotes(readLocalNotes(storageKey));
-  }, [storageKey]);
+    if (!userId || !isSupabaseConfigured || !navigator.onLine) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const { data, error } = await supabase
+          .from('staff_notes')
+          .select('id, title, body, tag, pinned, done, created_at, updated_at')
+          .eq('staff_id', userId)
+          .order('updated_at', { ascending: false })
+          .limit(100);
+        if (error) {
+          if (!isTableMissingError(error)) return;
+          return;
+        }
+        if (cancelled) return;
+        setCloudReady(true);
+        const remoteNotes: DailyNoteEntry[] = (data || []).map((r) => ({
+          id: String(r.id),
+          title: String(r.title || ''),
+          body: String(r.body || ''),
+          tag: r.tag ? String(r.tag) : undefined,
+          pinned: Boolean(r.pinned),
+          done: Boolean(r.done),
+          createdAt: String(r.created_at),
+          updatedAt: String(r.updated_at),
+        }));
+        if (remoteNotes.length > 0) {
+          setNotes(remoteNotes);
+          writeLocalNotes(storageKey, remoteNotes);
+        }
+      } catch {
+        // Keep local cache seamlessly
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [storageKey, userId]);
 
   const updateNotes = (updater: (prev: DailyNoteEntry[]) => DailyNoteEntry[]) => {
     setNotes((prev) => {
@@ -187,6 +227,27 @@ export const DailyNotepad: React.FC = () => {
       updatedAt: now,
     };
     updateNotes((prev) => [entry, ...prev]);
+    if (cloudReady && userId && navigator.onLine) {
+      void supabase
+        .from('staff_notes')
+        .insert({
+          staff_id: userId,
+          title: entry.title,
+          body: entry.body,
+          tag: entry.tag || null,
+          pinned: false,
+          done: false,
+        })
+        .select('id')
+        .single()
+        .then(({ data }) => {
+          if (data?.id) {
+            updateNotes((prev) =>
+              prev.map((n) => (n.id === entry.id ? { ...n, id: String(data.id) } : n)),
+            );
+          }
+        });
+    }
     setTitle('');
     setBody('');
     setTag('');
@@ -196,21 +257,40 @@ export const DailyNotepad: React.FC = () => {
 
   const handleTogglePin = (id: string) => {
     triggerHaptic('light');
+    let nextPinned = false;
     updateNotes((prev) =>
-      prev.map((n) => (n.id === id ? { ...n, pinned: !n.pinned } : n)),
+      prev.map((n) => {
+        if (n.id !== id) return n;
+        nextPinned = !n.pinned;
+        return { ...n, pinned: nextPinned };
+      }),
     );
+    if (cloudReady && !id.startsWith('note-') && navigator.onLine) {
+      void supabase.from('staff_notes').update({ pinned: nextPinned, updated_at: new Date().toISOString() }).eq('id', id);
+    }
   };
 
   const handleToggleDone = (id: string) => {
     triggerHaptic('light');
+    let nextDone = false;
     updateNotes((prev) =>
-      prev.map((n) => (n.id === id ? { ...n, done: !n.done } : n)),
+      prev.map((n) => {
+        if (n.id !== id) return n;
+        nextDone = !n.done;
+        return { ...n, done: nextDone };
+      }),
     );
+    if (cloudReady && !id.startsWith('note-') && navigator.onLine) {
+      void supabase.from('staff_notes').update({ done: nextDone, updated_at: new Date().toISOString() }).eq('id', id);
+    }
   };
 
   const handleDeleteNote = (id: string) => {
     triggerHaptic('warning');
     updateNotes((prev) => prev.filter((n) => n.id !== id));
+    if (cloudReady && !id.startsWith('note-') && navigator.onLine) {
+      void supabase.from('staff_notes').delete().eq('id', id);
+    }
     showToast(lang === 'bn' ? 'নোট মুছে ফেলা হয়েছে' : 'Note deleted', { variant: 'info' });
   };
 
@@ -218,19 +298,28 @@ export const DailyNotepad: React.FC = () => {
     e.preventDefault();
     if (!editingNote) return;
     const now = new Date().toISOString();
+    const nextTitle = editTitle.trim() || editingNote.title;
+    const nextBody = editBody.trim();
+    const nextTag = editTag || undefined;
     updateNotes((prev) =>
       prev.map((n) =>
         n.id === editingNote.id
           ? {
               ...n,
-              title: editTitle.trim() || n.title,
-              body: editBody.trim(),
-              tag: editTag || undefined,
+              title: nextTitle,
+              body: nextBody,
+              tag: nextTag,
               updatedAt: now,
             }
           : n,
       ),
     );
+    if (cloudReady && !editingNote.id.startsWith('note-') && navigator.onLine) {
+      void supabase
+        .from('staff_notes')
+        .update({ title: nextTitle, body: nextBody, tag: nextTag || null, updated_at: now })
+        .eq('id', editingNote.id);
+    }
     setEditingNote(null);
     triggerHaptic('success');
     showToast(lang === 'bn' ? 'নোট আপডেট হয়েছে' : 'Note updated');
@@ -609,12 +698,14 @@ export const DailyNotepad: React.FC = () => {
                       type="button"
                       onClick={() => {
                         triggerHaptic('light');
-                        navigate('/new');
+                        navigate('/new', {
+                          state: { rawOrderText: copyContent },
+                        });
                       }}
-                      className="h-8 px-3 rounded-md glass-sub text-[var(--text)] text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                      className="h-8 px-3 rounded-md bg-[#1877f2] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
                     >
-                      <ShoppingBag className="w-3.5 h-3.5 text-[var(--primary)]" />
-                      <span>{lang === 'bn' ? 'অর্ডার লিখুন' : 'New Order'}</span>
+                      <ShoppingBag className="w-3.5 h-3.5" />
+                      <span>{lang === 'bn' ? 'অর্ডারে রূপান্তর' : 'Convert to Order'}</span>
                     </button>
                   )}
                 </div>

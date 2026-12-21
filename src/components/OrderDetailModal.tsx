@@ -1280,6 +1280,43 @@ const OrderDetailSheet: React.FC<{
                 <Copy className="w-3.5 h-3.5" />
                 <span>{t('copy_message')}</span>
               </button>
+
+              {/* Status-Aware 1-Tap Quick Replies */}
+              <div className="pt-2 border-t border-[var(--border-subtle)] space-y-1.5">
+                <div className="text-[10.5px] font-bold text-[var(--text-soft)]">
+                  {lang === 'bn' ? 'দ্রুত রিপ্লাই কপি করুন' : 'Quick Reply Copy'}
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {[
+                    {
+                      label: lang === 'bn' ? 'কনফার্ম' : 'Confirmed',
+                      text: `আসসালামু আলাইকুম ${order.name}, আপনার অর্ডার #${order.order_no} (মোট ৳${order.total}) কনফার্ম করা হয়েছে। ধন্যবাদ সাথে থাকার জন্য 🌸`,
+                    },
+                    {
+                      label: lang === 'bn' ? 'পার্সেল প্রেরণ' : 'Dispatched',
+                      text: `আসসালামু আলাইকুম ${order.name}, আপনার অর্ডার #${order.order_no} পাঠানো হয়েছে। ডেলিভারি ম্যান কল দিলে অনুগ্রহ করে রিসিভ করবেন (বকেয়া: ৳${dueAmount})। 🌸`,
+                    },
+                    {
+                      label: lang === 'bn' ? 'বকেয়া রিমাইন্ডার' : 'Due Note',
+                      text: `প্রিয় ${order.name}, আপনার অর্ডার #${order.order_no}-এর বকেয়া ৳${dueAmount}। অনুগ্রহ করে পেমেন্ট সম্পন্ন হলে আমাদের জানান। ধন্যবাদ 🌸`,
+                    },
+                    {
+                      label: lang === 'bn' ? 'ঠিকানা যাচাই' : 'Check Address',
+                      text: `আসসালামু আলাইকুম ${order.name}, আপনার অর্ডার #${order.order_no}-এর ঠিকানাটি একবার যাচাই করবেন: "${order.address}" — কোনো পরিবর্তন থাকলে জানাবেন। 🌸`,
+                    },
+                  ].map((q) => (
+                    <button
+                      key={q.label}
+                      type="button"
+                      onClick={() => copy(q.text)}
+                      className="h-7 px-2.5 rounded-xl glass-sub text-[10.5px] font-bold text-[var(--primary)] inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <Copy className="w-2.5 h-2.5" />
+                      <span>{q.label}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
             </section>
 
             {/* Order History */}

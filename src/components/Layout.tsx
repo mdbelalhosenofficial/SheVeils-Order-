@@ -2,7 +2,6 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { NavLink, useLocation, useNavigate, useOutlet } from 'react-router-dom';
 import {
   AlertTriangle,
-  BarChart3,
   Bell,
   CloudCheck,
   CloudOff,
@@ -19,6 +18,7 @@ import { useI18n } from '@/i18n';
 import { useAuth } from '@/hooks/useAuth';
 import { usePermissions } from '@/hooks/usePermissions';
 import { useToast } from '@/hooks/useToast';
+import { useTeamMessages } from '@/hooks/useTeamChat';
 import {
   getSyncStateKind,
   triggerSyncNow,
@@ -78,18 +78,24 @@ function isEditableElementFocused(): boolean {
 const LayoutWorkers: React.FC<{
   onDutyAlert: (alert: DutyAlertState) => void;
   onUpdateFound: (info: AppUpdateInfo | null) => void;
-}> = ({ onDutyAlert, onUpdateFound }) => {
+  onUnreadChange: (count: number) => void;
+}> = ({ onDutyAlert, onUpdateFound, onUnreadChange }) => {
   const { lang } = useI18n();
   const { user, staff } = useAuth();
   const { showToast } = useToast();
   const native = isNativeApp();
 
   useRealtimeAndOfflineSync();
+  const { unreadCounts } = useTeamMessages({ notifyOnIncoming: true });
   useProducts();
   useSizes();
   const { data: settings } = useSettings();
   const { data: staffList = [] } = useStaffList();
   const dhakaClock = useDhakaClock();
+
+  useEffect(() => {
+    onUnreadChange(unreadCounts.total || 0);
+  }, [onUnreadChange, unreadCounts.total]);
 
   useEffect(() => {
     let mounted = true;
@@ -295,6 +301,7 @@ export const Layout: React.FC = () => {
   const [bannerDownloading, setBannerDownloading] = useState(false);
   const [bannerProgress, setBannerProgress] = useState(0);
   const [dutyAlertBanner, setDutyAlertBanner] = useState<DutyAlertState | null>(null);
+  const [unreadMessagesCount, setUnreadMessagesCount] = useState(0);
   const nativeKbRef = useRef(false);
   const swipeStartRef = useRef<{ x: number; y: number; time: number } | null>(null);
 
@@ -457,9 +464,13 @@ export const Layout: React.FC = () => {
 
   return (
     <div className="min-h-full flex flex-col text-[var(--text)]">
-      <LayoutWorkers onDutyAlert={setDutyAlertBanner} onUpdateFound={setAvailableUpdate} />
+      <LayoutWorkers
+        onDutyAlert={setDutyAlertBanner}
+        onUpdateFound={setAvailableUpdate}
+        onUnreadChange={setUnreadMessagesCount}
+      />
 
-      {/* Clean Top Bar (Logo + Brand left, Analytics + Sync right — no separate Settings button) */}
+      {/* Clean Top Bar (Logo + Brand left, Sync right) */}
       <header
         className={`sticky top-0 z-30 glass-nav border-x-0 border-t-0 rounded-none px-3 sm:px-4 pb-1.5 flex items-center justify-between gap-2.5 ${
           native
@@ -488,56 +499,51 @@ export const Layout: React.FC = () => {
         </NavLink>
 
         <div className="flex items-center gap-1.5 shrink-0">
-          {perms.view_analytics && (
-            <NavLink
-              to="/analytics"
-              onClick={() => triggerHaptic('light')}
-              title={t('nav_analytics')}
-              aria-label={t('nav_analytics')}
-              className={({ isActive }) =>
-                `w-9 h-9 rounded-xl flex items-center justify-center cursor-pointer shrink-0 touch-manipulation select-none ${
-                  isActive
-                    ? 'bg-[var(--primary)] text-white shadow-xs'
-                    : 'glass-sub text-[var(--text-soft)] hover:text-[var(--text)]'
-                }`
-              }
-            >
-              <BarChart3 className="w-[17px] h-[17px]" />
-            </NavLink>
-          )}
-
           <SyncStatusButton onOpenModal={() => setSyncModalOpen(true)} />
         </div>
       </header>
 
       <OfflinePendingBanner />
 
-      {/* Non-Blocking Floating Mini Update Notification */}
+      {/* Slim Non-Blocking Floating Update Strip */}
       {availableUpdate && !updateBannerDismissed && (
         <div
           role="status"
-          className="fixed bottom-[calc(70px+env(safe-area-inset-bottom))] right-3 left-3 sm:left-auto sm:w-[350px] z-35 bg-[var(--surface)] border border-[var(--primary)]/35 rounded-xl shadow-[var(--glass-shadow)] px-3 py-2.5 space-y-1.5"
+          className="fixed bottom-[calc(66px+env(safe-area-inset-bottom))] right-2.5 left-2.5 sm:left-auto sm:w-[340px] z-35 bg-[var(--surface)] border border-[var(--primary)]/35 rounded-xl shadow-[var(--glass-shadow)] px-2.5 py-2 flex items-center justify-between gap-2"
         >
-          <div className="flex items-start justify-between gap-2">
-            <div className="flex items-center gap-2 min-w-0">
-              <span className="w-7 h-7 rounded-lg bg-[#1877f2]/12 text-[#1877f2] flex items-center justify-center shrink-0">
-                {bannerDownloading ? (
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                ) : (
-                  <Download className="w-4 h-4" />
-                )}
-              </span>
-              <div className="min-w-0">
-                <div className="text-xs font-extrabold text-[var(--text)] truncate">
-                  {lang === 'bn'
-                    ? `নতুন আপডেট (v${availableUpdate.latestVersion})`
-                    : `Update Available (v${availableUpdate.latestVersion})`}
-                </div>
-                <div className="text-[11px] text-[var(--text-soft)] line-clamp-2 leading-snug">
-                  {updateSummaryText}
-                </div>
+          <div className="flex items-center gap-2 min-w-0 flex-1">
+            <span className="w-6 h-6 rounded-lg bg-[#1877f2]/12 text-[#1877f2] flex items-center justify-center shrink-0">
+              {bannerDownloading ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Download className="w-3.5 h-3.5" />
+              )}
+            </span>
+            <div className="min-w-0">
+              <div className="text-[11.5px] font-extrabold text-[var(--text)] truncate">
+                {lang === 'bn'
+                  ? `আপডেট v${availableUpdate.latestVersion}`
+                  : `Update v${availableUpdate.latestVersion}`}
+              </div>
+              <div className="text-[10px] text-[var(--text-soft)] truncate">
+                {updateSummaryText}
               </div>
             </div>
+          </div>
+
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              disabled={bannerDownloading}
+              onClick={handleQuickBannerUpdate}
+              className="h-7 px-2.5 rounded-lg bg-[#1877f2] hover:bg-[#0866ff] text-white text-[10.5px] font-bold inline-flex items-center cursor-pointer disabled:opacity-70 whitespace-nowrap"
+            >
+              {bannerDownloading
+                ? `${bannerProgress}%`
+                : lang === 'bn'
+                  ? 'আপডেট'
+                  : 'Update'}
+            </button>
             <button
               type="button"
               onClick={handleDismissUpdateBanner}
@@ -545,32 +551,6 @@ export const Layout: React.FC = () => {
               className="w-6 h-6 rounded-md hover:bg-[var(--surface-2)] text-[var(--text-soft)] flex items-center justify-center shrink-0 cursor-pointer"
             >
               <X className="w-3.5 h-3.5" />
-            </button>
-          </div>
-
-          <div className="flex items-center justify-end gap-1.5">
-            <button
-              type="button"
-              onClick={handleDismissUpdateBanner}
-              className="h-7 px-2.5 rounded-lg glass-sub text-[11px] font-bold text-[var(--text-soft)] cursor-pointer"
-            >
-              {lang === 'bn' ? 'পরে' : 'Later'}
-            </button>
-            <button
-              type="button"
-              disabled={bannerDownloading}
-              onClick={handleQuickBannerUpdate}
-              className="h-7 px-3 rounded-lg bg-[#1877f2] hover:bg-[#0866ff] text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-70"
-            >
-              <span>
-                {bannerDownloading
-                  ? lang === 'bn'
-                    ? `ডাউনলোড ${bannerProgress}%`
-                    : `Downloading ${bannerProgress}%`
-                  : lang === 'bn'
-                    ? 'আপডেট করুন'
-                    : 'Update Now'}
-              </span>
             </button>
           </div>
         </div>
@@ -781,11 +761,20 @@ export const Layout: React.FC = () => {
                         isActive ? 'text-[var(--primary)] stroke-[2.3]' : 'text-[var(--text-soft)] stroke-[1.9]'
                       }`}
                     />
-                    {sync.pendingCount > 0 && (
+                    {unreadMessagesCount > 0 ? (
                       <span
-                        aria-hidden="true"
-                        className="absolute -top-0.5 -right-1 w-2 h-2 rounded-full bg-[#e41e3f] ring-2 ring-[var(--nav-glass)]"
-                      />
+                        aria-label={`${unreadMessagesCount} unread`}
+                        className="absolute -top-1.5 -right-2 min-w-[16px] h-[16px] px-1 rounded-full bg-[#e41e3f] text-white text-[9.5px] font-bold flex items-center justify-center tabular-nums ring-2 ring-[var(--nav-glass)]"
+                      >
+                        {unreadMessagesCount > 99 ? '99+' : unreadMessagesCount}
+                      </span>
+                    ) : (
+                      sync.pendingCount > 0 && (
+                        <span
+                          aria-hidden="true"
+                          className="absolute -top-0.5 -right-1 w-2 h-2 rounded-full bg-[#e41e3f] ring-2 ring-[var(--nav-glass)]"
+                        />
+                      )
                     )}
                   </span>
                   <span

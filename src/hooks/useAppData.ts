@@ -3818,8 +3818,10 @@ export function useRealtimeAndOfflineSync() {
       }
     };
 
+    let active = true;
+    const channelSuffix = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     const channel = supabase
-      .channel('sheveils-orders-realtime')
+      .channel(`sheveils-orders-realtime-${channelSuffix}`)
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'orders' },
@@ -3910,10 +3912,12 @@ export function useRealtimeAndOfflineSync() {
         },
       )
       .subscribe((status) => {
+        if (!active) return;
         updateSyncSnapshot({ realtimeConnected: status === 'SUBSCRIBED' });
       });
 
     return () => {
+      active = false;
       if (realtimeTimerRef.current) {
         window.clearTimeout(realtimeTimerRef.current);
         realtimeTimerRef.current = null;

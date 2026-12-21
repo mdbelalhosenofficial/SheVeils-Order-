@@ -26,9 +26,11 @@ import { triggerHaptic } from '@/lib/haptics';
 import { QuotationModal } from '@/components/QuotationModal';
 import { ProductCatalogTable } from '@/components/ProductCatalogTable';
 import { DailyNotepad } from '@/components/DailyNotepad';
+import { TeamChatPanel } from '@/components/TeamChatPanel';
+import { useTeamMessages } from '@/hooks/useTeamChat';
 import type { SavedMessage } from '@/types';
 
-type WorkspaceSubTab = 'messages' | 'catalog' | 'notepad';
+type WorkspaceSubTab = 'chat' | 'messages' | 'catalog' | 'notepad';
 
 export const MessagesPage: React.FC = () => {
   const { lang, t } = useI18n();
@@ -41,8 +43,11 @@ export const MessagesPage: React.FC = () => {
 
   const tabParam = searchParams.get('tab');
   const resolvedTab: WorkspaceSubTab =
-    tabParam === 'catalog' || tabParam === 'notepad' ? tabParam : 'messages';
+    tabParam === 'chat' || tabParam === 'catalog' || tabParam === 'notepad' || tabParam === 'messages'
+      ? tabParam
+      : 'chat';
 
+  const { unreadCounts } = useTeamMessages();
   const [activeTab, setActiveTab] = useState<WorkspaceSubTab>(resolvedTab);
 
   useEffect(() => {
@@ -51,7 +56,7 @@ export const MessagesPage: React.FC = () => {
 
   const selectSubTab = (tab: WorkspaceSubTab) => {
     setActiveTab(tab);
-    if (tab === 'messages') {
+    if (tab === 'chat') {
       setSearchParams({}, { replace: true });
     } else {
       setSearchParams({ tab }, { replace: true });
@@ -351,14 +356,15 @@ export const MessagesPage: React.FC = () => {
       {/* Sleek Workspace Switcher + Quick Quote */}
       <div className="glass-panel rounded-3xl p-2 flex items-center justify-between gap-2">
         <div
-          className="flex-1 min-w-0 grid grid-cols-3 gap-1 p-0.5 rounded-2xl bg-[var(--surface-2)] border border-[var(--border-subtle)]"
+          className="flex-1 min-w-0 grid grid-cols-4 gap-1 p-0.5 rounded-2xl bg-[var(--surface-2)] border border-[var(--border-subtle)]"
           role="tablist"
         >
           {(
             [
-              { id: 'messages', bn: 'সেভ মেসেজ', en: 'Saved Msgs' },
-              { id: 'catalog', bn: 'প্রোডাক্ট টেবিল', en: 'Product Table' },
-              { id: 'notepad', bn: 'নোটপ্যাড', en: 'Notepad' },
+              { id: 'chat', bn: 'টিম চ্যাট', en: 'Team', badge: unreadCounts.total },
+              { id: 'messages', bn: 'সেভ মেসেজ', en: 'Saved', badge: 0 },
+              { id: 'catalog', bn: 'ক্যাটালগ', en: 'Catalog', badge: 0 },
+              { id: 'notepad', bn: 'নোটপ্যাড', en: 'Notes', badge: 0 },
             ] as const
           ).map((tab) => {
             const active = activeTab === tab.id;
@@ -372,13 +378,18 @@ export const MessagesPage: React.FC = () => {
                   triggerHaptic('light');
                   selectSubTab(tab.id);
                 }}
-                className={`h-8 px-1.5 rounded-xl text-[11px] font-bold truncate cursor-pointer transition-colors ${
+                className={`h-8 px-1 rounded-xl text-[10.5px] font-bold truncate cursor-pointer transition-colors inline-flex items-center justify-center gap-1 ${
                   active
                     ? 'bg-[var(--surface)] text-[var(--primary)] shadow-xs border border-[var(--border)]'
                     : 'text-[var(--text-soft)] hover:text-[var(--text)]'
                 }`}
               >
-                {lang === 'bn' ? tab.bn : tab.en}
+                <span className="truncate">{lang === 'bn' ? tab.bn : tab.en}</span>
+                {tab.badge > 0 && (
+                  <span className="min-w-[16px] h-[16px] px-1 rounded-full bg-rose-500 text-white text-[9px] font-extrabold inline-flex items-center justify-center shrink-0">
+                    {tab.badge}
+                  </span>
+                )}
               </button>
             );
           })}
@@ -398,7 +409,9 @@ export const MessagesPage: React.FC = () => {
         </button>
       </div>
 
-      {activeTab === 'catalog' ? (
+      {activeTab === 'chat' ? (
+        <TeamChatPanel />
+      ) : activeTab === 'catalog' ? (
         <ProductCatalogTable />
       ) : activeTab === 'notepad' ? (
         <DailyNotepad />

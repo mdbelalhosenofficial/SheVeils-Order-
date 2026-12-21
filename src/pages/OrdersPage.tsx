@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useQueryClient, type InfiniteData } from '@tanstack/react-query';
 import {
   Calendar,
@@ -19,6 +19,7 @@ import { useToast } from '@/hooks/useToast';
 import {
   type DateFilterKind,
   filterOrdersLocally,
+  getDateRangeIso,
   getDefaultOrdersQueryKey,
   triggerSyncNow,
   useAllCachedOrders,
@@ -45,7 +46,7 @@ import {
   printOrdersTable,
   shareOrdersPrintSheetNative,
 } from '@/lib/printOrders';
-import { exportOrdersCSV } from '@/lib/exportData';
+import { exportOrdersCSV, fetchAllOrdersForPrint } from '@/lib/exportData';
 import { isNativeApp } from '@/lib/native';
 import { triggerHaptic } from '@/lib/haptics';
 import type { Order, OrderSource, OrderStatus } from '@/types';
@@ -68,7 +69,9 @@ export const OrdersPage: React.FC = () => {
   const maskPhone = !perms.view_customer_phone;
   const { showToast } = useToast();
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const qc = useQueryClient();
+  const [exportingAll, setExportingAll] = useState(false);
 
   const [searchInput, setSearchInput] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
@@ -509,39 +512,83 @@ export const OrdersPage: React.FC = () => {
     return t('all_orders');
   }, [dateFilter, t]);
 
-  // Direct A4 Portrait Print (Android PrintManager on APK, window.print on Web; Preview Modal fallback if bridge absent)
-  const handleDirectPrint = () => {
-    triggerHaptic('light');
-    if (ordersToPrint.length === 0) {
-      showToast(t('no_orders'), { variant: 'info' });
-      return;
+  // Pull ALL matching orders from Supabase (never limited by infinite scroll pagination!)
+  const resolveAllOrdersForPrintOrExport = async (): Promise<Order[]> => {
+    if (selectedIds.size > 0) {
+      return combinedVisibleOrders.filter((o) => selectedIds.has(o.id));
     }
-    if (isNativeApp() && !hasNativePrintBridge()) {
-      const html = buildOrdersPrintHtml({
-        orders: ordersToPrint,
+    if (navigator.onLine) {
+      try {
+        const range = getDateRangeIso(dateFilter);
+        const serverAll = await fetchAllOrdersForPrint({
+          search: searchInput,
+          dateFrom: range.from,
+          dateTo: range.to,
+          statusFilter,
+          sourceFilter,
+          staffFilter: canViewAllOrders ? staffFilter : undefined,
+          canViewAllOrders,
+          userId: user?.id,
+        });
+        const seen = new Set<string>();
+        const merged: Order[] = [];
+        for (const o of [...filteredQueueOrders, ...serverAll]) {
+          if (!o?.id || seen.has(o.id)) continue;
+          seen.add(o.id);
+          merged.push(o);
+        }
+        return merged;
+      } catch {
+        // Fallback to full local cached pool if network drops mid-fetch
+      }
+    }
+    const localPool = baseMatchingOrders.filter((o) =>
+      statusFilter === 'all' ? true : normalizeOrderStatus(o.status) === statusFilter,
+    );
+    return localPool.length > combinedVisibleOrders.length ? localPool : combinedVisibleOrders;
+  };
+
+  // Direct A4 Portrait Print (fetches ALL matching orders first!)
+  const handleDirectPrint = async () => {
+    if (exportingAll) return;
+    triggerHaptic('light');
+    setExportingAll(true);
+    try {
+      const targetOrders = await resolveAllOrdersForPrintOrExport();
+      if (targetOrders.length === 0) {
+        showToast(t('no_orders'), { variant: 'info' });
+        return;
+      }
+      if (isNativeApp() && !hasNativePrintBridge()) {
+        const html = buildOrdersPrintHtml({
+          orders: targetOrders,
+          company,
+          dateFilterLabel,
+          searchQuery: searchInput,
+          lang,
+          maskPhone,
+        });
+        setNativePrintHtml(html);
+        return;
+      }
+      printOrdersTable({
+        orders: targetOrders,
         company,
         dateFilterLabel,
         searchQuery: searchInput,
         lang,
         maskPhone,
       });
-      setNativePrintHtml(html);
-      return;
+    } finally {
+      setExportingAll(false);
     }
-    printOrdersTable({
-      orders: ordersToPrint,
-      company,
-      dateFilterLabel,
-      searchQuery: searchInput,
-      lang,
-      maskPhone,
-    });
   };
 
   const handleShareNativePrint = async () => {
     try {
+      const targetOrders = await resolveAllOrdersForPrintOrExport();
       await shareOrdersPrintSheetNative({
-        orders: ordersToPrint,
+        orders: targetOrders,
         company,
         dateFilterLabel,
         searchQuery: searchInput,
@@ -553,17 +600,20 @@ export const OrdersPage: React.FC = () => {
     }
   };
 
-  // Export Excel-ready UTF-8 CSV (with BOM for Bangla & Formula Phone formatting)
+  // Export Excel-ready UTF-8 CSV (fetches ALL matching orders!)
   const handleExportExcel = async () => {
+    if (exportingAll) return;
     triggerHaptic('light');
-    if (ordersToPrint.length === 0) {
-      showToast(t('no_orders'), { variant: 'info' });
-      return;
-    }
+    setExportingAll(true);
     try {
+      const targetOrders = await resolveAllOrdersForPrintOrExport();
+      if (targetOrders.length === 0) {
+        showToast(t('no_orders'), { variant: 'info' });
+        return;
+      }
       const stamp = new Date().toISOString().slice(0, 10);
       const result = await exportOrdersCSV(
-        ordersToPrint,
+        targetOrders,
         `sheveils_orders_${stamp}.csv`,
         maskPhone,
       );
@@ -571,16 +621,29 @@ export const OrdersPage: React.FC = () => {
       showToast(
         result === 'shared'
           ? lang === 'bn'
-            ? `${ordersToPrint.length}টি অর্ডার Excel ফাইল শেয়ার/সেভের জন্য প্রস্তুত`
-            : `Prepared ${ordersToPrint.length} order(s) for Excel export`
+            ? `${targetOrders.length}টি অর্ডার Excel ফাইল শেয়ার/সেভের জন্য প্রস্তুত`
+            : `Prepared ${targetOrders.length} order(s) for Excel export`
           : lang === 'bn'
-            ? `${ordersToPrint.length}টি অর্ডার Excel ফাইল ডাউনলোড হয়েছে`
-            : `Exported ${ordersToPrint.length} order(s) to Excel CSV`,
+            ? `${targetOrders.length}টি অর্ডার Excel ফাইল ডাউনলোড হয়েছে`
+            : `Exported ${targetOrders.length} order(s) to Excel CSV`,
       );
     } catch (err) {
       showToast((err as Error).message || t('error_generic'), { variant: 'error' });
+    } finally {
+      setExportingAll(false);
     }
   };
+
+  // Support /orders?action=print shortcut from Business Tools menu
+  useEffect(() => {
+    if (searchParams.get('action') === 'print' && canExportPrint && !exportingAll) {
+      const next = new URLSearchParams(searchParams);
+      next.delete('action');
+      setSearchParams(next, { replace: true });
+      void handleDirectPrint();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchParams, canExportPrint]);
 
   return (
     <div className="space-y-2.5 pb-4">
@@ -679,24 +742,30 @@ export const OrdersPage: React.FC = () => {
           <>
             <button
               type="button"
+              disabled={exportingAll}
               onClick={handleExportExcel}
               title={lang === 'bn' ? 'Excel এক্সপোর্ট' : 'Export Excel'}
               aria-label={lang === 'bn' ? 'Excel এক্সপোর্ট' : 'Export Excel'}
-              className="h-10 w-9 sm:w-auto sm:px-3 rounded-2xl glass-card text-emerald-700 dark:text-emerald-400 text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer tactile shrink-0"
+              className="h-10 w-9 sm:w-auto sm:px-3 rounded-2xl glass-card text-emerald-700 dark:text-emerald-400 text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer tactile shrink-0 disabled:opacity-50"
             >
               <FileSpreadsheet className="w-4 h-4 shrink-0" />
-              <span className="hidden sm:inline">{lang === 'bn' ? 'Excel' : 'Export Excel'}</span>
+              <span className="hidden sm:inline">
+                {exportingAll ? (lang === 'bn' ? 'লোড হচ্ছে...' : 'Loading...') : lang === 'bn' ? 'Excel' : 'Export Excel'}
+              </span>
             </button>
 
             <button
               type="button"
+              disabled={exportingAll}
               onClick={handleDirectPrint}
               title={t('print_list')}
               aria-label={t('print_list')}
-              className="h-10 w-9 sm:w-auto sm:px-3 rounded-2xl glass-card text-[var(--text)] text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer tactile shrink-0"
+              className="h-10 w-9 sm:w-auto sm:px-3 rounded-2xl glass-card text-[var(--text)] text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer tactile shrink-0 disabled:opacity-50"
             >
               <Printer className="w-4 h-4 text-[var(--primary)] shrink-0" />
-              <span className="hidden sm:inline">{t('print_list')}</span>
+              <span className="hidden sm:inline">
+                {exportingAll ? (lang === 'bn' ? 'লোড হচ্ছে...' : 'Loading...') : t('print_list')}
+              </span>
             </button>
           </>
         )}

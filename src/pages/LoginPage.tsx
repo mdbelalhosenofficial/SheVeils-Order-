@@ -14,7 +14,8 @@ import {
 import { useAuth } from '@/hooks/useAuth';
 import { useI18n } from '@/i18n';
 import { useTheme } from '@/hooks/useTheme';
-import { isSupabaseConfigured } from '@/lib/supabase';
+import { useSettings } from '@/hooks/useAppData';
+import { getMediaUrl, isSupabaseConfigured } from '@/lib/supabase';
 import { isNativeApp } from '@/lib/native';
 import { triggerHaptic } from '@/lib/haptics';
 import { PWAInstallButton } from '@/components/PWAInstallButton';
@@ -23,6 +24,8 @@ export const LoginPage: React.FC = () => {
   const { user, staff, loading, authError, signIn } = useAuth();
   const { lang, setLang, t } = useI18n();
   const { theme, toggleTheme } = useTheme();
+  const { data: settings } = useSettings();
+  const logoSrc = getMediaUrl(settings?.company?.logo_path) || '/brand-logo.png';
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -106,8 +109,12 @@ export const LoginPage: React.FC = () => {
         <div className="flex flex-col items-center text-center mb-6">
           <div className="w-20 h-20 rounded-2xl overflow-hidden bg-black border border-[var(--border)] mb-3">
             <img
-              src="/brand-logo.png"
+              src={logoSrc}
               alt="SheVeils"
+              onError={(e) => {
+                const img = e.currentTarget as HTMLImageElement;
+                if (!img.src.endsWith('/brand-logo.png')) img.src = '/brand-logo.png';
+              }}
               className="w-full h-full object-cover"
             />
           </div>

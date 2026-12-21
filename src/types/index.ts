@@ -215,12 +215,15 @@ export interface QuoteTemplateConfig {
 
 export interface ProductCatalogSpec {
   id: string;
+  product_id?: string | null;
+  sku?: string;
   name: string;
   price: string;
   sizes: string;
   colors: string;
   fabric: string;
   features: string;
+  image_path?: string | null;
 }
 
 export interface DailyNoteEntry {
@@ -232,6 +235,36 @@ export interface DailyNoteEntry {
   done: boolean;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface TeamMessage {
+  id: string;
+  channel: 'group' | 'dm';
+  sender_id: string;
+  sender_name?: string;
+  recipient_id?: string | null;
+  body: string;
+  created_at: string;
+}
+
+export type FeedbackType = 'bug' | 'improvement' | 'complaint';
+export type FeedbackPriority = 'normal' | 'urgent';
+export type FeedbackStatus = 'open' | 'in_progress' | 'resolved';
+
+export interface AppFeedback {
+  id: string;
+  staff_id: string;
+  staff_name: string;
+  type: FeedbackType;
+  priority: FeedbackPriority;
+  title: string;
+  description: string;
+  page_path?: string | null;
+  status: FeedbackStatus;
+  owner_reply?: string | null;
+  resolved_at?: string | null;
+  created_at: string;
+  updated_at: string;
 }
 
 export interface CompanySettings {

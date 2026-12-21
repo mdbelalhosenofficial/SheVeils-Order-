@@ -7,10 +7,12 @@ import {
   CloudOff,
   CloudUpload,
   FileSpreadsheet,
+  MessageSquareWarning,
   NotebookPen,
   Plus,
   ShoppingBag,
   TableProperties,
+  X,
 } from 'lucide-react';
 import { useI18n } from '@/i18n';
 import { usePermissions } from '@/hooks/usePermissions';
@@ -18,6 +20,7 @@ import { getSyncStateKind, triggerSyncNow, useSyncStore } from '@/hooks/useAppDa
 import { triggerHaptic } from '@/lib/haptics';
 import { QuotationModal } from '@/components/QuotationModal';
 import { SyncStatusModal } from '@/components/SyncStatusModal';
+import { FeedbackPanel } from '@/components/FeedbackPanel';
 import SettingsPage from '@/pages/SettingsPage';
 
 export const MorePage: React.FC = () => {
@@ -29,6 +32,7 @@ export const MorePage: React.FC = () => {
 
   const [quoteOpen, setQuoteOpen] = useState(false);
   const [syncOpen, setSyncOpen] = useState(false);
+  const [feedbackOpen, setFeedbackOpen] = useState(false);
 
   const SyncIcon =
     syncKind === 'synced'
@@ -131,14 +135,26 @@ export const MorePage: React.FC = () => {
         id: 'export',
         titleBn: 'প্রিন্ট ও এক্সপোর্ট',
         titleEn: 'Print & Export',
-        subBn: 'অর্ডার শিট ও এক্সেল CSV',
-        subEn: 'Order sheets & CSV export',
+        subBn: 'সব অর্ডার শিট ও CSV',
+        subEn: 'All orders print & CSV',
         icon: FileSpreadsheet,
         iconBg: 'bg-teal-500/12',
         iconFg: 'text-teal-600 dark:text-teal-400',
-        onClick: () => navigate('/orders'),
+        onClick: () => navigate('/orders?action=print'),
       });
     }
+
+    items.push({
+      id: 'feedback',
+      titleBn: 'অভিযোগ ও পরামর্শ',
+      titleEn: 'Feedback & Bugs',
+      subBn: 'বাগ রিপোর্ট বা উন্নতির প্রস্তাব',
+      subEn: 'Report issues or ideas',
+      icon: MessageSquareWarning,
+      iconBg: 'bg-rose-500/12',
+      iconFg: 'text-rose-600 dark:text-rose-400',
+      onClick: () => setFeedbackOpen(true),
+    });
 
     items.push({
       id: 'sync',
@@ -233,6 +249,39 @@ export const MorePage: React.FC = () => {
             void triggerSyncNow();
           }}
         />
+      )}
+      {feedbackOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={() => setFeedbackOpen(false)}
+        >
+          <div
+            className="w-full sm:max-w-2xl max-h-[90dvh] flex flex-col bg-[var(--bg)] border border-[var(--border)] rounded-t-3xl sm:rounded-3xl shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-4 py-3 border-b border-[var(--border-subtle)] flex items-center justify-between gap-2 shrink-0 bg-[var(--surface)]">
+              <div className="flex items-center gap-2 min-w-0">
+                <MessageSquareWarning className="w-4 h-4 text-rose-500 shrink-0" />
+                <h2 className="text-sm font-extrabold text-[var(--text)] truncate">
+                  {lang === 'bn' ? 'অভিযোগ, বাগ রিপোর্ট ও পরামর্শ' : 'Feedback & Bug Reports'}
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setFeedbackOpen(false)}
+                aria-label={lang === 'bn' ? 'বন্ধ করুন' : 'Close'}
+                className="w-8 h-8 rounded-full hover:bg-[var(--surface-2)] text-[var(--text-soft)] flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto p-3 sm:p-4">
+              <FeedbackPanel />
+            </div>
+          </div>
+        </div>
       )}
     </>
   );

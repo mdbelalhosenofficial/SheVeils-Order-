@@ -35,6 +35,7 @@ import {
 import {
   analyzeAddressCompleteness,
   buildMissingAddressMessage,
+  parseCustomerOrderMessage,
 } from '@/lib/smartParser';
 import { getOrderStatusLabel } from '@/lib/orderStatus';
 import {
@@ -88,8 +89,13 @@ export const NewOrderPage: React.FC = () => {
   const editOrder = (location.state as { editOrder?: Order } | null)?.editOrder ?? null;
   const quotePrefill =
     (location.state as { quotePrefill?: QuoteToOrderPrefill } | null)?.quotePrefill ?? null;
+  const rawOrderText =
+    (location.state as { rawOrderText?: string } | null)?.rawOrderText ?? null;
   const isEditMode = Boolean(editOrder);
   const canSubmitOrder = isEditMode ? canEditOrder(editOrder) : perms.create_orders;
+  const [pasteBoxText, setPasteBoxText] = useState('');
+  const [showPasteBox, setShowPasteBox] = useState(false);
+  const appliedRawTextRef = useRef<string | null>(null);
 
   const [source, setSource] = useState<OrderSource | null>(() =>
     editOrder ? editOrder.source || 'other' : null,
@@ -250,6 +256,65 @@ export const NewOrderPage: React.FC = () => {
       })),
     );
   }, [isEditMode, quotePrefill]);
+
+  // Apply pasted raw order form text (from DailyNotepad or Smart Paste box)
+  const applyParsedOrderText = (raw: string) => {
+    const clean = raw.trim();
+    if (!clean) return;
+    const parsed = parseCustomerOrderMessage(clean, activeProducts, sizes, settings);
+    let filled = 0;
+    if (parsed.phone) {
+      setPhone(formatBdPhoneInput(parsed.phone));
+      filled += 1;
+    }
+    if (parsed.name) {
+      setName(parsed.name);
+      filled += 1;
+    }
+    if (parsed.address) {
+      setAddress(parsed.address);
+      filled += 1;
+    }
+    if (parsed.suggestedLocation) {
+      setDeliveryLoc(parsed.suggestedLocation);
+      setDeliveryCharge(
+        parsed.suggestedLocation === 'inside' ? deliveryCfg.inside : deliveryCfg.outside,
+      );
+      filled += 1;
+    }
+    if (parsed.matchedProduct) {
+      setSelectedProductId(parsed.matchedProduct.id);
+      if (parsed.matchedVariant) setSelectedVariant(parsed.matchedVariant);
+      if (parsed.matchedSize) setSelectedSize(parsed.matchedSize);
+      if (parsed.matchedQty > 0) setItemQty(parsed.matchedQty);
+      filled += 1;
+    }
+    if (filled > 0) {
+      triggerHaptic('success');
+      showToast(
+        lang === 'bn'
+          ? `স্মার্ট পার্সার ${filled}টি তথ্য অটো-ফিল করেছে!`
+          : `Auto-filled ${filled} field(s) from message!`,
+      );
+      setPasteBoxText('');
+      setShowPasteBox(false);
+    } else {
+      showToast(
+        lang === 'bn'
+          ? 'তথ্য শনাক্ত করা যায়নি — দয়া করে ফোন/নাম/ঠিকানা যাচাই করুন'
+          : 'Could not detect order fields — please verify text',
+        { variant: 'info' },
+      );
+    }
+  };
+
+  useEffect(() => {
+    if (isEditMode || !rawOrderText || appliedRawTextRef.current === rawOrderText) return;
+    if (activeProducts.length === 0) return;
+    appliedRawTextRef.current = rawOrderText;
+    applyParsedOrderText(rawOrderText);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isEditMode, rawOrderText, activeProducts.length]);
 
   useEffect(() => {
     if (!editOrder || syncedEditOrderIdRef.current === editOrder.id) return;
@@ -815,21 +880,75 @@ export const NewOrderPage: React.FC = () => {
 
       {/* Compact Top Header Strip with Standalone Quick Quote */}
       {!isEditMode && (
-        <div className="flex items-center justify-between gap-2 px-0.5">
-          <h1 className="text-sm font-extrabold text-[var(--text)] tracking-tight">
-            {t('nav_new')}
-          </h1>
-          <button
-            type="button"
-            onClick={() => {
-              triggerHaptic('light');
-              setShowQuote(true);
-            }}
-            className="h-9 px-3.5 rounded-2xl glass-panel text-xs font-extrabold text-[var(--primary)] inline-flex items-center gap-1.5 cursor-pointer tactile"
-          >
-            <Calculator className="w-3.5 h-3.5" />
-            <span>{t('quick_quote')}</span>
-          </button>
+        <div className="space-y-2">
+          <div className="flex items-center justify-between gap-2 px-0.5">
+            <h1 className="text-sm font-extrabold text-[var(--text)] tracking-tight">
+              {t('nav_new')}
+            </h1>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  triggerHaptic('light');
+                  setShowPasteBox((v) => !v);
+                }}
+                className={`h-9 px-3 rounded-2xl text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer tactile ${
+                  showPasteBox
+                    ? 'bg-[#1877f2] text-white'
+                    : 'glass-panel text-[#1877f2]'
+                }`}
+              >
+                <span>{lang === 'bn' ? 'ফর্ম পেস্ট' : 'Smart Paste'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  triggerHaptic('light');
+                  setShowQuote(true);
+                }}
+                className="h-9 px-3 rounded-2xl glass-panel text-xs font-extrabold text-[var(--primary)] inline-flex items-center gap-1.5 cursor-pointer tactile"
+              >
+                <Calculator className="w-3.5 h-3.5" />
+                <span>{t('quick_quote')}</span>
+              </button>
+            </div>
+          </div>
+
+          {showPasteBox && (
+            <div className="glass-panel rounded-2xl p-3 space-y-2 border border-[#1877f2]/35">
+              <textarea
+                rows={4}
+                value={pasteBoxText}
+                onChange={(e) => setPasteBoxText(e.target.value)}
+                placeholder={
+                  lang === 'bn'
+                    ? 'কাস্টমারের পুরো অর্ডার ফর্ম বা মেসেজ এখানে পেস্ট করুন (নাম, ফোন, ঠিকানা, প্রোডাক্ট)...'
+                    : 'Paste full customer order message here to auto-fill...'
+                }
+                className="w-full px-3 py-2 rounded-xl glass-input text-xs leading-relaxed text-[var(--text)] resize-y"
+              />
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPasteBoxText('');
+                    setShowPasteBox(false);
+                  }}
+                  className="h-8 px-3 rounded-xl glass-sub text-xs font-bold text-[var(--text-soft)] cursor-pointer"
+                >
+                  {t('cancel')}
+                </button>
+                <button
+                  type="button"
+                  disabled={!pasteBoxText.trim()}
+                  onClick={() => applyParsedOrderText(pasteBoxText)}
+                  className="h-8 px-3.5 rounded-xl bg-[#1877f2] text-white text-xs font-bold cursor-pointer disabled:opacity-45"
+                >
+                  {lang === 'bn' ? 'অটো-ফিল করুন' : 'Auto-Fill'}
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -918,6 +1037,25 @@ export const NewOrderPage: React.FC = () => {
             </span>
           )}
         </div>
+
+        {/* Cancel / Return Risk Warning */}
+        {!isEditMode && lookup && lookup.cancelled_orders > 0 && (
+          <div className="p-3 rounded-2xl bg-rose-500/12 border border-rose-500/40 text-rose-900 dark:text-rose-200 text-xs flex items-start gap-2">
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600 dark:text-rose-400" />
+            <div className="space-y-0.5">
+              <div className="font-extrabold">
+                {lang === 'bn'
+                  ? `সতর্কতা: এই নম্বরে আগে ${lookup.cancelled_orders}টি ক্যানসেল/রিটার্ন অর্ডার আছে!`
+                  : `Warning: ${lookup.cancelled_orders} previous cancelled/returned order(s)!`}
+              </div>
+              <div className="text-[11px] opacity-90">
+                {lang === 'bn'
+                  ? `মোট পূর্বের অর্ডার: ${lookup.total_orders}টি — কনফার্ম করার আগে কল করে বা অগ্রিম নিশ্চিত করুন।`
+                  : `Total past orders: ${lookup.total_orders} — confirm carefully or request advance.`}
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* 7-Day Duplicate Order Warning */}
         {!isEditMode && lookup && lookup.recent_7d_orders?.length > 0 && (
@@ -1671,7 +1809,7 @@ export const NewOrderPage: React.FC = () => {
           </div>
         </div>
 
-        {/* Primary Confirm CTA */}
+        {/* Primary Confirm CTA (Inline) */}
         <button
           type="submit"
           className="w-full py-3.5 rounded-2xl bg-[var(--primary)] hover:bg-[var(--primary-dark)] text-white font-bold text-sm flex items-center justify-center gap-2 cursor-pointer tactile shadow-md"
@@ -1686,6 +1824,27 @@ export const NewOrderPage: React.FC = () => {
           </span>
         </button>
       </section>
+
+      {/* Sticky Thumb-Zone Summary & Submit Bar (Mobile Fast Entry) */}
+      <div className="sticky bottom-[calc(64px+env(safe-area-inset-bottom))] z-20 -mx-1 px-3 py-2 rounded-2xl bg-[var(--surface)]/95 border border-[var(--border)] shadow-lg flex items-center justify-between gap-3 sm:hidden">
+        <div className="min-w-0">
+          <div className="text-[10.5px] font-semibold text-[var(--text-soft)] leading-none">
+            {t('grand_total')}
+          </div>
+          <div className="text-base font-extrabold text-[var(--primary)] tabular-nums leading-tight">
+            {fmtBDT(grandTotal)}
+          </div>
+        </div>
+        <button
+          type="submit"
+          className="h-10 px-5 rounded-xl bg-[var(--primary)] text-white text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer tactile shrink-0"
+        >
+          <CheckCircle2 className="w-4 h-4" />
+          <span>
+            {isEditMode ? t('update_order') : lang === 'bn' ? 'অর্ডার সেভ' : 'Confirm'}
+          </span>
+        </button>
+      </div>
 
       {showReview && (
         <PreSaveSummaryModal

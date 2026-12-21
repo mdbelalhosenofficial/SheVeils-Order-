@@ -11,13 +11,132 @@ import { maskPhoneNumber } from './permissions';
 import type { Order } from '@/types';
 
 /**
+ * Neutralizes spreadsheet formula injection for untrusted text cells while preserving plain strings.
+ */
+function sanitizeCsvCell(value: unknown): string {
+  const s = String(value ?? '');
+  if (/^[=+\-@\t\r]/.test(s)) {
+    return `'${s}`;
+  }
+  return s;
+}
+
+/**
  * Formats Bangladesh phone strings as formula-text `="01828359099"` so Excel & Google Sheets
  * never strip the leading zero when opening the exported CSV.
  */
 export function formatCsvPhoneFormula(phone: string | null | undefined): string {
-  const clean = String(phone ?? '').replace(/"/g, '').trim();
+  const clean = String(phone ?? '').replace(/[^\d+\s-]/g, '').trim();
   if (!clean) return '';
   return `="${clean}"`;
+}
+
+/**
+ * Fetches ALL matching orders from Supabase (paginated across all pages, never capped by infinite scroll).
+ */
+export async function fetchAllOrdersForPrint(params: {
+  search?: string;
+  dateFrom?: string;
+  dateTo?: string;
+  statusFilter?: string;
+  sourceFilter?: string;
+  staffFilter?: string;
+  canViewAllOrders: boolean;
+  userId?: string;
+}): Promise<Order[]> {
+  const all: Order[] = [];
+  const pageSize = 500;
+  let from = 0;
+
+  while (true) {
+    let query = supabase
+      .from('orders')
+      .select(
+        '*, order_items(*), order_events(action, detail, created_at), created_staff:staff!orders_created_by_fkey(name), updated_staff:staff!orders_updated_by_fkey(name)',
+      )
+      .is('deleted_at', null)
+      .order('created_at', { ascending: false })
+      .range(from, from + pageSize - 1);
+
+    if (!params.canViewAllOrders && params.userId) {
+      query = query.eq('created_by', params.userId);
+    } else if (params.staffFilter && params.staffFilter !== 'all') {
+      query = query.eq('created_by', params.staffFilter);
+    }
+    if (params.dateFrom) query = query.gte('created_at', params.dateFrom);
+    if (params.dateTo) query = query.lte('created_at', params.dateTo);
+    if (params.sourceFilter && params.sourceFilter !== 'all') {
+      query = query.eq('source', params.sourceFilter);
+    }
+    if (params.statusFilter && params.statusFilter !== 'all') {
+      query = query.eq('status', params.statusFilter);
+    }
+    const q = (params.search || '').trim();
+    if (q) {
+      const cleanQ = q.replace(/[,()]/g, ' ').trim();
+      const digits = cleanQ.replace(/\D/g, '');
+      if (digits && /^\d+$/.test(cleanQ.replace(/^#/, ''))) {
+        query = query.or(
+          `order_no.eq.${Number(digits) || -1},phone.ilike.%${digits}%,name.ilike.%${cleanQ}%,address.ilike.%${cleanQ}%`,
+        );
+      } else {
+        query = query.or(
+          `name.ilike.%${cleanQ}%,phone.ilike.%${cleanQ}%,address.ilike.%${cleanQ}%,search_text.ilike.%${cleanQ}%`,
+        );
+      }
+    }
+
+    const { data, error } = await query;
+    if (error) throw error;
+    if (!data || data.length === 0) break;
+
+    for (const row of data) {
+      const r = row as Record<string, unknown>;
+      const rawEvents = Array.isArray(r.order_events)
+        ? (r.order_events as Array<Record<string, unknown>>)
+        : [];
+      const settled = rawEvents
+        .filter((ev) => ev.action === 'payment_settled')
+        .sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')))[0];
+      const total = Number(r.total) || 0;
+      let advAmount = Number(r.advance_amount) || 0;
+      let originalAdvance: number | undefined;
+      let codCollected: number | undefined;
+      const payStatus = (r.payment_status as Order['payment_status']) || 'unpaid';
+
+      if (settled && typeof settled.detail === 'object' && settled.detail !== null) {
+        const det = settled.detail as Record<string, unknown>;
+        if (payStatus === 'partial' && det.mode === 'partial_cod') {
+          originalAdvance = Math.max(0, Number(det.original_advance ?? 0) || 0);
+          advAmount = originalAdvance;
+          codCollected = Math.max(0, Number(det.cod_collected ?? 0) || 0);
+        } else if (payStatus === 'paid') {
+          originalAdvance =
+            det.original_advance !== undefined
+              ? Math.max(0, Number(det.original_advance) || 0)
+              : advAmount;
+          advAmount = originalAdvance;
+          codCollected = Math.max(0, total - originalAdvance);
+        }
+      }
+
+      all.push({
+        ...(row as Order),
+        status: normalizeOrderStatus(r.status),
+        advance_amount: advAmount,
+        original_advance: originalAdvance,
+        cod_collected: codCollected,
+        created_by_name: (r.created_staff as { name?: string } | null)?.name || '',
+        updated_by_name: (r.updated_staff as { name?: string } | null)?.name || '',
+        items: (r.order_items as Order['items']) || [],
+      });
+    }
+
+    if (data.length < pageSize) break;
+    from += pageSize;
+  }
+
+  return all;
 }
 
 export async function exportOrdersCSV(
@@ -60,11 +179,11 @@ export async function exportOrdersCSV(
     return [
       o.order_no > 0 ? `#${o.order_no}` : 'Queued',
       formatDateTime(o.created_at, 'en'),
-      o.name,
+      sanitizeCsvCell(o.name),
       maskPhone ? maskPhoneNumber(o.phone) : formatCsvPhoneFormula(o.phone),
-      o.address,
+      sanitizeCsvCell(o.address),
       zone,
-      productCodes,
+      sanitizeCsvCell(productCodes),
       totalQty,
       o.product_total,
       o.is_free_delivery ? 0 : o.delivery_charge,
@@ -76,8 +195,8 @@ export async function exportOrdersCSV(
       o.payment_status,
       getOrderStatusLabel(o.status, 'en'),
       o.source,
-      o.created_by_name || '',
-      o.notes || '',
+      sanitizeCsvCell(o.created_by_name || ''),
+      sanitizeCsvCell(o.notes || ''),
     ]
       .map((v) => `"${String(v ?? '').replace(/"/g, '""')}"`)
       .join(',');

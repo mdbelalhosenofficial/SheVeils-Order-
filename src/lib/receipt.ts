@@ -10,6 +10,15 @@ function esc(s: unknown): string {
   );
 }
 
+function safeMediaUrl(raw?: string | null): string {
+  const s = String(raw ?? '').trim();
+  if (!s) return '';
+  if (s.startsWith('/') || s.startsWith('https://') || s.startsWith('http://') || s.startsWith('data:image/')) {
+    return s;
+  }
+  return '';
+}
+
 export function buildReceiptHtml(
   order: Order,
   company: CompanySettings,
@@ -20,7 +29,7 @@ export function buildReceiptHtml(
     month: 'short',
     year: 'numeric',
   });
-  const orderNoStr = order.order_no > 0 ? `#${order.order_no}` : 'Pending';
+  const orderNoStr = order.order_no > 0 ? `#${Number(order.order_no) || 0}` : 'Pending';
 
   const paidAmount = getPaidAmount(order);
   const dueAmount = getDueAmount(order);
@@ -36,7 +45,7 @@ export function buildReceiptHtml(
       ? 'background:#FFF4E5; color:#E65100;'
       : 'background:#FFEBEE; color:#C62828;';
 
-  const logoUrl = getMediaUrl(company.logo_path);
+  const logoUrl = safeMediaUrl(getMediaUrl(company.logo_path));
   const logoHtml = logoUrl
     ? `<img src="${esc(logoUrl)}" crossorigin="anonymous" alt="Logo" style="max-width:76px; max-height:76px; display:block; object-fit:contain;">`
     : `<svg viewBox="0 0 100 100" width="64" height="64" fill="none" style="display:block;">
@@ -61,9 +70,9 @@ export function buildReceiptHtml(
       const desc = `<div style="font-weight:600;color:#1a1a1a;font-size:12px;line-height:1.35;">${esc(it.name)}${esc(varText)}${returnBadge}</div><div style="font-size:10.5px;color:#8a8a8a;margin-top:2px;">Size: ${esc(it.size || '—')}</div>`;
       return `<tr>
         <td style="padding:11px 12px;border-bottom:1px solid #eee;vertical-align:top;">${desc}</td>
-        <td style="padding:11px 12px;border-bottom:1px solid #eee;font-size:12px;text-align:right;vertical-align:top;color:#555;font-variant-numeric:tabular-nums;">৳${it.unit_price}</td>
-        <td style="padding:11px 12px;border-bottom:1px solid #eee;font-size:12px;text-align:center;vertical-align:top;color:#555;font-variant-numeric:tabular-nums;">${it.qty}</td>
-        <td style="padding:11px 12px;border-bottom:1px solid #eee;font-size:12px;text-align:right;font-weight:700;vertical-align:top;color:#1a1a1a;font-variant-numeric:tabular-nums;">৳${it.subtotal}</td>
+        <td style="padding:11px 12px;border-bottom:1px solid #eee;font-size:12px;text-align:right;vertical-align:top;color:#555;font-variant-numeric:tabular-nums;">৳${esc(it.unit_price)}</td>
+        <td style="padding:11px 12px;border-bottom:1px solid #eee;font-size:12px;text-align:center;vertical-align:top;color:#555;font-variant-numeric:tabular-nums;">${esc(it.qty)}</td>
+        <td style="padding:11px 12px;border-bottom:1px solid #eee;font-size:12px;text-align:right;font-weight:700;vertical-align:top;color:#1a1a1a;font-variant-numeric:tabular-nums;">৳${esc(it.subtotal)}</td>
       </tr>`;
     })
     .join('');
