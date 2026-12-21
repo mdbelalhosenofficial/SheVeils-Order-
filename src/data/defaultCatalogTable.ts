@@ -23,6 +23,7 @@ export const DEFAULT_PRODUCT_CATALOG: ProductCatalogSpec[] = [
     colors: 'Pure Black',
     fabric: 'Original BMW Fabric (Saudi Imported)',
     features: 'উপরের সব সুবিধা + Elegant Pendant ডিজাইন',
+    variants: ['Pookie', 'Moon', 'Talwar', 'Only Corner'],
   },
   {
     id: 'cat-saudi-niqab-beads',
@@ -61,25 +62,37 @@ export const DEFAULT_PRODUCT_CATALOG: ProductCatalogSpec[] = [
   },
 ];
 
-export function formatCatalogRowForCopy(row: ProductCatalogSpec, lang: 'bn' | 'en'): string {
+export function formatCatalogRowForCopy(
+  row: ProductCatalogSpec,
+  lang: 'bn' | 'en',
+  selectedVariant?: string,
+): string {
+  const variantText = selectedVariant
+    ? selectedVariant
+    : row.variants && row.variants.length > 0
+      ? row.variants.join(', ')
+      : '';
+
   if (lang === 'bn') {
-    return [
-      `প্রোডাক্ট: ${row.name}`,
+    const lines = [
+      `প্রোডাক্ট: ${row.name}${selectedVariant ? ` (${selectedVariant})` : ''}`,
       `মূল্য: ৳${row.price}`,
       `সাইজ: ${row.sizes}`,
       `কালার: ${row.colors}`,
-      `ফেব্রিক: ${row.fabric}`,
-      `মূল বৈশিষ্ট্য: ${row.features}`,
-    ].join('\n');
+    ];
+    if (variantText) lines.push(`ডিজাইন/ভেরিয়েন্ট: ${variantText}`);
+    lines.push(`ফেব্রিক: ${row.fabric}`, `মূল বৈশিষ্ট্য: ${row.features}`);
+    return lines.join('\n');
   }
-  return [
-    `Product: ${row.name}`,
+  const lines = [
+    `Product: ${row.name}${selectedVariant ? ` (${selectedVariant})` : ''}`,
     `Price: BDT ${row.price}`,
     `Sizes: ${row.sizes}`,
     `Colors: ${row.colors}`,
-    `Fabric: ${row.fabric}`,
-    `Features: ${row.features}`,
-  ].join('\n');
+  ];
+  if (variantText) lines.push(`Variants: ${variantText}`);
+  lines.push(`Fabric: ${row.fabric}`, `Features: ${row.features}`);
+  return lines.join('\n');
 }
 
 export function formatAllCatalogForCopy(rows: ProductCatalogSpec[], lang: 'bn' | 'en'): string {

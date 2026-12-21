@@ -224,6 +224,7 @@ export interface ProductCatalogSpec {
   fabric: string;
   features: string;
   image_path?: string | null;
+  variants?: string[];
 }
 
 export interface DailyNoteEntry {

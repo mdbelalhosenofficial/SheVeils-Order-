@@ -493,9 +493,16 @@ export const Layout: React.FC = () => {
             }}
             className="w-7 h-7 rounded-full object-cover bg-[var(--surface-2)] border border-[var(--border)] shadow-xs shrink-0"
           />
-          <span className="text-[17px] font-extrabold tracking-tight whitespace-nowrap select-none">
-            <span className="text-[var(--primary)]">She</span>Veils
-          </span>
+          <img
+            src="/assets/catalog/sheveils-logo-dark.png"
+            alt={settings?.company?.name || 'SheVeils'}
+            className="h-[34px] sm:h-[38px] w-auto object-contain select-none shrink-0 dark:hidden"
+          />
+          <img
+            src="/assets/catalog/sheveils-logo-light.png"
+            alt={settings?.company?.name || 'SheVeils'}
+            className="h-[34px] sm:h-[38px] w-auto object-contain select-none shrink-0 hidden dark:block"
+          />
         </NavLink>
 
         <div className="flex items-center gap-1.5 shrink-0">

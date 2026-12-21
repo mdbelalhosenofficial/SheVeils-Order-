@@ -46,6 +46,110 @@ function utf8ToBase64(text: string): string {
   return btoa(binary);
 }
 
+function sanitizeFileName(raw: string, fallback = 'SheVeils-Catalog.png'): string {
+  const cleaned = String(raw || '')
+    .replace(/[<>:"/\\|?*\u0000-\u001f]+/g, '_')
+    .replace(/\s+/g, '_')
+    .replace(/_+/g, '_')
+    .replace(/^[._]+|[._]+$/g, '');
+  return cleaned || fallback;
+}
+
+function isShareCancelError(err: unknown): boolean {
+  const e = err as { name?: string; message?: string } | undefined;
+  const name = String(e?.name || '').toLowerCase();
+  const msg = String(e?.message || '').toLowerCase();
+  return (
+    name === 'aborterror' ||
+    msg.includes('cancel') ||
+    msg.includes('dismiss') ||
+    msg.includes('aborted')
+  );
+}
+
+function dataUrlToBlob(dataUrl: string, fallbackMime = 'image/png'): Blob {
+  const commaIdx = dataUrl.indexOf(',');
+  if (commaIdx === -1) {
+    throw new Error('Invalid data URL');
+  }
+  const header = dataUrl.slice(0, commaIdx);
+  const body = dataUrl.slice(commaIdx + 1);
+  const mimeMatch = header.match(/data:([^;]+)/i);
+  const mime = mimeMatch?.[1] || fallbackMime;
+
+  if (/;base64/i.test(header)) {
+    const cleanBase64 = body.replace(/\s+/g, '');
+    const binary = atob(cleanBase64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return new Blob([bytes], { type: mime });
+  }
+
+  return new Blob([decodeURIComponent(body)], { type: mime });
+}
+
+function triggerBlobDownload(blob: Blob, fileName: string): void {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = fileName;
+  a.rel = 'noopener';
+  a.style.display = 'none';
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  // Delay revocation so mobile browsers & WebViews finish reading the blob
+  window.setTimeout(() => {
+    URL.revokeObjectURL(url);
+  }, 8000);
+}
+
+async function writeNativeCacheAndShare(params: {
+  base64Data: string;
+  fileName: string;
+  shareTitle: string;
+}): Promise<void> {
+  const { base64Data, fileName, shareTitle } = params;
+  const cleanBase64 = base64Data.replace(/\s+/g, '');
+  let savedUri = '';
+
+  try {
+    const saved = await Filesystem.writeFile({
+      path: fileName,
+      data: cleanBase64,
+      directory: Directory.Cache,
+      recursive: true,
+    });
+    savedUri = saved.uri;
+  } catch {
+    // Retry once with a unique filename in case the previous file handle is locked
+    const dot = fileName.lastIndexOf('.');
+    const uniqueName =
+      dot > 0
+        ? `${fileName.slice(0, dot)}-${Date.now()}${fileName.slice(dot)}`
+        : `${fileName}-${Date.now()}`;
+    const saved = await Filesystem.writeFile({
+      path: uniqueName,
+      data: cleanBase64,
+      directory: Directory.Cache,
+      recursive: true,
+    });
+    savedUri = saved.uri;
+  }
+
+  try {
+    await Share.share({
+      title: shareTitle,
+      url: savedUri,
+      dialogTitle: shareTitle,
+    });
+  } catch (err) {
+    if (!isShareCancelError(err)) throw err;
+  }
+}
+
 /**
  * Save and share UTF-8 text files (CSV, JSON, HTML print sheets) on Capacitor Android,
  * or trigger standard browser download on Web.
@@ -58,32 +162,20 @@ export async function saveTextFileNativeOrWeb(params: {
   shareTitle?: string;
 }): Promise<'shared' | 'downloaded'> {
   const { content, fileName, mimeType, bom = false, shareTitle } = params;
+  const safeName = sanitizeFileName(fileName, 'SheVeils-Export.txt');
   const fullText = bom ? '\ufeff' + content : content;
 
   if (isNativeApp()) {
-    const base64Data = utf8ToBase64(fullText);
-    const saved = await Filesystem.writeFile({
-      path: fileName,
-      data: base64Data,
-      directory: Directory.Cache,
-    });
-    await Share.share({
-      title: shareTitle || fileName,
-      url: saved.uri,
-      dialogTitle: shareTitle || fileName,
+    await writeNativeCacheAndShare({
+      base64Data: utf8ToBase64(fullText),
+      fileName: safeName,
+      shareTitle: shareTitle || safeName,
     });
     return 'shared';
   }
 
   const blob = new Blob([fullText], { type: mimeType });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = fileName;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  URL.revokeObjectURL(url);
+  triggerBlobDownload(blob, safeName);
   return 'downloaded';
 }
 
@@ -98,42 +190,35 @@ export async function saveOrShareDataUrl(params: {
   preferShare?: boolean;
 }): Promise<'shared' | 'downloaded'> {
   const { dataUrl, fileName, mimeType, shareTitle, preferShare } = params;
+  const safeName = sanitizeFileName(fileName, 'SheVeils-Image.png');
+  const title = shareTitle || safeName.replace(/\.[^.]+$/, '');
 
   if (isNativeApp()) {
     const base64Data = dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl;
-    const saved = await Filesystem.writeFile({
-      path: fileName,
-      data: base64Data,
-      directory: Directory.Cache,
-    });
-    await Share.share({
-      title: shareTitle || fileName,
-      url: saved.uri,
-      dialogTitle: shareTitle || fileName,
+    await writeNativeCacheAndShare({
+      base64Data,
+      fileName: safeName,
+      shareTitle: title,
     });
     return 'shared';
   }
 
-  if (preferShare && navigator.share && navigator.canShare) {
+  const blob = dataUrlToBlob(dataUrl, mimeType);
+
+  if (preferShare && typeof navigator !== 'undefined' && navigator.share && navigator.canShare) {
     try {
-      const res = await fetch(dataUrl);
-      const blob = await res.blob();
-      const file = new File([blob], fileName, { type: mimeType });
+      const file = new File([blob], safeName, { type: blob.type || mimeType });
       if (navigator.canShare({ files: [file] })) {
-        await navigator.share({ files: [file], title: shareTitle || fileName });
+        await navigator.share({ files: [file], title });
         return 'shared';
       }
     } catch (err) {
-      if ((err as Error)?.name === 'AbortError') return 'shared';
+      if (isShareCancelError(err)) return 'shared';
+      // Fall through to direct Blob download if share sheet fails unexpectedly
     }
   }
 
-  const link = document.createElement('a');
-  link.download = fileName;
-  link.href = dataUrl;
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
+  triggerBlobDownload(blob, safeName);
   return 'downloaded';
 }
 

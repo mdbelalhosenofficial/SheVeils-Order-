@@ -86,8 +86,8 @@ import {
 import { getMediaUrl, supabase } from '@/lib/supabase';
 import {
   removeMediaPath,
+  uploadCatalogPhotoHD,
   uploadCompanyLogo,
-  uploadProductThumbnail,
 } from '@/lib/image';
 import { exportFullBackup } from '@/lib/exportData';
 import { triggerHaptic, useHapticSetting, useSoundSetting } from '@/lib/haptics';
@@ -901,7 +901,7 @@ export const SettingsPage: React.FC<{ topSlot?: React.ReactNode }> = ({ topSlot 
     setBusy(true);
     try {
       const oldPath = prod.image_path;
-      const newPath = await uploadProductThumbnail(prod.id, file);
+      const newPath = await uploadCatalogPhotoHD(prod.id, file);
       const { error } = await supabase
         .from('products')
         .update({ image_path: newPath })
@@ -909,7 +909,7 @@ export const SettingsPage: React.FC<{ topSlot?: React.ReactNode }> = ({ topSlot 
       if (error) throw error;
       if (oldPath) await removeMediaPath(oldPath);
       await qc.invalidateQueries({ queryKey: ['products'] });
-      showToast(lang === 'bn' ? 'ছবি আপলোড হয়েছে' : 'Thumbnail updated');
+      showToast(lang === 'bn' ? 'HD ছবি আপলোড হয়েছে' : 'HD photo uploaded');
     } catch (err) {
       showToast((err as Error).message, { variant: 'error' });
     } finally {
@@ -2559,18 +2559,25 @@ export const SettingsPage: React.FC<{ topSlot?: React.ReactNode }> = ({ topSlot 
                         className="p-2.5 rounded-xl bg-[var(--surface)] border border-[var(--border-subtle)] space-y-2"
                       >
                         <div className="flex items-center gap-2.5">
-                          <label className="w-11 h-11 rounded-xl bg-[var(--surface-2)] border border-[var(--border-subtle)] overflow-hidden flex items-center justify-center shrink-0 cursor-pointer relative">
+                          <label
+                            title={lang === 'bn' ? 'HD ছবি আপলোড করুন' : 'Upload HD photo'}
+                            className="w-12 h-12 rounded-xl bg-[var(--surface-2)] border border-[var(--border-subtle)] overflow-hidden flex items-center justify-center shrink-0 cursor-pointer relative group"
+                          >
                             {url ? (
                               <img src={url} alt={prod.name} className="w-full h-full object-cover" />
                             ) : (
                               <ImagePlus className="w-4 h-4 text-[var(--primary)]" />
                             )}
+                            <span className="absolute inset-x-0 bottom-0 bg-black/60 text-white text-[8px] font-bold tracking-wider text-center leading-tight py-[1px]">
+                              HD
+                            </span>
                             <input
                               type="file"
                               accept="image/*"
                               onChange={(e) => {
                                 const f = e.target.files?.[0];
-                                if (f) handleProductImageUpload(prod, f);
+                                e.target.value = '';
+                                if (f) void handleProductImageUpload(prod, f);
                               }}
                               className="hidden"
                             />
