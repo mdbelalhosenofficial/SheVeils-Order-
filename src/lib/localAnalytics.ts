@@ -100,6 +100,7 @@ export function computeLocalSalesSummary(params: {
   let placedOrders = 0;
   let confirmedOrders = 0;
   let shippedOrders = 0;
+  let partlyDeliveredOrders = 0;
   let deliveredOrders = 0;
   let completedOrders = 0;
   let cancelledOrders = 0;
@@ -173,6 +174,7 @@ export function computeLocalSalesSummary(params: {
     if (st === 'order_placed') placedOrders++;
     else if (st === 'order_confirmed') confirmedOrders++;
     else if (st === 'order_shipped') shippedOrders++;
+    else if (st === 'partly_delivered') partlyDeliveredOrders++;
     else if (st === 'order_delivered') deliveredOrders++;
     else if (st === 'order_completed') completedOrders++;
     else if (st === 'order_cancelled') {
@@ -216,6 +218,7 @@ export function computeLocalSalesSummary(params: {
     if (
       st === 'order_confirmed' ||
       st === 'order_shipped' ||
+      st === 'partly_delivered' ||
       st === 'order_delivered' ||
       st === 'order_completed'
     ) {
@@ -322,6 +325,7 @@ export function computeLocalSalesSummary(params: {
       placed_orders: placedOrders,
       confirmed_orders: confirmedOrders,
       shipped_orders: shippedOrders,
+      partly_delivered_orders: partlyDeliveredOrders,
       delivered_orders: deliveredOrders,
       completed_orders: completedOrders,
       cancelled_orders: cancelledOrders,

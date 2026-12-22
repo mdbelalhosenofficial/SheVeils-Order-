@@ -44,6 +44,15 @@ export const ORDER_STATUSES: OrderStatusMeta[] = [
     borderClass: 'border-indigo-500/30',
   },
   {
+    value: 'partly_delivered',
+    labelEn: 'Partly Delivered',
+    labelBn: 'আংশিক ডেলিভারড',
+    pillClass: 'bg-cyan-500/14 text-cyan-800 dark:text-cyan-300 border-cyan-500/35',
+    activeClass: 'bg-cyan-600 text-white border-cyan-600 shadow-sm shadow-cyan-500/25',
+    dotClass: 'bg-cyan-500',
+    borderClass: 'border-cyan-500/35',
+  },
+  {
     value: 'order_delivered',
     labelEn: 'Order Delivered',
     labelBn: 'অর্ডার ডেলিভারড',
@@ -122,6 +131,12 @@ const LEGACY_TO_NEW: Record<string, OrderStatus> = {
   shipped: 'order_shipped',
   order_shipped: 'order_shipped',
   'order shipped': 'order_shipped',
+  partly_delivered: 'partly_delivered',
+  'partly delivered': 'partly_delivered',
+  partial_delivered: 'partly_delivered',
+  'partial delivered': 'partly_delivered',
+  partially_delivered: 'partly_delivered',
+  'partially delivered': 'partly_delivered',
   delivered: 'order_delivered',
   order_delivered: 'order_delivered',
   'order delivered': 'order_delivered',
@@ -149,6 +164,111 @@ export function normalizeOrderStatus(raw: unknown): OrderStatus {
     .trim()
     .toLowerCase();
   return LEGACY_TO_NEW[key] || 'order_placed';
+}
+
+/**
+ * Resolves effective order status across pre- and post-migration-019 databases.
+ * When Supabase still enforces the older CHECK constraint without `partly_delivered`,
+ * status_changed events store `{ to: 'partly_delivered', storage_fallback: true }`
+ * alongside `orders.status = 'order_delivered'`, so every device resolves it accurately.
+ */
+export function resolveEffectiveOrderStatus(
+  rawStatus: unknown,
+  orderEvents?: Array<Record<string, unknown>> | null,
+): OrderStatus {
+  const base = normalizeOrderStatus(rawStatus);
+  if (base === 'partly_delivered') return 'partly_delivered';
+  if (!Array.isArray(orderEvents) || orderEvents.length === 0) return base;
+
+  let latestTsMs = -Infinity;
+  let latestRawTs = '';
+  let latestTo = '';
+  let latestCleared = false;
+  let latestIsFallback = false;
+
+  for (const ev of orderEvents) {
+    if (ev?.action !== 'status_changed') continue;
+    const det =
+      typeof ev.detail === 'object' && ev.detail !== null
+        ? (ev.detail as Record<string, unknown>)
+        : null;
+    if (!det?.to) continue;
+
+    const rawTs = String(ev.created_at || '');
+    const parsed = rawTs ? Date.parse(rawTs) : NaN;
+    const tsMs = Number.isFinite(parsed) ? parsed : -Infinity;
+    const evTo = String(det.to);
+    const evCleared = det.cleared_partial === true;
+    const evIsFallback = det.storage_fallback === true;
+
+    const isNewer =
+      latestTo === '' ||
+      tsMs > latestTsMs ||
+      (tsMs === latestTsMs && rawTs > latestRawTs);
+
+    const isTieWinner =
+      tsMs === latestTsMs &&
+      rawTs === latestRawTs &&
+      ((evCleared && !latestCleared) || (!evIsFallback && latestIsFallback));
+
+    if (isNewer || isTieWinner) {
+      latestTsMs = tsMs;
+      latestRawTs = rawTs;
+      latestTo = evTo;
+      latestCleared = evCleared;
+      latestIsFallback = evIsFallback;
+    }
+  }
+
+  if (latestTo && !latestCleared) {
+    const evStatus = normalizeOrderStatus(latestTo);
+    if (
+      evStatus === 'partly_delivered' &&
+      (base === 'order_delivered' ||
+        (latestIsFallback && (base === 'order_shipped' || base === 'order_confirmed')))
+    ) {
+      return 'partly_delivered';
+    }
+  }
+  return base;
+}
+
+const PARTIAL_DELIVERY_NOTE_RE =
+  /partly|partial|আংশিক|পার্শিয়াল|পার্শিয়াল|অর্ধেক|half\s*deliv|\b[0-9০-৯]+\s*(?:ta|ti|pcs|pc|টি|টা)\s*(?:return|ret|রিটার্ন|ফেরত)/i;
+
+export interface PartlyDeliveredSignal {
+  matched: boolean;
+  reason: 'payment_partial' | 'note_keyword' | null;
+}
+
+/**
+ * Detects existing delivered/shipped orders that are likely Partly Delivered
+ * based on partial payment collection (with remaining due) or delivery notes.
+ */
+export function detectPartlyDeliveredSignal(order: {
+  status?: unknown;
+  payment_status?: string | null;
+  total?: number;
+  advance_amount?: number;
+  cod_collected?: number;
+  notes?: string | null;
+  cancel_reason?: string | null;
+}): PartlyDeliveredSignal {
+  const st = normalizeOrderStatus(order.status);
+  if (st !== 'order_delivered' && st !== 'order_shipped' && st !== 'order_completed') {
+    return { matched: false, reason: null };
+  }
+  const text = `${order.notes || ''} ${order.cancel_reason || ''}`.trim();
+  if (text && PARTIAL_DELIVERY_NOTE_RE.test(text)) {
+    return { matched: true, reason: 'note_keyword' };
+  }
+  const total = Number(order.total) || 0;
+  const adv = Number(order.advance_amount) || 0;
+  const cod = Number(order.cod_collected) || 0;
+  if (order.payment_status === 'partial' && total > 0 && adv + cod < total) {
+    return { matched: true, reason: 'payment_partial' };
+  }
+  return { matched: false, reason: null };
 }
 
 export function getOrderStatusMeta(status: unknown): OrderStatusMeta {

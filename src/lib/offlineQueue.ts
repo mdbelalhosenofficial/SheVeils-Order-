@@ -32,6 +32,7 @@ export type PendingOrderAction =
       type: 'update_status';
       orderId: string;
       status: OrderStatus;
+      prevStatus?: OrderStatus;
       cancelReason?: string | null;
       expectedUpdatedAt?: string | null;
       updatedBy?: string | null;
@@ -574,7 +575,26 @@ async function replayStatusAction(action: Extract<PendingOrderAction, { type: 'u
     p_expected_updated_at: null,
   });
 
-  if (!rpcErr) return;
+  if (!rpcErr) {
+    if (
+      action.prevStatus === 'partly_delivered' &&
+      action.status !== 'partly_delivered' &&
+      action.updatedBy
+    ) {
+      await supabase.from('order_events').insert({
+        order_id: action.orderId,
+        staff_id: action.updatedBy,
+        action: 'status_changed',
+        detail: {
+          from: 'partly_delivered',
+          to: action.status,
+          cleared_partial: true,
+          cancel_reason: cleanReason,
+        },
+      });
+    }
+    return;
+  }
 
   const msg = String(rpcErr.message || '');
   const isMissingRpc =
@@ -592,11 +612,18 @@ async function replayStatusAction(action: Extract<PendingOrderAction, { type: 'u
       .eq('id', action.orderId);
     if (!updErr) {
       if (action.updatedBy) {
+        const clearedPartial =
+          action.prevStatus === 'partly_delivered' && action.status !== 'partly_delivered';
         await supabase.from('order_events').insert({
           order_id: action.orderId,
           staff_id: action.updatedBy,
           action: 'status_changed',
-          detail: { to: action.status, cancel_reason: cleanReason },
+          detail: {
+            from: action.prevStatus || '',
+            to: action.status,
+            ...(clearedPartial ? { cleared_partial: true } : {}),
+            cancel_reason: cleanReason,
+          },
         });
       }
       return;
@@ -606,6 +633,27 @@ async function replayStatusAction(action: Extract<PendingOrderAction, { type: 'u
   const isConstraint =
     rpcErr.code === '23514' || /Invalid status|orders_status_check|23514/i.test(msg);
   if (isConstraint) {
+    if (action.status === 'partly_delivered') {
+      const { error: pdErr } = await supabase
+        .from('orders')
+        .update({
+          status: 'order_delivered',
+          cancel_reason: null,
+          updated_by: action.updatedBy ?? null,
+        })
+        .eq('id', action.orderId);
+      if (!pdErr) {
+        if (action.updatedBy) {
+          await supabase.from('order_events').insert({
+            order_id: action.orderId,
+            staff_id: action.updatedBy,
+            action: 'status_changed',
+            detail: { to: 'partly_delivered', storage_fallback: true, cancel_reason: cleanReason },
+          });
+        }
+        return;
+      }
+    }
     const legacy = toLegacyStatusFallback(action.status);
     if (legacy) {
       const { error: legacyErr } = await supabase.rpc('update_order_status', {

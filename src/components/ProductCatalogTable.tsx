@@ -9,6 +9,7 @@ import {
   LayoutGrid,
   Loader2,
   Maximize2,
+  Move,
   Pencil,
   Plus,
   RotateCcw,
@@ -18,9 +19,7 @@ import {
   TableProperties,
   Trash2,
   X,
-  ZoomIn,
 } from 'lucide-react';
-import PhotoMagnifierModal from '@/components/PhotoMagnifierModal';
 import { useQueryClient } from '@tanstack/react-query';
 import { useI18n } from '@/i18n';
 import { useAuth } from '@/hooks/useAuth';
@@ -51,12 +50,16 @@ import {
   CATALOG_BRAND_SLOGAN,
   CATALOG_LOGO_DARK_URL,
   CATALOG_WATERMARK_SOFT_URL,
+  DEFAULT_PHOTO_FRAMING,
   DEFAULT_WATERMARK_CONFIG,
   exportCatalogSheetPng,
   exportSingleProductCardPng,
+  loadCatalogFramingMap,
   loadWatermarkConfig,
+  saveCatalogFramingMap,
   saveWatermarkConfig,
   type ExportableCatalogItem,
+  type PhotoFramingConfig,
   type WatermarkConfig,
 } from '@/lib/catalogExporter';
 import type { AppSettings, Product, ProductCatalogSpec } from '@/types';
@@ -304,10 +307,35 @@ export const ProductCatalogTable: React.FC = () => {
     loadWatermarkConfig(),
   );
   const [wmPanelOpen, setWmPanelOpen] = useState(false);
-  const [magnifierTarget, setMagnifierTarget] = useState<{
-    imageUrl?: string;
-    title?: string;
-  } | null>(null);
+  const [framingMap, setFramingMap] = useState<Record<string, PhotoFramingConfig>>(() =>
+    loadCatalogFramingMap(),
+  );
+  const [framingTargetId, setFramingTargetId] = useState<string | null>(null);
+
+  const updateFraming = (rowId: string, patch: Partial<PhotoFramingConfig>) => {
+    setFramingMap((prev) => {
+      const curr = prev[rowId] || DEFAULT_PHOTO_FRAMING;
+      const next = {
+        ...prev,
+        [rowId]: {
+          scale: Math.max(0.6, Math.min(2.0, patch.scale ?? curr.scale)),
+          offsetX: Math.max(-40, Math.min(40, patch.offsetX ?? curr.offsetX)),
+          offsetY: Math.max(-40, Math.min(40, patch.offsetY ?? curr.offsetY)),
+        },
+      };
+      saveCatalogFramingMap(next);
+      return next;
+    });
+  };
+
+  const resetFraming = (rowId: string) => {
+    setFramingMap((prev) => {
+      const next = { ...prev };
+      delete next[rowId];
+      saveCatalogFramingMap(next);
+      return next;
+    });
+  };
 
   const updateWatermark = (patch: Partial<WatermarkConfig>) => {
     setWatermarkConfig((prev) => {
@@ -739,6 +767,7 @@ export const ProductCatalogTable: React.FC = () => {
       features: row.features,
       variantText,
       resolvedImage: row.resolvedImage,
+      framing: framingMap[row.id],
     };
   };
 
@@ -1167,23 +1196,6 @@ export const ProductCatalogTable: React.FC = () => {
                 </button>
               );
             })}
-
-            <button
-              type="button"
-              onClick={() => {
-                const firstNiqab = rows.find((r) => r.category === 'niqab' && r.resolvedImage);
-                const fallback = rows.find((r) => r.resolvedImage);
-                const picked = firstNiqab || fallback;
-                setMagnifierTarget({
-                  imageUrl: picked?.resolvedImage,
-                  title: picked ? `${picked.displaySku}-${picked.name}` : 'SheVeils-Detail',
-                });
-              }}
-              className="h-9 px-2.5 rounded-xl border border-[#B88435]/40 bg-[#B88435]/12 hover:bg-[#B88435]/20 text-[#7A5218] dark:text-[#E8C27A] text-[11.5px] font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
-            >
-              <ZoomIn className="w-3.5 h-3.5" />
-              <span>{lang === 'bn' ? 'জুম এডিটর' : 'Zoom Studio'}</span>
-            </button>
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1550,7 +1562,14 @@ export const ProductCatalogTable: React.FC = () => {
                               );
                             }
                           }}
-                          className="relative z-[1] w-full h-full object-contain object-center transition-transform duration-300 ease-out group-hover:scale-[1.015]"
+                          style={(() => {
+                            const f = framingMap[row.id];
+                            if (!f) return undefined;
+                            return {
+                              transform: `translate(${f.offsetX}%, ${f.offsetY}%) scale(${f.scale})`,
+                            };
+                          })()}
+                          className="relative z-[1] w-full h-full object-contain object-center transition-transform duration-200 ease-out"
                         />
                       ) : (
                         <div className="w-full h-full flex flex-col items-center justify-center p-5 text-center space-y-1 bg-gradient-to-br from-[#F6F2EA] to-[#ECE6DA]">
@@ -1759,20 +1778,21 @@ export const ProductCatalogTable: React.FC = () => {
                           <span>{lang === 'bn' ? 'ডাউনলোড' : 'Download'}</span>
                         </button>
 
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setMagnifierTarget({
-                              imageUrl: row.resolvedImage,
-                              title: `${row.displaySku}-${row.name}`,
-                            })
-                          }
-                          aria-label={lang === 'bn' ? 'জুম ডিটেলস এডিট করুন' : 'Magnifier zoom'}
-                          title={lang === 'bn' ? 'ম্যাগনিফায়ার জুম এডিটর' : 'Magnifier Detail Studio'}
-                          className="h-8 w-8 rounded-lg bg-[#B88435]/14 hover:bg-[#B88435]/24 text-[#875916] inline-flex items-center justify-center cursor-pointer shrink-0"
-                        >
-                          <ZoomIn className="w-3.5 h-3.5" />
-                        </button>
+                        {row.resolvedImage && (
+                          <button
+                            type="button"
+                            onClick={() => setFramingTargetId(row.id)}
+                            aria-label={lang === 'bn' ? 'ছবির সাইজ ও পজিশন ঠিক করুন' : 'Adjust photo size & position'}
+                            title={lang === 'bn' ? 'ছবি বড়-ছোট ও পজিশন' : 'Photo Size & Position'}
+                            className={`h-8 w-8 rounded-lg inline-flex items-center justify-center cursor-pointer shrink-0 ${
+                              framingMap[row.id]
+                                ? 'bg-[#144530]/16 text-[#144530] ring-1 ring-[#144530]/35'
+                                : 'bg-[#F2EEE7] hover:bg-[#E7E1D6] text-[#49433B]'
+                            }`}
+                          >
+                            <Move className="w-3.5 h-3.5" />
+                          </button>
+                        )}
 
                         <button
                           type="button"
@@ -2211,19 +2231,16 @@ export const ProductCatalogTable: React.FC = () => {
                   )}
                   <span>{lang === 'bn' ? 'শেয়ার' : 'Share'}</span>
                 </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setMagnifierTarget({
-                      imageUrl: lightboxRow.resolvedImage,
-                      title: `${lightboxRow.displaySku}-${lightboxRow.name}`,
-                    })
-                  }
-                  className="h-9 px-3 rounded-xl bg-[#B88435]/16 hover:bg-[#B88435]/24 text-[#7A5218] dark:text-[#E8C27A] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-                >
-                  <ZoomIn className="w-3.5 h-3.5" />
-                  <span>{lang === 'bn' ? 'জুম এডিট' : 'Zoom'}</span>
-                </button>
+                {lightboxRow.resolvedImage && (
+                  <button
+                    type="button"
+                    onClick={() => setFramingTargetId(lightboxRow.id)}
+                    className="h-9 px-3 rounded-xl bg-[#F2EEE7] hover:bg-[#E7E1D6] text-[#1A1916] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Move className="w-3.5 h-3.5" />
+                    <span>{lang === 'bn' ? 'পজিশন' : 'Position'}</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => handleCopyRow(lightboxRow)}
@@ -2466,15 +2483,164 @@ export const ProductCatalogTable: React.FC = () => {
         </div>
       )}
 
-      <PhotoMagnifierModal
-        open={magnifierTarget !== null}
-        onClose={() => setMagnifierTarget(null)}
-        initialImageUrl={magnifierTarget?.imageUrl}
-        initialTitle={magnifierTarget?.title}
-        companyPhone={companyPhone}
-        lang={lang}
-        showToast={showToast}
-      />
+      {/* Interactive Photo Size & Position Control Modal */}
+      {(() => {
+        const targetRow = framingTargetId
+          ? rows.find((r) => r.id === framingTargetId)
+          : null;
+        if (!targetRow || !targetRow.resolvedImage) return null;
+        const f = framingMap[targetRow.id] || DEFAULT_PHOTO_FRAMING;
+        return (
+          <div
+            className="fixed inset-0 z-[72] bg-black/70 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+            role="dialog"
+            aria-modal="true"
+            onClick={() => setFramingTargetId(null)}
+          >
+            <div
+              className="w-full max-w-md bg-white sm:rounded-2xl rounded-t-2xl overflow-hidden shadow-2xl border border-[#DFD5C3]"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="px-4 py-3 bg-[#144530] text-white flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="text-[13.5px] font-bold truncate">
+                    {lang === 'bn' ? 'ছবির সাইজ ও পজিশন ঠিক করুন' : 'Photo Size & Position'}
+                  </div>
+                  <div className="text-[10.5px] text-white/80 truncate">{targetRow.name}</div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setFramingTargetId(null)}
+                  className="w-8 h-8 rounded-full bg-white/15 hover:bg-white/25 flex items-center justify-center cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="p-4 space-y-3.5">
+                {/* Live 1:1 Poster Preview Box */}
+                <div className="mx-auto w-full max-w-[260px] aspect-square rounded-2xl bg-[#FAF8F4] border-2 border-dashed border-[#D6CBB8] overflow-hidden relative flex items-center justify-center">
+                  <img
+                    src={targetRow.resolvedImage}
+                    alt={targetRow.name}
+                    draggable={false}
+                    style={{
+                      transform: `translate(${f.offsetX}%, ${f.offsetY}%) scale(${f.scale})`,
+                    }}
+                    className="w-full h-full object-contain pointer-events-none select-none"
+                  />
+                  {/* Subtle center crosshair guide */}
+                  <div className="absolute inset-0 pointer-events-none flex items-center justify-center opacity-25">
+                    <div className="w-full h-px bg-[#144530]" />
+                  </div>
+                  <div className="absolute inset-0 pointer-events-none flex items-center justify-center opacity-25">
+                    <div className="h-full w-px bg-[#144530]" />
+                  </div>
+                </div>
+
+                <div className="space-y-2.5">
+                  <label className="block space-y-0.5">
+                    <div className="flex justify-between text-[11.5px] font-bold text-[#2B2823]">
+                      <span>{lang === 'bn' ? 'বড় / ছোট (Zoom)' : 'Size (Zoom)'}</span>
+                      <span className="tabular-nums text-[#144530]">
+                        {Math.round(f.scale * 100)}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={60}
+                      max={200}
+                      step={2}
+                      value={Math.round(f.scale * 100)}
+                      onChange={(e) =>
+                        updateFraming(targetRow.id, { scale: Number(e.target.value) / 100 })
+                      }
+                      className="w-full accent-[#144530]"
+                    />
+                  </label>
+
+                  <label className="block space-y-0.5">
+                    <div className="flex justify-between text-[11.5px] font-bold text-[#2B2823]">
+                      <span>{lang === 'bn' ? 'বাম – ডান (X)' : 'Left – Right (X)'}</span>
+                      <span className="tabular-nums text-[#144530]">
+                        {f.offsetX > 0 ? `+${f.offsetX}` : f.offsetX}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={-40}
+                      max={40}
+                      step={1}
+                      value={f.offsetX}
+                      onChange={(e) =>
+                        updateFraming(targetRow.id, { offsetX: Number(e.target.value) })
+                      }
+                      className="w-full accent-[#144530]"
+                    />
+                  </label>
+
+                  <label className="block space-y-0.5">
+                    <div className="flex justify-between text-[11.5px] font-bold text-[#2B2823]">
+                      <span>{lang === 'bn' ? 'উপর – নিচ (Y)' : 'Up – Down (Y)'}</span>
+                      <span className="tabular-nums text-[#144530]">
+                        {f.offsetY > 0 ? `+${f.offsetY}` : f.offsetY}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={-40}
+                      max={40}
+                      step={1}
+                      value={f.offsetY}
+                      onChange={(e) =>
+                        updateFraming(targetRow.id, { offsetY: Number(e.target.value) })
+                      }
+                      className="w-full accent-[#144530]"
+                    />
+                  </label>
+                </div>
+
+                <div className="flex items-center gap-2 pt-1 pb-[max(4px,env(safe-area-inset-bottom))]">
+                  <button
+                    type="button"
+                    onClick={() => resetFraming(targetRow.id)}
+                    className="h-9 px-3 rounded-xl border border-[#D8CEBC] bg-[#F8F5EF] text-[#4C463D] text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>{lang === 'bn' ? 'রিসেট' : 'Reset'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={downloadingId !== null}
+                    onClick={() => {
+                      const r = targetRow;
+                      setFramingTargetId(null);
+                      void runUnifiedExport({
+                        targetRows: [r],
+                        subtitle: `${r.displaySku} · ${r.categoryLabelEn}`,
+                        fileName: `${r.displaySku}-${r.name.replace(/\s+/g, '_')}.png`,
+                        preferShare: false,
+                        key: `dl-${r.id}`,
+                      });
+                    }}
+                    className="flex-1 h-9 px-3 rounded-xl bg-[#144530] hover:bg-[#0f3625] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>{lang === 'bn' ? 'ডাউনলোড করুন' : 'Download'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setFramingTargetId(null)}
+                    className="h-9 px-3.5 rounded-xl bg-[#B88435] text-white text-xs font-bold cursor-pointer"
+                  >
+                    {lang === 'bn' ? 'হয়েছে' : 'Done'}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 };

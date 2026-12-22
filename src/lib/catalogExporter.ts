@@ -96,6 +96,51 @@ export function saveWatermarkConfig(cfg: WatermarkConfig): void {
   }
 }
 
+export interface PhotoFramingConfig {
+  /** 0.6 to 2.0 (1.0 = default fit) */
+  scale: number;
+  /** -40 to +40 (% shift left/right) */
+  offsetX: number;
+  /** -40 to +40 (% shift up/down) */
+  offsetY: number;
+}
+
+export const DEFAULT_PHOTO_FRAMING: PhotoFramingConfig = {
+  scale: 1,
+  offsetX: 0,
+  offsetY: 0,
+};
+
+const FRAMING_STORAGE_KEY = 'sheveils_catalog_framing_v1';
+
+export function loadCatalogFramingMap(): Record<string, PhotoFramingConfig> {
+  try {
+    const raw = localStorage.getItem(FRAMING_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, Partial<PhotoFramingConfig>>;
+    const out: Record<string, PhotoFramingConfig> = {};
+    for (const [k, v] of Object.entries(parsed || {})) {
+      if (!v) continue;
+      out[k] = {
+        scale: clamp(Number(v.scale ?? 1), 0.6, 2.0),
+        offsetX: clamp(Number(v.offsetX ?? 0), -40, 40),
+        offsetY: clamp(Number(v.offsetY ?? 0), -40, 40),
+      };
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+export function saveCatalogFramingMap(map: Record<string, PhotoFramingConfig>): void {
+  try {
+    localStorage.setItem(FRAMING_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
 export interface ExportableCatalogItem {
   id: string;
   displaySku: string;
@@ -108,6 +153,7 @@ export interface ExportableCatalogItem {
   features: string;
   variantText: string;
   resolvedImage?: string;
+  framing?: PhotoFramingConfig;
 }
 
 export interface CatalogExportOptions {
@@ -340,6 +386,7 @@ function drawUncroppedProductPhoto(
   boxH: number,
   img: HTMLImageElement | null,
   fallbackLogo: HTMLImageElement | null,
+  framing?: PhotoFramingConfig,
 ) {
   ctx.save();
   ctx.beginPath();
@@ -367,12 +414,18 @@ function drawUncroppedProductPhoto(
   const ratioDiff = Math.abs(natRatio - boxRatio) / boxRatio;
   const bg = sampleSeamlessBg(img);
 
+  const userScale = clamp(framing?.scale ?? 1, 0.6, 2.0);
+  const shiftX = (clamp(framing?.offsetX ?? 0, -40, 40) / 100) * boxW;
+  const shiftY = (clamp(framing?.offsetY ?? 0, -40, 40) / 100) * boxH;
+  const hasCustomFraming =
+    Math.abs(userScale - 1) > 0.005 || Math.abs(shiftX) > 0.5 || Math.abs(shiftY) > 0.5;
+
   // Fill with seamless studio backdrop sampled from the image itself
   ctx.fillStyle = bg.css;
   ctx.fillRect(boxX, boxY, boxW, boxH);
 
-  // Only cover when aspect ratio is almost identical (<= 4%) so nothing is ever cut off
-  if (ratioDiff <= 0.04) {
+  // Only cover when aspect ratio is almost identical (<= 4%) AND user hasn't customized framing
+  if (!hasCustomFraming && ratioDiff <= 0.04) {
     let sx = 0;
     let sy = 0;
     let sw = nw;
@@ -400,11 +453,17 @@ function drawUncroppedProductPhoto(
       ctx.fillRect(boxX, boxY, boxW, boxH);
     }
 
-    // Fit 100% uncropped edge-to-edge with zero wasted inset margin
-    const scaleContain = Math.min(boxW / nw, boxH / nh);
+    // Fit cleanly with exact user scale & X/Y offset applied
+    const scaleContain = Math.min(boxW / nw, boxH / nh) * userScale;
     const dw = nw * scaleContain;
     const dh = nh * scaleContain;
-    ctx.drawImage(img, boxX + (boxW - dw) / 2, boxY + (boxH - dh) / 2, dw, dh);
+    ctx.drawImage(
+      img,
+      boxX + (boxW - dw) / 2 + shiftX,
+      boxY + (boxH - dh) / 2 + shiftY,
+      dw,
+      dh,
+    );
   }
 
   ctx.restore();
@@ -444,7 +503,7 @@ function drawEditorialCard(params: {
   if (variant === 'horizontal') {
     // Featured wide card (e.g. Top item in a 3-item collection): huge photo left, clean name + price right
     const photoW = Math.round(w * 0.68);
-    drawUncroppedProductPhoto(ctx, x, y, photoW, h, photoImg, logoImg);
+    drawUncroppedProductPhoto(ctx, x, y, photoW, h, photoImg, logoImg, item.framing);
     drawWatermarkClipped(ctx, x, y, photoW, h, wmImg, opts.watermark);
 
     const panelX = x + photoW;
@@ -490,7 +549,7 @@ function drawEditorialCard(params: {
     const infoH = isHero ? 104 : 96;
     const photoH = h - infoH;
 
-    drawUncroppedProductPhoto(ctx, x, y, w, photoH, photoImg, logoImg);
+    drawUncroppedProductPhoto(ctx, x, y, w, photoH, photoImg, logoImg, item.framing);
     drawWatermarkClipped(ctx, x, y, w, photoH, wmImg, opts.watermark);
 
     // Slim crisp footer showing ONLY product name (left) and price pill (right)
@@ -712,6 +771,7 @@ function drawThreeUpShowcaseCard(params: {
     photoBoxH,
     photoImg,
     logoImg,
+    item.framing,
   );
   drawWatermarkClipped(
     ctx,
@@ -959,7 +1019,7 @@ export async function exportSingleProductCardPng(
   ctx.fillRect(0, headerH - 2, width, 2);
 
   // Full-bleed edge-to-edge product photo (zero left/right or top/bottom gap!)
-  drawUncroppedProductPhoto(ctx, 0, headerH, width, photoH, photoImg, logoImg);
+  drawUncroppedProductPhoto(ctx, 0, headerH, width, photoH, photoImg, logoImg, item.framing);
   drawWatermarkClipped(ctx, 0, headerH, width, photoH, wmImg, opts.watermark);
 
   // Compact 1–2 line Size · Color · Fabric info bar directly below photo

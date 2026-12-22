@@ -70,6 +70,7 @@ const PRIMARY_FLOW_STATUSES: OrderStatus[] = [
   'order_placed',
   'order_confirmed',
   'order_shipped',
+  'partly_delivered',
   'order_delivered',
   'order_completed',
 ];
@@ -448,6 +449,13 @@ const OrderDetailSheet: React.FC<{
           next: 'order_delivered',
           labelBn: 'ডেলিভারড',
           labelEn: 'Delivered',
+          btnClass: 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm shadow-emerald-600/20',
+        };
+      case 'partly_delivered':
+        return {
+          next: 'order_delivered',
+          labelBn: 'সম্পূর্ণ ডেলিভারড',
+          labelEn: 'Full Delivered',
           btnClass: 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm shadow-emerald-600/20',
         };
       case 'order_delivered':

@@ -4,7 +4,6 @@ import { formatCompactItemCode, getPaymentBreakdown } from './format';
 import { ORDER_STATUSES, getOrderStatusLabel, normalizeOrderStatus } from './orderStatus';
 import { saveTextFileNativeOrWeb } from './native';
 import { maskPhoneNumber } from './permissions';
-import { getMediaUrl } from './supabase';
 import { CATALOG_BRAND_SLOGAN, CATALOG_LOGO_DARK_URL } from './catalogExporter';
 
 declare global {
@@ -117,18 +116,8 @@ export function buildOrdersPrintHtml(params: {
   const origin =
     typeof window !== 'undefined' && window.location?.origin ? window.location.origin : '';
   const officialLogoUrl = `${origin}${CATALOG_LOGO_DARK_URL}`;
-  const rawLogoUrl = getMediaUrl(company.logo_path);
-  const resolvedLogoUrl =
-    rawLogoUrl &&
-    (rawLogoUrl.startsWith('/') ||
-      rawLogoUrl.startsWith('https://') ||
-      rawLogoUrl.startsWith('http://') ||
-      rawLogoUrl.startsWith('data:image/'))
-      ? rawLogoUrl.startsWith('/')
-        ? `${origin}${rawLogoUrl}`
-        : rawLogoUrl
-      : officialLogoUrl;
-  const logoHtml = `<img src="${esc(resolvedLogoUrl)}" crossorigin="anonymous" alt="${esc(company.name || 'SheVeils')}" style="height:40px;width:auto;max-width:160px;object-fit:contain;display:block;" onerror="this.onerror=null;this.src='${esc(officialLogoUrl)}';" />`;
+  const logoFallbackName = esc(company.name || 'SheVeils');
+  const logoHtml = `<img src="${esc(officialLogoUrl)}" crossorigin="anonymous" alt="${logoFallbackName}" style="height:40px;width:auto;max-width:165px;object-fit:contain;display:block;background:transparent;" onerror="this.style.display='none';if(this.nextElementSibling){this.nextElementSibling.style.display='inline-block';}" /><span style="display:none;font-size:19pt;font-weight:800;color:#144530;line-height:1;">${logoFallbackName}</span>`;
 
   const printedAt = new Date().toLocaleString(isBn ? 'bn-BD' : 'en-GB');
   const headers = `<tr>

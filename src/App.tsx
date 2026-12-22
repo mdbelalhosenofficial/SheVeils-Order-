@@ -12,6 +12,8 @@ import {
   OrdersPage,
 } from '@/components/MainTabViews';
 
+const PhotoStudioPage = React.lazy(() => import('@/pages/PhotoStudioPage'));
+
 export function preloadRouteModule(_path: string): void {
   // All primary route modules are eagerly bundled for instant 0ms navigation.
 }
@@ -109,6 +111,14 @@ export default function App() {
       >
         <Routes>
           <Route path="/login" element={<LoginPage />} />
+          <Route
+            path="/studio"
+            element={
+              <ProtectedRoute>
+                <PhotoStudioPage />
+              </ProtectedRoute>
+            }
+          />
           <Route
             element={
               <ProtectedRoute>

@@ -12,6 +12,7 @@ import { normalizeBdPhone } from '@/lib/phone';
 import {
   getOrderStatusLabel,
   normalizeOrderStatus,
+  resolveEffectiveOrderStatus,
   toLegacyStatusFallback,
 } from '@/lib/orderStatus';
 import { useAuth } from './useAuth';
@@ -347,7 +348,7 @@ function mapOrderRow(
     payment_status: payStatus,
     cod_collected: codCollected,
     original_advance: originalAdvance,
-    status: normalizeOrderStatus(row.status),
+    status: resolveEffectiveOrderStatus(row.status, rawEvents),
     cancel_reason: (row.cancel_reason as string | null) ?? null,
     review_requested:
       Boolean(row.review_requested) || ctx.reviewSet.has(String(row.id)),
@@ -1059,11 +1060,15 @@ async function fetchOrdersPage(
 
     if (from) q = q.gte('created_at', from);
     if (params.statusFilter !== 'all') {
-      const legacyMatch = toLegacyStatusFallback(params.statusFilter);
-      if (legacyMatch) {
-        q = q.in('status', [params.statusFilter, legacyMatch]);
+      if (params.statusFilter === 'partly_delivered') {
+        q = q.in('status', ['partly_delivered', 'order_delivered', 'order_shipped', 'delivered']);
       } else {
-        q = q.eq('status', params.statusFilter);
+        const legacyMatch = toLegacyStatusFallback(params.statusFilter);
+        if (legacyMatch) {
+          q = q.in('status', [params.statusFilter, legacyMatch]);
+        } else {
+          q = q.eq('status', params.statusFilter);
+        }
       }
     }
     if (params.sourceFilter !== 'all') q = q.eq('source', params.sourceFilter);
@@ -1092,11 +1097,16 @@ async function fetchOrdersPage(
 
     updateSyncSnapshot({ lastSyncedAt: new Date().toISOString(), lastError: null });
     const rawItems = mapOrderRows(data);
-    const items = applyPendingActionsToOrders(rawItems, syncSnapshot.pendingActions);
+    const itemsWithPending = applyPendingActionsToOrders(rawItems, syncSnapshot.pendingActions);
 
-    if (authScope.userId && items.length > 0) {
-      mergePageIntoOrdersMirror(authScope.userId, authScope.isOwner, items);
+    if (authScope.userId && itemsWithPending.length > 0) {
+      mergePageIntoOrdersMirror(authScope.userId, authScope.isOwner, itemsWithPending);
     }
+
+    const items =
+      params.statusFilter === 'all'
+        ? itemsWithPending
+        : itemsWithPending.filter((o) => normalizeOrderStatus(o.status) === params.statusFilter);
 
     return {
       items,
@@ -1339,7 +1349,10 @@ export function useFollowupOrders() {
         const st = normalizeOrderStatus(o.status);
         return (
           !o.deleted_at &&
-          (st === 'order_placed' || st === 'order_delivered' || st === 'order_completed') &&
+          (st === 'order_placed' ||
+            st === 'partly_delivered' ||
+            st === 'order_delivered' ||
+            st === 'order_completed') &&
           (canViewAllOrders || o.created_by === userId)
         );
       });
@@ -2510,6 +2523,7 @@ export function useUpdateOrder() {
 export function useUpdateOrderStatus() {
   const qc = useQueryClient();
   const { user } = useAuth();
+  const prevStatusMapRef = useRef<Map<string, OrderStatus>>(new Map());
 
   return useMutation({
     onMutate: async (params: {
@@ -2518,6 +2532,11 @@ export function useUpdateOrderStatus() {
       cancelReason?: string | null;
       expectedUpdatedAt?: string | null;
     }) => {
+      const existingOrder = findOrderInCaches(qc, params.orderId);
+      const prevStatus = existingOrder ? normalizeOrderStatus(existingOrder.status) : undefined;
+      if (prevStatus) {
+        prevStatusMapRef.current.set(params.orderId, prevStatus);
+      }
       const snapshots = qc.getQueriesData<OrdersInfinite>({ queryKey: ['orders'] });
       patchOrderFieldsInInfiniteCaches(qc, params.orderId, (o) => ({
         ...o,
@@ -2530,7 +2549,7 @@ export function useUpdateOrderStatus() {
         updated_at: new Date().toISOString(),
       }));
       void qc.cancelQueries({ queryKey: ['orders'] });
-      return { snapshots };
+      return { snapshots, prevStatus };
     },
     mutationFn: async (params: {
       orderId: string;
@@ -2562,12 +2581,14 @@ export function useUpdateOrderStatus() {
         };
       }
 
+      const prevStatus = prevStatusMapRef.current.get(params.orderId);
       const queueOfflineStatus = async (): Promise<Order> => {
         await enqueuePendingAction({
           id: `act-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
           type: 'update_status',
           orderId: params.orderId,
           status: params.status,
+          prevStatus,
           cancelReason: cleanReason,
           expectedUpdatedAt: expectedTs,
           updatedBy: user?.id ?? null,
@@ -2590,7 +2611,27 @@ export function useUpdateOrderStatus() {
         return queueOfflineStatus();
       }
 
-      const directUpdateStatus = async (targetStatus: string, prevStatus?: string) => {
+      const recordClearedPartialEventIfNeeded = async (targetStatus: string) => {
+        if (
+          prevStatus === 'partly_delivered' &&
+          normalizeOrderStatus(targetStatus) !== 'partly_delivered' &&
+          user?.id
+        ) {
+          await supabase.from('order_events').insert({
+            order_id: params.orderId,
+            staff_id: user.id,
+            action: 'status_changed',
+            detail: {
+              from: 'partly_delivered',
+              to: targetStatus,
+              cleared_partial: true,
+              cancel_reason: cleanReason,
+            },
+          });
+        }
+      };
+
+      const directUpdateStatus = async (targetStatus: string, fromStatus?: string) => {
         const { error: updErr } = await supabase
           .from('orders')
           .update({
@@ -2608,23 +2649,26 @@ export function useUpdateOrderStatus() {
             .eq('id', params.orderId)
             .single();
 
-        const [, initialFetch] = await Promise.all([
-          user?.id
-            ? supabase.from('order_events').insert({
-                order_id: params.orderId,
-                staff_id: user.id,
-                action: 'status_changed',
-                detail: {
-                  from: prevStatus || '',
-                  to: targetStatus,
-                  cancel_reason: cleanReason,
-                },
-              })
-            : Promise.resolve(),
-          fetchFresh(getOrderSelectColumns()),
-        ]);
+        const effectiveFrom = fromStatus || prevStatus || '';
+        const clearedPartial =
+          effectiveFrom === 'partly_delivered' &&
+          normalizeOrderStatus(targetStatus) !== 'partly_delivered';
 
-        let { data: fresh, error: fetchErr } = initialFetch;
+        if (user?.id) {
+          await supabase.from('order_events').insert({
+            order_id: params.orderId,
+            staff_id: user.id,
+            action: 'status_changed',
+            detail: {
+              from: effectiveFrom,
+              to: targetStatus,
+              ...(clearedPartial ? { cleared_partial: true } : {}),
+              cancel_reason: cleanReason,
+            },
+          });
+        }
+
+        let { data: fresh, error: fetchErr } = await fetchFresh(getOrderSelectColumns());
         if (fetchErr && supportsReviewColumns && isMissingReviewColumnError(fetchErr)) {
           supportsReviewColumns = false;
           const retry = await fetchFresh(ORDER_SELECT_BASE);
@@ -2670,7 +2714,7 @@ export function useUpdateOrderStatus() {
             /Could not find the function|function public\.update_order_status|does not exist/i.test(msg);
 
           if (isMissingRpc || /CONFLICT/i.test(msg)) {
-            const direct = await directUpdateStatus(params.status);
+            const direct = await directUpdateStatus(params.status, prevStatus);
             if (!direct.error && direct.data) {
               return direct.data;
             }
@@ -2685,6 +2729,54 @@ export function useUpdateOrderStatus() {
             /Invalid status|orders_status_check|23514/i.test(errMsg);
 
           if (isConstraintOrValidation) {
+            // Seamless cross-device fallback for `partly_delivered` before migration 019 is applied:
+            // keep DB status as `order_delivered` and store `{ to: 'partly_delivered', storage_fallback: true }`
+            // in order_events so every device resolves it as Partly Delivered immediately.
+            if (params.status === 'partly_delivered') {
+              const fromStatus = prevStatus || 'order_delivered';
+              const { error: pdUpdErr } = await supabase
+                .from('orders')
+                .update({
+                  status: 'order_delivered',
+                  cancel_reason: null,
+                  updated_by: user?.id ?? null,
+                })
+                .eq('id', params.orderId);
+              if (!pdUpdErr) {
+                if (user?.id) {
+                  const { error: evErr } = await supabase.from('order_events').insert({
+                    order_id: params.orderId,
+                    staff_id: user.id,
+                    action: 'status_changed',
+                    detail: {
+                      from: fromStatus,
+                      to: 'partly_delivered',
+                      storage_fallback: true,
+                      cancel_reason: cleanReason,
+                    },
+                  });
+                  if (evErr) {
+                    throw new Error(evErr.message || 'Partly Delivered স্ট্যাটাস সেভ করা যায়নি।');
+                  }
+                }
+                const { data: freshPd, error: freshPdErr } = await supabase
+                  .from('orders')
+                  .select(getOrderSelectColumns())
+                  .eq('id', params.orderId)
+                  .single();
+                if (!freshPdErr && freshPd) {
+                  return mapOrderRow(freshPd as unknown as Record<string, unknown>);
+                }
+                const cached = findOrderInCaches(qc, params.orderId);
+                return {
+                  ...(cached as Order),
+                  id: params.orderId,
+                  status: 'partly_delivered' as OrderStatus,
+                  cancel_reason: null,
+                  updated_at: new Date().toISOString(),
+                };
+              }
+            }
             const legacyStatus = toLegacyStatusFallback(params.status);
             if (legacyStatus) {
               const retryLegacyRpc = await supabase.rpc('update_order_status', {
@@ -2694,22 +2786,28 @@ export function useUpdateOrderStatus() {
                 p_expected_updated_at: null,
               });
               if (!retryLegacyRpc.error && retryLegacyRpc.data) {
+                await recordClearedPartialEventIfNeeded(params.status);
                 return mapOrderRow(retryLegacyRpc.data as Record<string, unknown>);
               }
-              const directLegacy = await directUpdateStatus(legacyStatus);
+              const directLegacy = await directUpdateStatus(legacyStatus, prevStatus);
               if (!directLegacy.error && directLegacy.data) {
                 return directLegacy.data;
               }
               throw new Error(directLegacy.error?.message || retryLegacyRpc.error?.message || errMsg);
             }
             throw new Error(
-              `নতুন "${getOrderStatusLabel(params.status, 'bn')}" স্ট্যাটাস চালু করতে Supabase-এ 007_order_statuses_and_profile.sql রান করুন।`,
+              params.status === 'partly_delivered'
+                ? 'Partly Delivered স্ট্যাটাস সম্পূর্ণভাবে চালু করতে Supabase-এ 019_partly_delivered_status.sql রান করুন।'
+                : `নতুন "${getOrderStatusLabel(params.status, 'bn')}" স্ট্যাটাস চালু করতে Supabase-এ 007_order_statuses_and_profile.sql রান করুন।`,
             );
           }
 
           throw new Error(errMsg || 'Failed to update status');
         }
 
+        // If moving away from a fallback partly_delivered order, always record a cleared_partial event
+        // so pre-019 DBs (where OLD.status and NEW.status are both 'order_delivered') clear the old event.
+        await recordClearedPartialEventIfNeeded(params.status);
         return mapOrderRow(data as Record<string, unknown>);
       } catch (err) {
         if (isNetworkError(err)) {
@@ -2718,10 +2816,12 @@ export function useUpdateOrderStatus() {
         throw err;
       }
     },
-    onError: (_err, _vars, ctx) => {
+    onError: (_err, vars, ctx) => {
+      prevStatusMapRef.current.delete(vars.orderId);
       if (ctx?.snapshots) rollbackOrdersQueries(qc, ctx.snapshots);
     },
     onSuccess: (updated, vars) => {
+      prevStatusMapRef.current.delete(vars.orderId);
       patchOrderInInfiniteCaches(qc, updated);
       if (!updated._offlinePending && navigator.onLine) {
         qc.invalidateQueries({ queryKey: ['order_events', vars.orderId] });

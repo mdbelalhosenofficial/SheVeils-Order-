@@ -558,6 +558,7 @@ export const AnalyticsPage: React.FC = () => {
                     order_placed: sales.totals.placed_orders ?? sales.totals.pending_orders ?? 0,
                     order_confirmed: sales.totals.confirmed_orders ?? 0,
                     order_shipped: sales.totals.shipped_orders ?? 0,
+                    partly_delivered: sales.totals.partly_delivered_orders ?? 0,
                     order_delivered: sales.totals.delivered_orders ?? 0,
                     order_completed: sales.totals.completed_orders ?? 0,
                     order_cancelled: sales.totals.cancelled_orders ?? 0,

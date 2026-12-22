@@ -12,12 +12,14 @@ import {
   Plus,
   ShoppingBag,
   TableProperties,
+  Wand2,
   X,
 } from 'lucide-react';
 import { useI18n } from '@/i18n';
 import { usePermissions } from '@/hooks/usePermissions';
 import { getSyncStateKind, triggerSyncNow, useSyncStore } from '@/hooks/useAppData';
 import { triggerHaptic } from '@/lib/haptics';
+import { setStudioLaunchPayload } from '@/lib/studioBridge';
 import { QuotationModal } from '@/components/QuotationModal';
 import { SyncStatusModal } from '@/components/SyncStatusModal';
 import { FeedbackPanel } from '@/components/FeedbackPanel';
@@ -78,6 +80,21 @@ export const MorePage: React.FC = () => {
       iconBg: 'bg-indigo-500/12',
       iconFg: 'text-indigo-600 dark:text-indigo-400',
       onClick: () => navigate('/messages?tab=catalog'),
+    });
+
+    items.push({
+      id: 'photo_studio',
+      titleBn: 'ফটো স্টুডিও',
+      titleEn: 'Photo Studio',
+      subBn: 'ইরেজার, প্রাইস ব্যাজ ও AI ক্লিন',
+      subEn: 'Eraser, badges & AI clean',
+      icon: Wand2,
+      iconBg: 'bg-[#B88435]/15',
+      iconFg: 'text-[#9A6B1F] dark:text-[#E8C27A]',
+      onClick: () => {
+        setStudioLaunchPayload({ returnTo: '/more' });
+        navigate('/studio');
+      },
     });
 
     items.push({

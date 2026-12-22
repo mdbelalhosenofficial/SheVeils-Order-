@@ -8,15 +8,21 @@ import {
   Clock,
   Copy,
   FileSpreadsheet,
+  ImagePlus,
   ListOrdered,
   NotebookPen,
   Plus,
   Printer,
+  Search,
+  ShieldCheck,
   ShoppingBag,
+  Sparkles,
   TableProperties,
+  Tag,
   TrendingUp,
   User,
   Wallet,
+  Wand2,
 } from 'lucide-react';
 import { useAuth } from '@/hooks/useAuth';
 import { usePermissions } from '@/hooks/usePermissions';
@@ -70,6 +76,7 @@ import { OrderDetailModal } from '@/components/OrderDetailModal';
 import { QuotationModal } from '@/components/QuotationModal';
 import NativePrintPreviewModal from '@/components/NativePrintPreviewModal';
 import { DutyStatusModal } from '@/components/DutyStatusModal';
+import { setStudioLaunchPayload } from '@/lib/studioBridge';
 import { isMirrorReadyForLocalAnalytics } from '@/lib/offlineOrdersStore';
 
 const DEFAULT_COMPANY = {
@@ -358,17 +365,19 @@ export const HomePage: React.FC = () => {
       <section className="glass-panel rounded-2xl px-3.5 py-3 flex items-center justify-between gap-3">
         <div className="flex items-center gap-3 min-w-0 flex-1">
           {getMediaUrl(company.logo_path) ? (
-            <img
-              src={getMediaUrl(company.logo_path) || '/brand-logo.png'}
-              alt={company.name || 'SheVeils'}
-              onError={(e) => {
-                const img = e.currentTarget as HTMLImageElement;
-                if (!img.src.endsWith('/assets/catalog/sheveils-logo-dark.png')) {
-                  img.src = '/assets/catalog/sheveils-logo-dark.png';
-                }
-              }}
-              className="w-10 h-10 rounded-full object-cover bg-[var(--surface-2)] border border-[var(--border)] shrink-0"
-            />
+            <div className="w-10 h-10 rounded-full bg-[#144530] border border-[#144530] shrink-0 flex items-center justify-center p-1 overflow-hidden">
+              <img
+                src={getMediaUrl(company.logo_path) || '/assets/catalog/sheveils-logo-light.png'}
+                alt={company.name || 'SheVeils'}
+                onError={(e) => {
+                  const img = e.currentTarget as HTMLImageElement;
+                  if (!img.src.endsWith('/assets/catalog/sheveils-logo-light.png')) {
+                    img.src = '/assets/catalog/sheveils-logo-light.png';
+                  }
+                }}
+                className="w-full h-full object-contain"
+              />
+            </div>
           ) : (
             <div className="w-10 h-10 rounded-full bg-[var(--surface-2)] border border-[var(--border)] shrink-0 flex items-center justify-center p-1 overflow-hidden">
               <img
@@ -712,6 +721,23 @@ export const HomePage: React.FC = () => {
             type="button"
             onClick={() => {
               triggerHaptic('light');
+              setStudioLaunchPayload({ returnTo: '/' });
+              navigate('/studio');
+            }}
+            className="min-w-[76px] flex-1 rounded-xl py-2 px-2 flex flex-col items-center justify-center gap-1.5 text-center cursor-pointer hover:bg-[var(--surface-2)]"
+          >
+            <span className="w-9 h-9 rounded-full bg-[#B88435]/15 text-[#9A6B1F] dark:text-[#E8C27A] flex items-center justify-center">
+              <Wand2 className="w-4 h-4" />
+            </span>
+            <span className="text-[11px] font-bold text-[var(--text)] whitespace-nowrap">
+              {lang === 'bn' ? 'ফটো স্টুডিও' : 'Studio'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              triggerHaptic('light');
               navigate('/messages?tab=notepad');
             }}
             className="min-w-[76px] flex-1 rounded-xl py-2 px-2 flex flex-col items-center justify-center gap-1.5 text-center cursor-pointer hover:bg-[var(--surface-2)]"
@@ -769,6 +795,110 @@ export const HomePage: React.FC = () => {
               </span>
             </button>
           )}
+        </div>
+      </section>
+
+      {/* Compact Photo Studio Quick Shortcuts */}
+      <section className="glass-panel rounded-2xl p-3 space-y-2">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <Wand2 className="w-3.5 h-3.5 text-[#9A6B1F] dark:text-[#E8C27A] shrink-0" />
+            <h2 className="text-xs font-extrabold text-[var(--text)] truncate">
+              {lang === 'bn' ? 'ফটো স্টুডিও শর্টকাট' : 'Photo Studio Shortcuts'}
+            </h2>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              triggerHaptic('light');
+              setStudioLaunchPayload({ returnTo: '/' });
+              navigate('/studio');
+            }}
+            className="text-[11px] font-bold text-[var(--primary)] inline-flex items-center gap-0.5 cursor-pointer shrink-0"
+          >
+            <span>{lang === 'bn' ? 'স্টুডিও খুলুন' : 'Open Studio'}</span>
+            <ChevronRight className="w-3.5 h-3.5" />
+          </button>
+        </div>
+
+        <div
+          data-no-swipe="true"
+          className="grid grid-cols-5 gap-1.5"
+        >
+          <button
+            type="button"
+            onClick={() => {
+              triggerHaptic('light');
+              setStudioLaunchPayload({ initialTab: 'templates', startBlank: true, returnTo: '/' });
+              navigate('/studio');
+            }}
+            className="rounded-xl py-2 px-1 glass-sub hover:border-[var(--border-strong)] flex flex-col items-center gap-1 text-center cursor-pointer tactile"
+          >
+            <Sparkles className="w-4 h-4 text-[#9A6B1F] dark:text-[#E8C27A]" />
+            <span className="text-[10px] font-bold text-[var(--text)] leading-tight truncate w-full">
+              {lang === 'bn' ? 'টেমপ্লেট' : 'Templates'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              triggerHaptic('light');
+              setStudioLaunchPayload({ initialTab: 'badge', returnTo: '/' });
+              navigate('/studio');
+            }}
+            className="rounded-xl py-2 px-1 glass-sub hover:border-[var(--border-strong)] flex flex-col items-center gap-1 text-center cursor-pointer tactile"
+          >
+            <Tag className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+            <span className="text-[10px] font-bold text-[var(--text)] leading-tight truncate w-full">
+              {lang === 'bn' ? 'প্রাইস ব্যাজ' : 'Price Tag'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              triggerHaptic('light');
+              setStudioLaunchPayload({ initialTab: 'magnifier', returnTo: '/' });
+              navigate('/studio');
+            }}
+            className="rounded-xl py-2 px-1 glass-sub hover:border-[var(--border-strong)] flex flex-col items-center gap-1 text-center cursor-pointer tactile"
+          >
+            <Search className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+            <span className="text-[10px] font-bold text-[var(--text)] leading-tight truncate w-full">
+              {lang === 'bn' ? 'ম্যাগনিফায়ার' : 'Magnifier'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              triggerHaptic('light');
+              setStudioLaunchPayload({ initialTab: 'image', returnTo: '/' });
+              navigate('/studio');
+            }}
+            className="rounded-xl py-2 px-1 glass-sub hover:border-[var(--border-strong)] flex flex-col items-center gap-1 text-center cursor-pointer tactile"
+          >
+            <ImagePlus className="w-4 h-4 text-sky-600 dark:text-sky-400" />
+            <span className="text-[10px] font-bold text-[var(--text)] leading-tight truncate w-full">
+              {lang === 'bn' ? 'BG ও এডিট' : 'BG & Edit'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              triggerHaptic('light');
+              setStudioLaunchPayload({ initialTab: 'ai-clean', returnTo: '/' });
+              navigate('/studio');
+            }}
+            className="rounded-xl py-2 px-1 glass-sub hover:border-[var(--border-strong)] flex flex-col items-center gap-1 text-center cursor-pointer tactile"
+          >
+            <ShieldCheck className="w-4 h-4 text-violet-600 dark:text-violet-400" />
+            <span className="text-[10px] font-bold text-[var(--text)] leading-tight truncate w-full">
+              {lang === 'bn' ? 'AI লেবেল' : 'AI Clean'}
+            </span>
+          </button>
         </div>
       </section>
 

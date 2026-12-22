@@ -64,6 +64,36 @@ function sortOrdersDesc(orders: Order[]): Order[] {
   );
 }
 
+function parseOrderUpdatedMs(o: Order): number {
+  const raw = o.updated_at || o.created_at || '';
+  const ms = raw ? Date.parse(raw) : NaN;
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+export function pickFresherOrder(existing: Order, incoming: Order): Order {
+  const existingLocal = existing.id.startsWith('local-');
+  const incomingLocal = incoming.id.startsWith('local-');
+  if (existingLocal && !incomingLocal) return incoming;
+  if (!existingLocal && incomingLocal) return existing;
+
+  const existingMs = parseOrderUpdatedMs(existing);
+  const incomingMs = parseOrderUpdatedMs(incoming);
+
+  // Preserve pending offline mutations if the server copy is not strictly newer
+  if (existing._offlinePending && !incoming._offlinePending && incomingMs <= existingMs) {
+    return existing;
+  }
+  if (incoming._offlinePending && !existing._offlinePending && existingMs <= incomingMs) {
+    return incoming;
+  }
+
+  if (existingMs > 0 && incomingMs > 0) {
+    if (incomingMs < existingMs) return existing;
+    if (incomingMs > existingMs) return incoming;
+  }
+  return incoming;
+}
+
 function dedupeOrders(orders: Order[]): Order[] {
   const byId = new Map<string, Order>();
   const byClientId = new Map<string, string>();
@@ -83,7 +113,8 @@ function dedupeOrders(orders: Order[]): Order[] {
       }
       byClientId.set(o.client_id, o.id);
     }
-    byId.set(o.id, o);
+    const prev = byId.get(o.id);
+    byId.set(o.id, prev ? pickFresherOrder(prev, o) : o);
   }
 
   return sortOrdersDesc(Array.from(byId.values()));
@@ -225,18 +256,20 @@ export function mergePageIntoOrdersMirror(
   for (const incoming of pageOrders) {
     if (incoming?.id && !incoming.deleted_at) {
       const prev = map.get(incoming.id);
+      const picked = prev ? pickFresherOrder(prev, incoming) : incoming;
       if (
         !prev ||
-        prev.status !== incoming.status ||
-        prev.payment_status !== incoming.payment_status ||
-        prev.total !== incoming.total ||
-        prev.advance_amount !== incoming.advance_amount ||
-        prev.updated_at !== incoming.updated_at ||
-        (prev.items?.length || 0) !== (incoming.items?.length || 0)
+        (picked !== prev &&
+          (prev.status !== picked.status ||
+            prev.payment_status !== picked.payment_status ||
+            prev.total !== picked.total ||
+            prev.advance_amount !== picked.advance_amount ||
+            prev.updated_at !== picked.updated_at ||
+            (prev.items?.length || 0) !== (picked.items?.length || 0)))
       ) {
         changed = true;
       }
-      map.set(incoming.id, incoming);
+      map.set(incoming.id, picked);
     }
   }
   if (!changed) return;

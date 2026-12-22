@@ -1,0 +1,5061 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import {
+  AlignCenter,
+  AlignCenterHorizontal,
+  AlignCenterVertical,
+  AlignLeft,
+  AlignRight,
+  ArrowDown,
+  ArrowDownToLine,
+  ArrowLeft,
+  ArrowRight,
+  ArrowUp,
+  ArrowUpToLine,
+  Bold,
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  CircleDot,
+  Copy,
+  Crop,
+  Download,
+  Eraser,
+  Eye,
+  EyeOff,
+  FilePlus2,
+  FlipHorizontal2,
+  FlipVertical2,
+  FolderOpen,
+  Grid3X3,
+  Hexagon,
+  Image as ImageIcon,
+  ImageOff,
+  ImagePlus,
+  Italic,
+  Layers,
+  LayoutGrid,
+  LayoutTemplate,
+  Loader2,
+  Lock,
+  Magnet,
+  Maximize2,
+  Minus,
+  Moon,
+  MoreVertical,
+  Move,
+  Paintbrush,
+  Palette,
+  Pencil,
+  Plus,
+  Redo2,
+  RotateCcw,
+  Save,
+  Search,
+  Shapes,
+  Share2,
+  ShieldCheck,
+  SlidersHorizontal,
+  Sparkles,
+  SplitSquareHorizontal,
+  Sun,
+  Tag,
+  Trash2,
+  Type,
+  Undo2,
+  Unlock,
+  Upload,
+  Wand2,
+  X,
+} from 'lucide-react';
+import { useI18n } from '@/i18n';
+import { useToast } from '@/hooks/useToast';
+import { useSettings } from '@/hooks/useAppData';
+import { consumeStudioLaunchPayload, type StudioLaunchTab } from '@/lib/studioBridge';
+import {
+  BRAND_COLOR_PALETTES,
+  createBlankDocument,
+  createDefaultBadgeLayer,
+  createDefaultImageLayer,
+  createDefaultLogoLayer,
+  createDefaultShapeLayer,
+  createDefaultStickerLayer,
+  createDefaultTextLayer,
+  DEFAULT_MAGNIFIER_STATE,
+  getAllStudioFonts,
+  getFormatById,
+  IMAGE_LOOK_PRESETS,
+  IMAGE_MASK_SHAPES,
+  loadStudioFontsOnce,
+  MAGNIFIER_STYLES,
+  PRICE_BADGE_VARIANTS,
+  setRegisteredCustomFonts,
+  STICKER_CATALOG,
+  STUDIO_BG_PRESETS,
+  STUDIO_TEMPLATES,
+  TEXT_GRADIENT_PRESETS,
+  TEXT_STYLE_PRESETS,
+  type BackgroundFrameStyle,
+  type BadgeLayer,
+  type ImageLayer,
+  type ImageMaskShape,
+  type MagnifierState,
+  type MagnifierStyle,
+  type PriceBadgeVariant,
+  type ShapeLayer,
+  type StickerKind,
+  type StickerLayer,
+  type StudioDocument,
+  type StudioFontOption,
+  type StudioFormatId,
+  type StudioLayer,
+  type StudioShapeKind,
+  type StudioTemplateMeta,
+  type TextLayer,
+} from '@/lib/studioTemplates';
+import {
+  addCustomStudioFont,
+  loadCustomStudioFontsOnce,
+  removeCustomStudioFont,
+} from '@/lib/studioFonts';
+import {
+  clearStudioCaches,
+  hitTestGizmo,
+  hitTestLayers,
+  hitTestMagnifier,
+  renderStudioDocument,
+  type LayerBounds,
+} from '@/lib/studioRenderer';
+import {
+  makeDraftThumbnail,
+  saveStudioDraft,
+  type StudioDraft,
+} from '@/lib/studioDrafts';
+import {
+  blobToDataUrl,
+  formatBytesCompact,
+  stripAiMetadataLossless,
+  type StripResult,
+} from '@/lib/metadataStripper';
+import { saveOrShareDataUrl } from '@/lib/native';
+import { triggerHaptic } from '@/lib/haptics';
+import TemplatePreviewThumb from '@/components/TemplatePreviewThumb';
+import ImageCropModal from '@/components/ImageCropModal';
+import StudioExportModal from '@/components/studio/StudioExportModal';
+import StudioFormatModal from '@/components/studio/StudioFormatModal';
+import StudioDraftsModal from '@/components/studio/StudioDraftsModal';
+import StudioBackgroundPanel from '@/components/studio/StudioBackgroundPanel';
+import PixelLabLayersDrawer from '@/components/studio/PixelLabLayersDrawer';
+import StudioPriceEditModal from '@/components/studio/StudioPriceEditModal';
+import { MaskShapeGlyph, StickerThumbGlyph } from '@/components/studio/StudioShapeGlyph';
+
+type StudioTab = StudioLaunchTab;
+
+const FRAME_OPTIONS: Array<{ id: BackgroundFrameStyle; bn: string; en: string }> = [
+  { id: 'none', bn: 'ফ্রেম নেই', en: 'None' },
+  { id: 'gold-double', bn: 'গোল্ড ডাবল', en: 'Gold Double' },
+  { id: 'corner-flourish', bn: 'কর্নার ফ্রেম', en: 'Corners' },
+  { id: 'emerald-border', bn: 'এমেরাল্ড', en: 'Emerald' },
+  { id: 'arch-frame', bn: 'আর্চ ফ্রেম', en: 'Arch' },
+  { id: 'wave-footer', bn: 'ওয়েভ ফুটার', en: 'Wave' },
+  { id: 'split-panel', bn: 'স্প্লিট', en: 'Split' },
+];
+
+const MASK_SHAPE_OPTIONS: Array<{ id: ImageMaskShape; bn: string; en: string }> =
+  IMAGE_MASK_SHAPES.map((m) => ({ id: m.id, bn: m.labelBn, en: m.labelEn }));
+
+const SHADOW_PRESETS: Array<{ id: string; bn: string; en: string; blur: number; opacity: number }> = [
+  { id: 'none', bn: 'নেই', en: 'None', blur: 0, opacity: 0 },
+  { id: 'soft', bn: 'হালকা', en: 'Soft', blur: 18, opacity: 0.2 },
+  { id: 'float', bn: 'ফ্লোট', en: 'Float', blur: 32, opacity: 0.3 },
+  { id: 'deep', bn: 'গভীর', en: 'Deep', blur: 48, opacity: 0.42 },
+];
+
+const SHAPE_OPTIONS: Array<{ id: StudioShapeKind; bn: string; en: string }> = [
+  { id: 'rounded', bn: 'রাউন্ড কার্ড', en: 'Card' },
+  { id: 'arch', bn: 'আর্চ ফ্রেম', en: 'Arch' },
+  { id: 'circle', bn: 'সার্কেল', en: 'Circle' },
+  { id: 'pill', bn: 'পিল শেপ', en: 'Pill' },
+  { id: 'rect', bn: 'আয়তক্ষেত্র', en: 'Rect' },
+  { id: 'line', bn: 'ডিভাইডার লাইন', en: 'Line' },
+  { id: 'dashed-frame', bn: 'ড্যাশ ফ্রেম', en: 'Dashed' },
+  { id: 'ribbon', bn: 'রিবন ব্যানার', en: 'Ribbon' },
+  { id: 'badge-star', bn: 'স্টার সিল', en: 'Star' },
+  { id: 'quote-mark', bn: 'কোটেশন “”', en: 'Quote' },
+];
+
+const TEMPLATE_CATEGORIES: Array<{
+  id: 'all' | 'product' | 'sale' | 'banner' | 'story' | 'brand';
+  bn: string;
+  en: string;
+}> = [
+  { id: 'all', bn: 'সব', en: 'All' },
+  { id: 'product', bn: 'প্রোডাক্ট', en: 'Product' },
+  { id: 'sale', bn: 'অফার', en: 'Sale' },
+  { id: 'banner', bn: 'ব্যানার', en: 'Banner' },
+  { id: 'story', bn: 'স্টোরি', en: 'Story' },
+  { id: 'brand', bn: 'ব্র্যান্ড', en: 'Brand' },
+];
+
+const QUICK_PRICE_PRESETS = ['290', '350', '490', '650', '890', '1250'];
+const QUICK_BADGE_LABELS = ['', 'NEW', 'BEST SELLER', 'SAVE 20%', 'EID OFFER', 'LIMITED'];
+
+const MAX_HISTORY = 30;
+
+function cloneDoc(doc: StudioDocument): StudioDocument {
+  return {
+    ...doc,
+    layers: doc.layers.map((l) => ({ ...l })),
+  };
+}
+
+function readFileAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('Failed to read file'));
+    reader.readAsDataURL(file);
+  });
+}
+
+const SectionLabel: React.FC<{ children: React.ReactNode; action?: React.ReactNode }> = ({
+  children,
+  action,
+}) => (
+  <div className="flex items-center justify-between gap-2 mb-2">
+    <span className="text-[11px] font-medium text-[var(--st-text-muted)]">{children}</span>
+    {action}
+  </div>
+);
+
+const StudioSlider: React.FC<{
+  label: string;
+  value: number;
+  min: number;
+  max: number;
+  step?: number;
+  suffix?: string;
+  onChange: (value: number) => void;
+}> = ({ label, value, min, max, step = 1, suffix = '', onChange }) => (
+  <div className="space-y-1">
+    <div className="flex items-center justify-between text-[11px]">
+      <span className="text-[var(--st-text-soft)]">{label}</span>
+      <span className="tabular-nums text-[#C8A355] font-medium">
+        {value}
+        {suffix}
+      </span>
+    </div>
+    <input
+      type="range"
+      min={min}
+      max={max}
+      step={step}
+      value={value}
+      onChange={(e) => onChange(Number(e.target.value))}
+      className="studio-slider"
+    />
+  </div>
+);
+
+export const PhotoStudioPage: React.FC = () => {
+  const { lang } = useI18n();
+  const { showToast } = useToast();
+  const navigate = useNavigate();
+  const { data: settings } = useSettings();
+  const companyPhone = settings?.company?.phone || '+8801329205695';
+
+  // Read launch context once on mount
+  const launchRef = useRef(consumeStudioLaunchPayload());
+  const onSaveToProductRef = useRef(launchRef.current?.onSaveToProduct || null);
+  const returnTo = launchRef.current?.returnTo || '/';
+
+  // Dual-theme (Light / Dark) studio mode persisted per user preference
+  const [studioTheme, setStudioTheme] = useState<'dark' | 'light'>(() => {
+    try {
+      const saved = localStorage.getItem('sheveils_studio_theme');
+      if (saved === 'light' || saved === 'dark') return saved;
+    } catch {
+      // ignore storage errors
+    }
+    return 'dark';
+  });
+
+  const toggleStudioTheme = () => {
+    setStudioTheme((prev) => {
+      const next = prev === 'dark' ? 'light' : 'dark';
+      try {
+        localStorage.setItem('sheveils_studio_theme', next);
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+    triggerHaptic('light');
+  };
+
+  // Project metadata (for drafts library & clean export filename)
+  const [draftId, setDraftId] = useState<string>(() => `draft-${Date.now().toString(36)}`);
+  const [projectTitle, setProjectTitle] = useState<string>(() =>
+    launchRef.current?.initialTitle || (lang === 'bn' ? 'নতুন ডিজাইন' : 'Untitled Design'),
+  );
+  const [editingTitle, setEditingTitle] = useState(false);
+
+  const [doc, setDoc] = useState<StudioDocument>(() => {
+    const launch = launchRef.current;
+    const blank = createBlankDocument('ig_post', 'pure-white');
+    if (launch?.startBlank || !launch?.initialImageUrl) {
+      return blank;
+    }
+    // Place only the user's photo on a clean white canvas without forcing any template
+    return {
+      ...blank,
+      layers: [
+        createDefaultImageLayer(launch.initialImageUrl, {
+          name: launch.initialTitle?.slice(0, 18) || 'Photo',
+          x: 0.5,
+          y: 0.5,
+          widthFrac: 0.78,
+        }),
+      ],
+    };
+  });
+
+  const [selectedId, setSelectedId] = useState<string | null>(() => {
+    const img = doc.layers.find((l) => l.type === 'image');
+    return img?.id || doc.layers[0]?.id || null;
+  });
+
+  const [activeTab, setActiveTab] = useState<StudioTab>(
+    launchRef.current?.initialTab || (launchRef.current?.initialImageUrl && !launchRef.current?.startBlank ? 'image' : 'background'),
+  );
+  const [pixTab, setPixTab] = useState<'templates' | 'text' | 'objects' | 'bg' | 'fx'>(() => {
+    const t = launchRef.current?.initialTab;
+    if (t === 'text') return 'text';
+    if (t === 'background') return 'bg';
+    if (t === 'ai-clean') return 'fx';
+    if (t === 'templates') return 'templates';
+    if (t === 'image' || t === 'badge' || t === 'stickers' || t === 'add' || t === 'eraser' || t === 'magnifier') {
+      return 'objects';
+    }
+    if (launchRef.current?.initialImageUrl && !launchRef.current?.startBlank) {
+      return 'objects';
+    }
+    return 'bg';
+  });
+  const [sheetOpen, setSheetOpen] = useState(false);
+  const [layersDrawerOpen, setLayersDrawerOpen] = useState(false);
+  const [showAddMenu, setShowAddMenu] = useState(false);
+  const [mobileInspectorCollapsed, setMobileInspectorCollapsed] = useState(false);
+  const [templateCategory, setTemplateCategory] = useState<
+    'all' | 'product' | 'sale' | 'banner' | 'story' | 'brand'
+  >('all');
+  const [templateSearch, setTemplateSearch] = useState('');
+  const [templateApplyMode, setTemplateApplyMode] = useState<'full' | 'style'>('full');
+  const [activePaletteId, setActivePaletteId] = useState<string>('sheveils-signature');
+
+  // Workspace view controls
+  const [viewZoom, setViewZoom] = useState<number>(1);
+  const [showGrid, setShowGrid] = useState(false);
+  const [compareOriginal, setCompareOriginal] = useState(false);
+  const [dragReadout, setDragReadout] = useState<string | null>(null);
+
+  // Modals / Popovers
+  const [galleryOpen, setGalleryOpen] = useState(false);
+  const [showResetMenu, setShowResetMenu] = useState(false);
+  const [showFormatModal, setShowFormatModal] = useState(false);
+  const [showExportModal, setShowExportModal] = useState(false);
+  const [showDraftsModal, setShowDraftsModal] = useState(false);
+  const [croppingLayerId, setCroppingLayerId] = useState<string | null>(null);
+  const [quickEditTextId, setQuickEditTextId] = useState<string | null>(null);
+  const [quickEditBadgeId, setQuickEditBadgeId] = useState<string | null>(null);
+
+  const [nudgeStepPx, setNudgeStepPx] = useState<1 | 5 | 15>(5);
+  const [savingProduct, setSavingProduct] = useState(false);
+  const [savingDraft, setSavingDraft] = useState(false);
+
+  // Fonts state (built-in + custom uploaded fonts persisted in IndexedDB)
+  const [customFonts, setCustomFonts] = useState<StudioFontOption[]>([]);
+  const [fontsVersion, setFontsVersion] = useState(0);
+  const [uploadingFont, setUploadingFont] = useState(false);
+
+  // Realistic Magnifier Loupe
+  const [magnifier, setMagnifier] = useState<MagnifierState>(() => ({
+    ...DEFAULT_MAGNIFIER_STATE,
+    enabled: launchRef.current?.initialTab === 'magnifier',
+  }));
+
+  // Undo / Redo history
+  const historyRef = useRef<StudioDocument[]>([]);
+  const futureRef = useRef<StudioDocument[]>([]);
+  const [, setHistoryTick] = useState(0);
+
+  // Eraser / Restore brush state
+  const [brushMode, setBrushMode] = useState<'erase' | 'restore'>('erase');
+  const [brushSize, setBrushSize] = useState(42);
+  const [brushSoftness, setBrushSoftness] = useState(40);
+  const [brushOpacity, setBrushOpacity] = useState(100);
+  const [brushCursor, setBrushCursor] = useState<{ x: number; y: number } | null>(null);
+  const liveMaskCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const liveMaskLayerIdRef = useRef<string | null>(null);
+  const isDrawingMaskRef = useRef(false);
+
+  // AI Label Lossless Stripper state
+  const [aiFile, setAiFile] = useState<File | null>(null);
+  const [aiPreviewUrl, setAiPreviewUrl] = useState<string | null>(null);
+  const [aiResult, setAiResult] = useState<StripResult | null>(null);
+  const [aiBusy, setAiBusy] = useState(false);
+  const [aiError, setAiError] = useState<string | null>(null);
+
+  // Canvas & interaction refs
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const boundsRef = useRef<Map<string, LayerBounds>>(new Map());
+  const lastTapRef = useRef<{ id: string; time: number } | null>(null);
+  const dragRef = useRef<{
+    mode: 'move' | 'scale' | 'rotate' | 'magnifier';
+    layerId: string;
+    startX: number;
+    startY: number;
+    origX: number;
+    origY: number;
+    origScale: number;
+    origRot: number;
+    startDist: number;
+    startAngle: number;
+    cx: number;
+    cy: number;
+    snapshotSaved: boolean;
+  } | null>(null);
+  const [snapX, setSnapX] = useState(false);
+  const [snapY, setSnapY] = useState(false);
+  const rafRef = useRef<number | null>(null);
+  const [renderTick, setRenderTick] = useState(0);
+
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const replaceImgInputRef = useRef<HTMLInputElement | null>(null);
+  const customLogoInputRef = useRef<HTMLInputElement | null>(null);
+  const fontInputRef = useRef<HTMLInputElement | null>(null);
+  const bgImageInputRef = useRef<HTMLInputElement | null>(null);
+  const aiInputRef = useRef<HTMLInputElement | null>(null);
+
+  const format = useMemo(() => getFormatById(doc.formatId), [doc.formatId]);
+  const selectedLayer = useMemo(
+    () => doc.layers.find((l) => l.id === selectedId) || null,
+    [doc.layers, selectedId],
+  );
+  const isMagnifierMode = activeTab === 'magnifier' && magnifier.enabled;
+  const isEraserActive =
+    activeTab === 'eraser' && selectedLayer?.type === 'image' && !isMagnifierMode;
+  const croppingLayer = useMemo(
+    () =>
+      croppingLayerId
+        ? ((doc.layers.find((l) => l.id === croppingLayerId && l.type === 'image') as ImageLayer) || null)
+        : null,
+    [croppingLayerId, doc.layers],
+  );
+  const quickEditTextLayer = useMemo(
+    () =>
+      quickEditTextId
+        ? ((doc.layers.find((l) => l.id === quickEditTextId && l.type === 'text') as TextLayer) || null)
+        : null,
+    [quickEditTextId, doc.layers],
+  );
+  const quickEditBadgeLayer = useMemo(
+    () =>
+      quickEditBadgeId
+        ? ((doc.layers.find((l) => l.id === quickEditBadgeId && l.type === 'badge') as BadgeLayer) || null)
+        : null,
+    [quickEditBadgeId, doc.layers],
+  );
+
+  const activePalette = useMemo(
+    () => BRAND_COLOR_PALETTES.find((p) => p.id === activePaletteId) || BRAND_COLOR_PALETTES[0],
+    [activePaletteId],
+  );
+
+  const activeUserPhotoSrc = useMemo(() => {
+    const img = doc.layers.find((l) => l.type === 'image') as ImageLayer | undefined;
+    return img?.src || launchRef.current?.initialImageUrl || undefined;
+  }, [doc.layers]);
+
+  const allFonts = useMemo(() => {
+    void customFonts;
+    return getAllStudioFonts();
+  }, [customFonts]);
+
+  const filteredTemplates = useMemo(() => {
+    const q = templateSearch.trim().toLowerCase();
+    return STUDIO_TEMPLATES.filter((t) => {
+      if (templateCategory !== 'all' && t.category !== templateCategory) return false;
+      if (!q) return true;
+      return (
+        t.labelBn.toLowerCase().includes(q) ||
+        t.labelEn.toLowerCase().includes(q) ||
+        t.category.toLowerCase().includes(q)
+      );
+    });
+  }, [templateCategory, templateSearch]);
+
+  useEffect(() => {
+    loadStudioFontsOnce(() => setFontsVersion((v) => v + 1));
+    void loadCustomStudioFontsOnce().then((list) => {
+      setRegisteredCustomFonts(list);
+      setCustomFonts(list);
+      setFontsVersion((v) => v + 1);
+    });
+    return () => {
+      clearStudioCaches();
+    };
+  }, []);
+
+  const pushHistory = useCallback(
+    (snapshot?: StudioDocument) => {
+      const snap = cloneDoc(snapshot || doc);
+      historyRef.current.push(snap);
+      if (historyRef.current.length > MAX_HISTORY) {
+        historyRef.current.shift();
+      }
+      futureRef.current = [];
+      setHistoryTick((t) => t + 1);
+    },
+    [doc],
+  );
+
+  const handleUndo = useCallback(() => {
+    if (historyRef.current.length === 0) return;
+    const prev = historyRef.current.pop()!;
+    futureRef.current.push(cloneDoc(doc));
+    liveMaskCanvasRef.current = null;
+    liveMaskLayerIdRef.current = null;
+    setDoc(prev);
+    setHistoryTick((t) => t + 1);
+    triggerHaptic('light');
+  }, [doc]);
+
+  const handleRedo = useCallback(() => {
+    if (futureRef.current.length === 0) return;
+    const next = futureRef.current.pop()!;
+    historyRef.current.push(cloneDoc(doc));
+    liveMaskCanvasRef.current = null;
+    liveMaskLayerIdRef.current = null;
+    setDoc(next);
+    setHistoryTick((t) => t + 1);
+    triggerHaptic('light');
+  }, [doc]);
+
+  const updateLayer = useCallback(
+    <T extends StudioLayer>(id: string, patch: Partial<T>, recordHistory = false) => {
+      if (recordHistory) pushHistory();
+      setDoc((prev) => ({
+        ...prev,
+        layers: prev.layers.map((l) => (l.id === id ? ({ ...l, ...patch } as StudioLayer) : l)),
+      }));
+    },
+    [pushHistory],
+  );
+
+  const requestRedraw = useCallback(() => {
+    if (rafRef.current !== null) return;
+    rafRef.current = window.requestAnimationFrame(() => {
+      rafRef.current = null;
+      setRenderTick((t) => t + 1);
+    });
+  }, []);
+
+  const previewDims = useMemo(() => {
+    const maxEdge = 1080;
+    const ratio = format.width / format.height;
+    if (format.width >= format.height) {
+      const w = Math.min(maxEdge, format.width);
+      return { w, h: Math.max(100, Math.round(w / ratio)) };
+    }
+    const h = Math.min(maxEdge, format.height);
+    return { w: Math.max(100, Math.round(h * ratio)), h };
+  }, [format.height, format.width]);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    boundsRef.current = renderStudioDocument({
+      canvas,
+      doc,
+      width: previewDims.w,
+      height: previewDims.h,
+      isExport: false,
+      selectedLayerId: isEraserActive ? null : selectedId,
+      activeMaskLayerId: liveMaskLayerIdRef.current,
+      liveMaskCanvas: liveMaskCanvasRef.current,
+      showCenterSnapX: snapX,
+      showCenterSnapY: snapY,
+      showGrid,
+      compareOriginal,
+      magnifier,
+      hideSelectionGizmo: isEraserActive || isMagnifierMode || compareOriginal,
+      onImageLoaded: requestRedraw,
+    });
+  }, [
+    compareOriginal,
+    doc,
+    fontsVersion,
+    isEraserActive,
+    isMagnifierMode,
+    magnifier,
+    previewDims.h,
+    previewDims.w,
+    renderTick,
+    requestRedraw,
+    selectedId,
+    showGrid,
+    snapX,
+    snapY,
+  ]);
+
+  // Reset compareOriginal when deselecting or switching away from image
+  useEffect(() => {
+    if (selectedLayer?.type !== 'image' && compareOriginal) {
+      setCompareOriginal(false);
+    }
+  }, [compareOriginal, selectedLayer?.type]);
+
+  // Live eraser mask initialization
+  useEffect(() => {
+    if (!isEraserActive || !selectedLayer || selectedLayer.type !== 'image') return;
+    if (liveMaskLayerIdRef.current === selectedLayer.id && liveMaskCanvasRef.current) return;
+
+    const mc = document.createElement('canvas');
+    const mw = selectedLayer.maskW || 800;
+    const mh =
+      selectedLayer.maskH ||
+      Math.max(200, Math.round(800 / Math.max(0.25, selectedLayer.aspect || 1)));
+    mc.width = mw;
+    mc.height = mh;
+    const mctx = mc.getContext('2d');
+    if (mctx) {
+      mctx.fillStyle = '#FFFFFF';
+      mctx.fillRect(0, 0, mw, mh);
+      if (selectedLayer.maskDataUrl) {
+        const img = new Image();
+        img.onload = () => {
+          mctx.clearRect(0, 0, mw, mh);
+          mctx.drawImage(img, 0, 0, mw, mh);
+          requestRedraw();
+        };
+        img.src = selectedLayer.maskDataUrl;
+      }
+    }
+    liveMaskCanvasRef.current = mc;
+    liveMaskLayerIdRef.current = selectedLayer.id;
+    requestRedraw();
+  }, [isEraserActive, requestRedraw, selectedLayer]);
+
+  const toCanvasCoords = (clientX: number, clientY: number) => {
+    const canvas = canvasRef.current;
+    if (!canvas) return { x: 0, y: 0 };
+    const rect = canvas.getBoundingClientRect();
+    const sx = canvas.width / Math.max(1, rect.width);
+    const sy = canvas.height / Math.max(1, rect.height);
+    return {
+      x: (clientX - rect.left) * sx,
+      y: (clientY - rect.top) * sy,
+    };
+  };
+
+  const stampEraserAt = useCallback(
+    (px: number, py: number) => {
+      if (!selectedLayer || selectedLayer.type !== 'image') return;
+      const mc = liveMaskCanvasRef.current;
+      const b = boundsRef.current.get(selectedLayer.id);
+      if (!mc || !b) return;
+
+      const dx = px - b.cx;
+      const dy = py - b.cy;
+      const cos = Math.cos(-b.rotationRad);
+      const sin = Math.sin(-b.rotationRad);
+      const lx = dx * cos - dy * sin;
+      const ly = dx * sin + dy * cos;
+
+      const u = (lx + b.w / 2) / Math.max(1, b.w);
+      const v = (ly + b.h / 2) / Math.max(1, b.h);
+      if (u < -0.1 || u > 1.1 || v < -0.1 || v > 1.1) return;
+
+      const mx = u * mc.width;
+      const my = v * mc.height;
+      const radius = (brushSize / 2) * (mc.width / Math.max(1, b.w));
+      const mctx = mc.getContext('2d');
+      if (!mctx) return;
+
+      mctx.save();
+      mctx.globalCompositeOperation = brushMode === 'erase' ? 'destination-out' : 'source-over';
+      const alpha = Math.max(0.05, Math.min(1, brushOpacity / 100));
+      const softStop = Math.max(0, 1 - brushSoftness / 100);
+      const grad = mctx.createRadialGradient(mx, my, radius * softStop, mx, my, radius);
+      if (brushMode === 'erase') {
+        grad.addColorStop(0, `rgba(0,0,0,${alpha})`);
+        grad.addColorStop(1, 'rgba(0,0,0,0)');
+      } else {
+        grad.addColorStop(0, `rgba(255,255,255,${alpha})`);
+        grad.addColorStop(1, 'rgba(255,255,255,0)');
+      }
+      mctx.fillStyle = grad;
+      mctx.beginPath();
+      mctx.arc(mx, my, radius, 0, Math.PI * 2);
+      mctx.fill();
+      mctx.restore();
+      requestRedraw();
+    },
+    [brushMode, brushOpacity, brushSize, brushSoftness, requestRedraw, selectedLayer],
+  );
+
+  const commitMaskToLayer = useCallback(() => {
+    if (!selectedLayer || selectedLayer.type !== 'image') return;
+    const mc = liveMaskCanvasRef.current;
+    if (!mc) return;
+    const dataUrl = mc.toDataURL('image/png');
+    updateLayer<ImageLayer>(selectedLayer.id, {
+      maskDataUrl: dataUrl,
+      maskW: mc.width,
+      maskH: mc.height,
+    });
+  }, [selectedLayer, updateLayer]);
+
+  const handleCanvasPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const pt = toCanvasCoords(e.clientX, e.clientY);
+    e.currentTarget.setPointerCapture(e.pointerId);
+
+    if (isMagnifierMode && hitTestMagnifier(pt.x, pt.y, magnifier, previewDims.w, previewDims.h)) {
+      dragRef.current = {
+        mode: 'magnifier',
+        layerId: '__magnifier__',
+        startX: pt.x,
+        startY: pt.y,
+        origX: magnifier.x,
+        origY: magnifier.y,
+        origScale: 1,
+        origRot: 0,
+        startDist: 100,
+        startAngle: 0,
+        cx: pt.x,
+        cy: pt.y,
+        snapshotSaved: true,
+      };
+      return;
+    }
+
+    if (isEraserActive && selectedLayer?.type === 'image') {
+      pushHistory();
+      isDrawingMaskRef.current = true;
+      setBrushCursor(pt);
+      stampEraserAt(pt.x, pt.y);
+      return;
+    }
+
+    const minDim = Math.min(previewDims.w, previewDims.h);
+    if (!isMagnifierMode && selectedLayer && !selectedLayer.locked && selectedLayer.visible) {
+      const sb = boundsRef.current.get(selectedLayer.id);
+      if (sb) {
+        const hit = hitTestGizmo(pt.x, pt.y, sb, minDim);
+        if (hit) {
+          dragRef.current = {
+            mode: hit,
+            layerId: selectedLayer.id,
+            startX: pt.x,
+            startY: pt.y,
+            origX: selectedLayer.x,
+            origY: selectedLayer.y,
+            origScale: selectedLayer.scale,
+            origRot: selectedLayer.rotation,
+            startDist: Math.max(10, Math.hypot(pt.x - sb.cx, pt.y - sb.cy)),
+            startAngle: Math.atan2(pt.y - sb.cy, pt.x - sb.cx),
+            cx: sb.cx,
+            cy: sb.cy,
+            snapshotSaved: false,
+          };
+          return;
+        }
+      }
+    }
+
+    const hitLayer = !isMagnifierMode
+      ? hitTestLayers(pt.x, pt.y, doc.layers, boundsRef.current, minDim)
+      : null;
+
+    if (hitLayer) {
+      // Detect quick double-tap on text or price badge to open instant inline editor
+      const now = Date.now();
+      if (
+        (hitLayer.type === 'text' || hitLayer.type === 'badge') &&
+        lastTapRef.current &&
+        lastTapRef.current.id === hitLayer.id &&
+        now - lastTapRef.current.time < 340
+      ) {
+        if (hitLayer.type === 'text') setQuickEditTextId(hitLayer.id);
+        else setQuickEditBadgeId(hitLayer.id);
+        lastTapRef.current = null;
+        return;
+      }
+      lastTapRef.current = { id: hitLayer.id, time: now };
+
+      setSelectedId(hitLayer.id);
+      if (hitLayer.type === 'text') setPixTab('text');
+      else if (hitLayer.type === 'badge' || hitLayer.type === 'image' || hitLayer.type === 'sticker' || hitLayer.type === 'shape' || hitLayer.type === 'logo') {
+        setPixTab('objects');
+      }
+      const b = boundsRef.current.get(hitLayer.id)!;
+      dragRef.current = {
+        mode: 'move',
+        layerId: hitLayer.id,
+        startX: pt.x,
+        startY: pt.y,
+        origX: hitLayer.x,
+        origY: hitLayer.y,
+        origScale: hitLayer.scale,
+        origRot: hitLayer.rotation,
+        startDist: 100,
+        startAngle: 0,
+        cx: b.cx,
+        cy: b.cy,
+        snapshotSaved: false,
+      };
+    } else if (isMagnifierMode) {
+      setMagnifier((prev) => ({
+        ...prev,
+        x: Math.max(0.05, Math.min(0.95, pt.x / previewDims.w)),
+        y: Math.max(0.05, Math.min(0.95, pt.y / previewDims.h)),
+      }));
+    } else if (
+      magnifier.enabled &&
+      hitTestMagnifier(pt.x, pt.y, magnifier, previewDims.w, previewDims.h)
+    ) {
+      dragRef.current = {
+        mode: 'magnifier',
+        layerId: '__magnifier__',
+        startX: pt.x,
+        startY: pt.y,
+        origX: magnifier.x,
+        origY: magnifier.y,
+        origScale: 1,
+        origRot: 0,
+        startDist: 100,
+        startAngle: 0,
+        cx: pt.x,
+        cy: pt.y,
+        snapshotSaved: true,
+      };
+    } else {
+      setSelectedId(null);
+    }
+  };
+
+  const handleCanvasPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const pt = toCanvasCoords(e.clientX, e.clientY);
+    if (isEraserActive) {
+      setBrushCursor(pt);
+      if (isDrawingMaskRef.current) {
+        stampEraserAt(pt.x, pt.y);
+      }
+      return;
+    }
+
+    const d = dragRef.current;
+    if (!d) return;
+
+    if (d.mode === 'magnifier') {
+      const nx = Math.max(0.03, Math.min(0.97, d.origX + (pt.x - d.startX) / previewDims.w));
+      const ny = Math.max(0.03, Math.min(0.97, d.origY + (pt.y - d.startY) / previewDims.h));
+      setMagnifier((prev) => ({ ...prev, x: nx, y: ny }));
+      return;
+    }
+
+    if (!d.snapshotSaved) {
+      pushHistory();
+      d.snapshotSaved = true;
+    }
+
+    if (d.mode === 'move') {
+      let nx = d.origX + (pt.x - d.startX) / previewDims.w;
+      let ny = d.origY + (pt.y - d.startY) / previewDims.h;
+      const sx = Math.abs(nx - 0.5) < 0.015;
+      const sy = Math.abs(ny - 0.5) < 0.015;
+      if (sx) nx = 0.5;
+      if (sy) ny = 0.5;
+      setSnapX(sx);
+      setSnapY(sy);
+      const clampedX = Math.max(0, Math.min(1, nx));
+      const clampedY = Math.max(0, Math.min(1, ny));
+      setDragReadout(`${Math.round(clampedX * format.width)} , ${Math.round(clampedY * format.height)}`);
+      updateLayer(d.layerId, { x: clampedX, y: clampedY });
+    } else if (d.mode === 'scale') {
+      const dist = Math.max(10, Math.hypot(pt.x - d.cx, pt.y - d.cy));
+      const nextScale = Math.max(0.2, Math.min(3.5, d.origScale * (dist / d.startDist)));
+      setDragReadout(`${Math.round(nextScale * 100)}%`);
+      updateLayer(d.layerId, { scale: Number(nextScale.toFixed(3)) });
+    } else if (d.mode === 'rotate') {
+      const ang = Math.atan2(pt.y - d.cy, pt.x - d.cx);
+      let deg = d.origRot + ((ang - d.startAngle) * 180) / Math.PI;
+      if (Math.abs(((deg + 360) % 90)) < 4) {
+        deg = Math.round(deg / 90) * 90;
+      }
+      const rounded = Math.round(deg);
+      setDragReadout(`${rounded}°`);
+      updateLayer(d.layerId, { rotation: rounded });
+    }
+  };
+
+  const handleCanvasPointerUp = () => {
+    if (isDrawingMaskRef.current) {
+      isDrawingMaskRef.current = false;
+      commitMaskToLayer();
+    }
+    dragRef.current = null;
+    setSnapX(false);
+    setSnapY(false);
+    setDragReadout(null);
+  };
+
+  // Layer creation & manipulation helpers
+  const addImageFromSrc = async (src: string, name = 'Photo') => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    await new Promise<void>((resolve) => {
+      img.onload = () => resolve();
+      img.onerror = () => resolve();
+      img.src = src;
+    });
+    const aspect = img.naturalHeight > 0 ? img.naturalWidth / img.naturalHeight : 1;
+    const layer = createDefaultImageLayer(src, { name, aspect, widthFrac: 0.56 });
+    pushHistory();
+    setDoc((prev) => ({ ...prev, layers: [...prev.layers, layer] }));
+    setSelectedId(layer.id);
+    setActiveTab('image');
+    setMobileInspectorCollapsed(false);
+    triggerHaptic('success');
+  };
+
+  const handleAddPhotoFile = async (file: File | undefined) => {
+    if (!file) return;
+    try {
+      const dataUrl = await readFileAsDataUrl(file);
+      await addImageFromSrc(dataUrl, file.name.slice(0, 18) || 'Photo');
+    } catch {
+      showToast(lang === 'bn' ? 'ছবি লোড করা যায়নি' : 'Failed to load image', { variant: 'error' });
+    }
+  };
+
+  const handleReplacePhotoFile = async (file: File | undefined) => {
+    if (!file || !selectedLayer || selectedLayer.type !== 'image') return;
+    try {
+      const dataUrl = await readFileAsDataUrl(file);
+      const img = new Image();
+      await new Promise<void>((resolve) => {
+        img.onload = () => resolve();
+        img.onerror = () => resolve();
+        img.src = dataUrl;
+      });
+      const aspect = img.naturalHeight > 0 ? img.naturalWidth / img.naturalHeight : 1;
+      liveMaskCanvasRef.current = null;
+      liveMaskLayerIdRef.current = null;
+      updateLayer<ImageLayer>(selectedLayer.id, { src: dataUrl, aspect, maskDataUrl: null }, true);
+      clearStudioCaches();
+      triggerHaptic('success');
+    } catch {
+      showToast(lang === 'bn' ? 'ছবি পরিবর্তন করা যায়নি' : 'Failed to replace photo', { variant: 'error' });
+    }
+  };
+
+  const handleCustomLogoFile = async (file: File | undefined) => {
+    if (!file) return;
+    try {
+      const dataUrl = await readFileAsDataUrl(file);
+      const layer = createDefaultLogoLayer('custom', {
+        name: 'Custom Logo',
+        src: dataUrl,
+        x: 0.5,
+        y: 0.14,
+        widthFrac: 0.28,
+      });
+      pushHistory();
+      setDoc((prev) => ({ ...prev, layers: [...prev.layers, layer] }));
+      setSelectedId(layer.id);
+      setActiveTab('position');
+      triggerHaptic('success');
+    } catch {
+      showToast(lang === 'bn' ? 'লোগো লোড হয়নি' : 'Failed to load logo', { variant: 'error' });
+    }
+  };
+
+  const handleUploadBgImageFile = async (file: File | undefined) => {
+    if (!file) return;
+    try {
+      const dataUrl = await readFileAsDataUrl(file);
+      pushHistory();
+      setDoc((prev) => ({
+        ...prev,
+        bgMode: 'image',
+        bgImageSrc: dataUrl,
+        bgImageFit: prev.bgImageFit || 'cover',
+        bgImageZoom: 1,
+        bgImagePanX: 0,
+        bgImagePanY: 0,
+      }));
+      setActiveTab('background');
+      triggerHaptic('success');
+      showToast(lang === 'bn' ? 'ব্যাকগ্রাউন্ড ছবি যুক্ত হয়েছে' : 'Background image set');
+    } catch {
+      showToast(lang === 'bn' ? 'ব্যাকগ্রাউন্ড ছবি লোড হয়নি' : 'Failed to load background', {
+        variant: 'error',
+      });
+    }
+  };
+
+  const handleUpdateDocBg = (patch: Partial<StudioDocument>, recordHistory = false) => {
+    if (recordHistory) pushHistory();
+    setDoc((prev) => ({ ...prev, ...patch }));
+  };
+
+  const handleUploadCustomFont = async (file: File | undefined) => {
+    if (!file) return;
+    setUploadingFont(true);
+    try {
+      const added = await addCustomStudioFont(file);
+      const updatedList = [...customFonts, added];
+      setRegisteredCustomFonts(updatedList);
+      setCustomFonts(updatedList);
+      setFontsVersion((v) => v + 1);
+      if (selectedLayer?.type === 'text') {
+        updateLayer<TextLayer>(selectedLayer.id, { fontId: added.id }, true);
+      }
+      triggerHaptic('success');
+      showToast(lang === 'bn' ? `ফন্ট "${added.label}" যোগ হয়েছে` : `Font "${added.label}" added`);
+    } catch (err) {
+      showToast((err as Error).message || (lang === 'bn' ? 'ফন্ট লোড হয়নি' : 'Invalid font file'), {
+        variant: 'error',
+      });
+    } finally {
+      setUploadingFont(false);
+    }
+  };
+
+  const handleDeleteCustomFont = async (id: string) => {
+    await removeCustomStudioFont(id);
+    const updatedList = customFonts.filter((f) => f.id !== id);
+    setRegisteredCustomFonts(updatedList);
+    setCustomFonts(updatedList);
+    setFontsVersion((v) => v + 1);
+    showToast(lang === 'bn' ? 'ফন্ট মুছে ফেলা হয়েছে' : 'Font removed');
+  };
+
+  const isDarkBg = useMemo(
+    () =>
+      doc.bgPresetId.includes('obsidian') ||
+      doc.bgPresetId.includes('emerald') ||
+      doc.bgPresetId.includes('maroon') ||
+      doc.bgPresetId.includes('navy') ||
+      doc.bgPresetId === 'charcoal-matte',
+    [doc.bgPresetId],
+  );
+
+  const handleAddText = (presetPatch?: Partial<TextLayer>) => {
+    const layer = createDefaultTextLayer({
+      text: lang === 'bn' ? 'নতুন লেখা লিখুন' : 'Double tap to edit',
+      color: isDarkBg ? '#F3F1EC' : '#0D3F2A',
+      ...presetPatch,
+    });
+    pushHistory();
+    setDoc((prev) => ({ ...prev, layers: [...prev.layers, layer] }));
+    setSelectedId(layer.id);
+    setActiveTab('text');
+    setMobileInspectorCollapsed(false);
+    triggerHaptic('light');
+  };
+
+  const handleAddBadge = (variant: PriceBadgeVariant = 'emerald-pill') => {
+    const layer = createDefaultBadgeLayer({
+      variant,
+      price: (launchRef.current?.initialPrice || '350').replace(/[^\d.]/g, '') || '350',
+      label: variant === 'starburst' ? 'SAVE 20%' : variant === 'luxury-gold' ? 'BEST SELLER' : '',
+    });
+    pushHistory();
+    setDoc((prev) => ({ ...prev, layers: [...prev.layers, layer] }));
+    setSelectedId(layer.id);
+    setActiveTab('badge');
+    setMobileInspectorCollapsed(false);
+    triggerHaptic('light');
+  };
+
+  const handleAddShape = (shape: StudioShapeKind) => {
+    const layer = createDefaultShapeLayer(shape, {
+      name: SHAPE_OPTIONS.find((s) => s.id === shape)?.en || shape,
+      widthFrac:
+        shape === 'arch' ? 0.56 : shape === 'dashed-frame' ? 0.72 : shape === 'quote-mark' ? 0.16 : 0.42,
+      heightFrac:
+        shape === 'line'
+          ? 0.006
+          : shape === 'arch'
+            ? 0.5
+            : shape === 'dashed-frame'
+              ? 0.5
+              : shape === 'circle'
+                ? 0.34
+                : shape === 'quote-mark'
+                  ? 0.12
+                  : 0.14,
+      fillColor:
+        shape === 'dashed-frame'
+          ? 'transparent'
+          : shape === 'line'
+            ? '#C8A355'
+            : shape === 'quote-mark'
+              ? '#E5D3AC'
+              : '#166241',
+      strokeColor: '#C8A355',
+      strokeWidth: shape === 'dashed-frame' ? 3 : shape === 'line' ? 0 : 2,
+    });
+    pushHistory();
+    setDoc((prev) => ({ ...prev, layers: [...prev.layers, layer] }));
+    setSelectedId(layer.id);
+    setActiveTab('position');
+    triggerHaptic('light');
+  };
+
+  const handleAddLogo = (variant: 'dark' | 'light') => {
+    const layer = createDefaultLogoLayer(variant);
+    pushHistory();
+    setDoc((prev) => ({ ...prev, layers: [...prev.layers, layer] }));
+    setSelectedId(layer.id);
+    setActiveTab('position');
+    triggerHaptic('light');
+  };
+
+  const handleAddSticker = (kind: StickerKind) => {
+    const layer = createDefaultStickerLayer(kind, {
+      x: 0.72 + (Math.random() - 0.5) * 0.08,
+      y: 0.28 + (Math.random() - 0.5) * 0.08,
+    });
+    pushHistory();
+    setDoc((prev) => ({ ...prev, layers: [...prev.layers, layer] }));
+    setSelectedId(layer.id);
+    setActiveTab('stickers');
+    triggerHaptic('light');
+  };
+
+  const handleDuplicateSelected = useCallback(() => {
+    if (!selectedLayer) return;
+    const copy: StudioLayer = {
+      ...selectedLayer,
+      id: `${selectedLayer.type}-${Date.now().toString(36)}`,
+      name: `${selectedLayer.name} Copy`,
+      x: Math.min(0.95, selectedLayer.x + 0.04),
+      y: Math.min(0.95, selectedLayer.y + 0.04),
+    };
+    pushHistory();
+    setDoc((prev) => ({ ...prev, layers: [...prev.layers, copy] }));
+    setSelectedId(copy.id);
+    triggerHaptic('light');
+  }, [pushHistory, selectedLayer]);
+
+  const handleDeleteLayer = useCallback(
+    (id: string) => {
+      pushHistory();
+      setDoc((prev) => ({ ...prev, layers: prev.layers.filter((l) => l.id !== id) }));
+      if (selectedId === id) setSelectedId(null);
+      if (liveMaskLayerIdRef.current === id) {
+        liveMaskCanvasRef.current = null;
+        liveMaskLayerIdRef.current = null;
+      }
+      triggerHaptic('light');
+    },
+    [pushHistory, selectedId],
+  );
+
+  const handleMoveLayerOrder = (id: string, dir: 'up' | 'down' | 'front' | 'back') => {
+    pushHistory();
+    setDoc((prev) => {
+      const idx = prev.layers.findIndex((l) => l.id === id);
+      if (idx < 0) return prev;
+      const next = [...prev.layers];
+      const [item] = next.splice(idx, 1);
+      if (dir === 'front') next.push(item);
+      else if (dir === 'back') next.unshift(item);
+      else {
+        const target = dir === 'up' ? Math.min(next.length, idx + 1) : Math.max(0, idx - 1);
+        next.splice(target, 0, item);
+      }
+      return { ...prev, layers: next };
+    });
+  };
+
+  const handleNudge = useCallback(
+    (dxPx: number, dyPx: number) => {
+      if (isMagnifierMode) {
+        setMagnifier((prev) => ({
+          ...prev,
+          x: Math.max(0.03, Math.min(0.97, prev.x + dxPx / format.width)),
+          y: Math.max(0.03, Math.min(0.97, prev.y + dyPx / format.height)),
+        }));
+        return;
+      }
+      if (!selectedLayer || selectedLayer.locked) return;
+      pushHistory();
+      updateLayer(selectedLayer.id, {
+        x: Math.max(0, Math.min(1, selectedLayer.x + dxPx / format.width)),
+        y: Math.max(0, Math.min(1, selectedLayer.y + dyPx / format.height)),
+      });
+    },
+    [format.height, format.width, isMagnifierMode, pushHistory, selectedLayer, updateLayer],
+  );
+
+  const handleAlign = (pos: 'left' | 'cx' | 'right' | 'top' | 'cy' | 'bottom') => {
+    if (!selectedLayer || selectedLayer.locked) return;
+    pushHistory();
+    if (pos === 'left') updateLayer(selectedLayer.id, { x: 0.18 });
+    else if (pos === 'cx') updateLayer(selectedLayer.id, { x: 0.5 });
+    else if (pos === 'right') updateLayer(selectedLayer.id, { x: 0.82 });
+    else if (pos === 'top') updateLayer(selectedLayer.id, { y: 0.14 });
+    else if (pos === 'cy') updateLayer(selectedLayer.id, { y: 0.5 });
+    else if (pos === 'bottom') updateLayer(selectedLayer.id, { y: 0.88 });
+  };
+
+  // Desktop keyboard shortcuts (Undo/Redo, Duplicate, Delete, Arrow nudge, Escape)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (
+        showExportModal ||
+        showFormatModal ||
+        showDraftsModal ||
+        galleryOpen ||
+        croppingLayerId ||
+        quickEditTextId
+      ) {
+        if (e.key === 'Escape') {
+          setShowExportModal(false);
+          setShowFormatModal(false);
+          setShowDraftsModal(false);
+          setGalleryOpen(false);
+          setCroppingLayerId(null);
+          setQuickEditTextId(null);
+        }
+        return;
+      }
+
+      const mod = e.metaKey || e.ctrlKey;
+      if (mod && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) handleRedo();
+        else handleUndo();
+      } else if (mod && e.key.toLowerCase() === 'y') {
+        e.preventDefault();
+        handleRedo();
+      } else if (mod && e.key.toLowerCase() === 'd' && selectedLayer) {
+        e.preventDefault();
+        handleDuplicateSelected();
+      } else if ((e.key === 'Delete' || e.key === 'Backspace') && selectedLayer && !selectedLayer.locked) {
+        e.preventDefault();
+        handleDeleteLayer(selectedLayer.id);
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        handleNudge(0, e.shiftKey ? -15 : -nudgeStepPx);
+      } else if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        handleNudge(0, e.shiftKey ? 15 : nudgeStepPx);
+      } else if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        handleNudge(e.shiftKey ? -15 : -nudgeStepPx, 0);
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        handleNudge(e.shiftKey ? 15 : nudgeStepPx, 0);
+      } else if (e.key === 'Escape') {
+        setSelectedId(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    croppingLayerId,
+    galleryOpen,
+    handleDeleteLayer,
+    handleDuplicateSelected,
+    handleNudge,
+    handleRedo,
+    handleUndo,
+    nudgeStepPx,
+    quickEditTextId,
+    selectedLayer,
+    showDraftsModal,
+    showExportModal,
+    showFormatModal,
+  ]);
+
+  const applyTemplate = (tpl: StudioTemplateMeta, mode: 'full' | 'style' = templateApplyMode) => {
+    pushHistory();
+    const built = tpl.build({
+      productSrc: activeUserPhotoSrc,
+      productTitle: launchRef.current?.initialTitle,
+      productPrice: launchRef.current?.initialPrice,
+      companyPhone,
+    });
+    liveMaskCanvasRef.current = null;
+    liveMaskLayerIdRef.current = null;
+
+    if (mode === 'style') {
+      setDoc((prev) => ({
+        ...prev,
+        formatId: built.formatId,
+        bgPresetId: built.bgPresetId,
+        bgMode: built.bgMode,
+        customBgColor: built.customBgColor,
+        bgImageSrc: null,
+        bgGlowIntensity: undefined,
+        bgVignette: undefined,
+        bgPattern: 'none',
+        frameStyle: built.frameStyle,
+      }));
+      showToast(lang === 'bn' ? 'ব্যাকগ্রাউন্ড ও ফ্রেম বদলানো হয়েছে' : 'Style applied');
+    } else {
+      setDoc(built);
+      const firstImg = built.layers.find((l) => l.type === 'image');
+      setSelectedId(firstImg?.id || built.layers[0]?.id || null);
+      if (tpl.defaultMagnifier) {
+        setMagnifier({
+          ...DEFAULT_MAGNIFIER_STATE,
+          ...tpl.defaultMagnifier,
+          enabled: true,
+        });
+      } else {
+        setMagnifier((prev) => ({ ...prev, enabled: false }));
+      }
+      showToast(lang === 'bn' ? `"${tpl.labelBn}" প্রয়োগ হয়েছে` : `Applied ${tpl.labelEn}`);
+    }
+    setGalleryOpen(false);
+    triggerHaptic('success');
+  };
+
+  const handleSaveDraft = async () => {
+    if (savingDraft) return;
+    setSavingDraft(true);
+    try {
+      const thumbCanvas = document.createElement('canvas');
+      const maxE = 320;
+      const ratio = format.width / format.height;
+      const tw = format.width >= format.height ? maxE : Math.round(maxE * ratio);
+      const th = format.height > format.width ? maxE : Math.round(maxE / ratio);
+      renderStudioDocument({
+        canvas: thumbCanvas,
+        doc,
+        width: Math.max(80, tw),
+        height: Math.max(80, th),
+        isExport: true,
+        magnifier,
+      });
+      const draft: StudioDraft = {
+        id: draftId,
+        title: projectTitle.trim() || (lang === 'bn' ? 'নতুন ডিজাইন' : 'Untitled Design'),
+        updatedAt: Date.now(),
+        formatId: doc.formatId,
+        thumbnailDataUrl: makeDraftThumbnail(thumbCanvas),
+        doc: cloneDoc(doc),
+        magnifier: { ...magnifier },
+      };
+      await saveStudioDraft(draft);
+      triggerHaptic('success');
+      showToast(lang === 'bn' ? 'ডিজাইন ড্রাফট হিসেবে সেভ হয়েছে' : 'Draft saved');
+    } catch {
+      showToast(lang === 'bn' ? 'সেভ করা যায়নি' : 'Could not save draft', { variant: 'error' });
+    } finally {
+      setSavingDraft(false);
+    }
+  };
+
+  const handleLoadDraft = (draft: StudioDraft) => {
+    pushHistory();
+    clearStudioCaches();
+    liveMaskCanvasRef.current = null;
+    liveMaskLayerIdRef.current = null;
+    setDraftId(draft.id);
+    setProjectTitle(draft.title);
+    setDoc(cloneDoc(draft.doc));
+    setMagnifier({ ...draft.magnifier });
+    setSelectedId(draft.doc.layers[0]?.id || null);
+    showToast(lang === 'bn' ? `"${draft.title}" লোড হয়েছে` : `Loaded "${draft.title}"`);
+  };
+
+  const handleResetBlank = (
+    bgPreset: 'pure-white' | 'pure-black' | 'cream-luxury' | 'transparent' = 'pure-white',
+  ) => {
+    pushHistory();
+    liveMaskCanvasRef.current = null;
+    liveMaskLayerIdRef.current = null;
+    setDoc(createBlankDocument(doc.formatId, bgPreset));
+    setSelectedId(null);
+    setMagnifier((prev) => ({ ...prev, enabled: false }));
+    setDraftId(`draft-${Date.now().toString(36)}`);
+    setShowResetMenu(false);
+    clearStudioCaches();
+    triggerHaptic('light');
+    showToast(lang === 'bn' ? 'নতুন ক্যানভাস প্রস্তুত' : 'Canvas cleared');
+  };
+
+  const handleRemovePhotosOnly = () => {
+    pushHistory();
+    liveMaskCanvasRef.current = null;
+    liveMaskLayerIdRef.current = null;
+    setDoc((prev) => ({
+      ...prev,
+      layers: prev.layers.filter((l) => l.type !== 'image'),
+    }));
+    setSelectedId(null);
+    setShowResetMenu(false);
+    showToast(lang === 'bn' ? 'সব ছবি সরানো হয়েছে' : 'All photos removed');
+  };
+
+  const handleStartBrandCanvas = () => {
+    pushHistory();
+    const fresh = createBlankDocument(doc.formatId, 'cream-luxury');
+    fresh.frameStyle = 'corner-flourish';
+    fresh.layers = [
+      createDefaultLogoLayer('dark', { x: 0.5, y: 0.14, widthFrac: 0.34 }),
+      createDefaultTextLayer({
+        name: 'Title',
+        text: 'SheVeils Collection',
+        fontId: 'playfair',
+        fontSizeFrac: 0.056,
+        color: '#0D3F2A',
+        x: 0.5,
+        y: 0.5,
+      }),
+      createDefaultTextLayer({
+        name: 'Phone',
+        text: companyPhone,
+        fontId: 'jakarta',
+        fontSizeFrac: 0.025,
+        color: '#7A561E',
+        x: 0.5,
+        y: 0.88,
+      }),
+    ];
+    setDoc(fresh);
+    setSelectedId(fresh.layers[1].id);
+    setShowResetMenu(false);
+    triggerHaptic('success');
+  };
+
+  const handleExportAction = async (opts: {
+    dataUrl: string;
+    mime: string;
+    filename: string;
+    mode: 'download' | 'share';
+    width: number;
+    height: number;
+  }) => {
+    const res = await saveOrShareDataUrl({
+      dataUrl: opts.dataUrl,
+      fileName: opts.filename,
+      mimeType: opts.mime,
+      shareTitle: projectTitle || 'SheVeils Studio',
+      preferShare: opts.mode === 'share',
+    });
+    triggerHaptic('success');
+    showToast(
+      res === 'shared'
+        ? lang === 'bn'
+          ? 'শেয়ারের জন্য প্রস্তুত'
+          : 'Ready to share'
+        : lang === 'bn'
+          ? `${opts.width}×${opts.height} সেভ হয়েছে`
+          : `Saved ${opts.width}×${opts.height}`,
+    );
+  };
+
+  const handleSaveToCatalog = async () => {
+    const cb = onSaveToProductRef.current;
+    if (!cb || savingProduct) return;
+    setSavingProduct(true);
+    try {
+      const off = document.createElement('canvas');
+      renderStudioDocument({
+        canvas: off,
+        doc,
+        width: format.width,
+        height: format.height,
+        isExport: true,
+        magnifier,
+      });
+      const dataUrl = off.toDataURL('image/png');
+      const res = await fetch(dataUrl);
+      const blob = await res.blob();
+      const file = new File([blob], `SheVeils-${format.id}.png`, { type: 'image/png' });
+      await cb(file);
+      triggerHaptic('success');
+      showToast(lang === 'bn' ? 'প্রোডাক্টের ছবি আপডেট হয়েছে' : 'Product photo updated');
+    } catch (err) {
+      showToast((err as Error).message || 'Save failed', { variant: 'error' });
+    } finally {
+      setSavingProduct(false);
+    }
+  };
+
+  // Lossless AI metadata cleaner
+  const handleAiFilePick = async (file: File | undefined) => {
+    if (!file) return;
+    setAiFile(file);
+    setAiError(null);
+    setAiResult(null);
+    setAiBusy(true);
+    try {
+      const prev = await readFileAsDataUrl(file);
+      setAiPreviewUrl(prev);
+      const result = await stripAiMetadataLossless(file);
+      setAiResult(result);
+      triggerHaptic('success');
+    } catch (err) {
+      setAiError((err as Error).message || (lang === 'bn' ? 'ফাইল পড়া যায়নি' : 'Unsupported file'));
+    } finally {
+      setAiBusy(false);
+    }
+  };
+
+  const handleDownloadAiClean = async () => {
+    if (!aiResult) return;
+    try {
+      const url = await blobToDataUrl(aiResult.cleanBlob);
+      const ext = aiResult.format === 'jpeg' ? 'jpg' : aiResult.format;
+      const cleanName = `${(aiFile?.name || 'sheveils-clean').replace(/\.[^.]+$/, '')}-clean.${ext}`;
+      const res = await saveOrShareDataUrl({
+        dataUrl: url,
+        fileName: cleanName,
+        mimeType: aiResult.mimeType,
+        shareTitle: 'Clean Image',
+        preferShare: false,
+      });
+      triggerHaptic('success');
+      showToast(
+        res === 'shared'
+          ? lang === 'bn'
+            ? 'ক্লিন ছবি শেয়ারের জন্য প্রস্তুত'
+            : 'Clean image ready'
+          : lang === 'bn'
+            ? 'লসলেস ক্লিন ছবি সেভ হয়েছে'
+            : 'Clean image saved',
+      );
+    } catch (err) {
+      showToast((err as Error).message || 'Download failed', { variant: 'error' });
+    }
+  };
+
+  const handleUseAiCleanInStudio = async () => {
+    if (!aiResult) return;
+    const url = await blobToDataUrl(aiResult.cleanBlob);
+    await addImageFromSrc(url, 'Clean Photo');
+  };
+
+  const tabs: Array<{
+    id: StudioTab;
+    labelBn: string;
+    labelEn: string;
+    Icon: React.ComponentType<{ className?: string }>;
+  }> = [
+    { id: 'templates', labelBn: 'টেমপ্লেট', labelEn: 'Templates', Icon: LayoutTemplate },
+    { id: 'background', labelBn: 'ব্যাকগ্রাউন্ড', labelEn: 'BG', Icon: Palette },
+    { id: 'image', labelBn: 'ছবি', labelEn: 'Photo', Icon: SlidersHorizontal },
+    { id: 'text', labelBn: 'টেক্সট', labelEn: 'Text', Icon: Type },
+    { id: 'stickers', labelBn: 'স্টিকার', labelEn: 'Stickers', Icon: Sparkles },
+    { id: 'badge', labelBn: 'প্রাইস', labelEn: 'Price', Icon: Tag },
+    { id: 'add', labelBn: 'এলিমেন্ট', labelEn: 'Elements', Icon: Shapes },
+    { id: 'eraser', labelBn: 'ইরেজার', labelEn: 'Eraser', Icon: Eraser },
+    { id: 'magnifier', labelBn: 'লুপ', labelEn: 'Loupe', Icon: Search },
+    { id: 'position', labelBn: 'অ্যালাইন', labelEn: 'Arrange', Icon: Move },
+    { id: 'layers', labelBn: 'লেয়ার', labelEn: 'Layers', Icon: Layers },
+    { id: 'ai-clean', labelBn: 'ক্লিনার', labelEn: 'AI Clean', Icon: ShieldCheck },
+  ];
+
+  const openSheetTool = (tool: StudioTab) => {
+    setActiveTab(tool);
+    if (tool === 'magnifier' && !magnifier.enabled) {
+      setMagnifier((prev) => ({ ...prev, enabled: true }));
+    }
+    setSheetOpen(true);
+    setMobileInspectorCollapsed(false);
+    triggerHaptic('light');
+  };
+
+  const handleCycleZoom = () => {
+    setViewZoom((z) => {
+      if (z < 1.2) return 1.25;
+      if (z < 1.55) return 1.6;
+      return 1;
+    });
+    triggerHaptic('light');
+  };
+
+  return (
+    <div
+      data-studio-theme={studioTheme}
+      className="studio-root fixed inset-0 z-50 bg-[var(--st-canvas)] text-[var(--st-text)] flex flex-col overflow-hidden select-none"
+      onClick={() => {
+        setShowResetMenu(false);
+        setShowAddMenu(false);
+      }}
+    >
+      {/* Hidden File Inputs */}
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="image/*"
+        className="hidden"
+        onChange={(e) => {
+          void handleAddPhotoFile(e.target.files?.[0]);
+          e.target.value = '';
+        }}
+      />
+      <input
+        ref={replaceImgInputRef}
+        type="file"
+        accept="image/*"
+        className="hidden"
+        onChange={(e) => {
+          void handleReplacePhotoFile(e.target.files?.[0]);
+          e.target.value = '';
+        }}
+      />
+      <input
+        ref={customLogoInputRef}
+        type="file"
+        accept="image/*"
+        className="hidden"
+        onChange={(e) => {
+          void handleCustomLogoFile(e.target.files?.[0]);
+          e.target.value = '';
+        }}
+      />
+      <input
+        ref={fontInputRef}
+        type="file"
+        accept=".ttf,.otf,.woff,.woff2,font/ttf,font/otf,font/woff,font/woff2"
+        className="hidden"
+        onChange={(e) => {
+          void handleUploadCustomFont(e.target.files?.[0]);
+          e.target.value = '';
+        }}
+      />
+      <input
+        ref={bgImageInputRef}
+        type="file"
+        accept="image/*"
+        className="hidden"
+        onChange={(e) => {
+          void handleUploadBgImageFile(e.target.files?.[0]);
+          e.target.value = '';
+        }}
+      />
+      <input
+        ref={aiInputRef}
+        type="file"
+        accept="image/png,image/jpeg,image/webp"
+        className="hidden"
+        onChange={(e) => {
+          void handleAiFilePick(e.target.files?.[0]);
+          e.target.value = '';
+        }}
+      />
+
+      {/* ==================== PIXELLAB 2-ROW COMPACT TOP BAR ==================== */}
+      <header
+        className="shrink-0 bg-[#2D70E8] text-white shadow-md z-30 select-none"
+        onClick={(e) => e.stopPropagation()}
+      >
+        {/* Row 1: + Add · Save · Export · Theme · More (⋮) */}
+        <div className="h-10 px-2 sm:px-3 flex items-center justify-between gap-1 border-b border-white/10">
+          <button
+            type="button"
+            onClick={() => navigate(returnTo)}
+            aria-label={lang === 'bn' ? 'ফিরে যান' : 'Back'}
+            className="w-9 h-9 rounded-lg hover:bg-white/15 flex items-center justify-center cursor-pointer"
+          >
+            <ArrowLeft className="w-5 h-5" />
+          </button>
+
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => {
+                setShowAddMenu((v) => !v);
+                setShowResetMenu(false);
+              }}
+              aria-label="Add item"
+              title={lang === 'bn' ? 'নতুন যোগ করুন' : 'Add Element'}
+              className={`w-9 h-9 rounded-lg flex items-center justify-center cursor-pointer ${
+                showAddMenu ? 'bg-white/25' : 'hover:bg-white/15'
+              }`}
+            >
+              <Plus className="w-5 h-5" />
+            </button>
+
+            {showAddMenu && (
+              <div className="absolute left-1/2 -translate-x-1/2 top-10 w-52 rounded-xl bg-[var(--st-surface)] text-[var(--st-text)] border border-[var(--st-border-strong)] shadow-2xl p-1.5 z-50 text-xs space-y-0.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleAddText();
+                    setPixTab('text');
+                    setShowAddMenu(false);
+                  }}
+                  className="w-full px-2.5 py-2 rounded-lg hover:bg-[var(--st-elev-hover)] flex items-center gap-2.5 text-left cursor-pointer"
+                >
+                  <Type className="w-4 h-4 text-[#2D70E8]" />
+                  <span>{lang === 'bn' ? 'নতুন টেক্সট' : 'Text'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleAddBadge('emerald-pill');
+                    setPixTab('objects');
+                    setShowAddMenu(false);
+                  }}
+                  className="w-full px-2.5 py-2 rounded-lg hover:bg-[var(--st-elev-hover)] flex items-center gap-2.5 text-left cursor-pointer"
+                >
+                  <Tag className="w-4 h-4 text-emerald-500" />
+                  <span>{lang === 'bn' ? 'প্রাইস ট্যাগ' : 'Price Tag'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    fileInputRef.current?.click();
+                    setShowAddMenu(false);
+                  }}
+                  className="w-full px-2.5 py-2 rounded-lg hover:bg-[var(--st-elev-hover)] flex items-center gap-2.5 text-left cursor-pointer"
+                >
+                  <ImagePlus className="w-4 h-4 text-amber-500" />
+                  <span>{lang === 'bn' ? 'গ্যালারি থেকে ছবি' : 'From Gallery'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPixTab('objects');
+                    openSheetTool('stickers');
+                    setShowAddMenu(false);
+                  }}
+                  className="w-full px-2.5 py-2 rounded-lg hover:bg-[var(--st-elev-hover)] flex items-center gap-2.5 text-left cursor-pointer"
+                >
+                  <Sparkles className="w-4 h-4 text-[#C8A355]" />
+                  <span>{lang === 'bn' ? 'স্টিকার ও সিল' : 'Stickers'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPixTab('objects');
+                    openSheetTool('add');
+                    setShowAddMenu(false);
+                  }}
+                  className="w-full px-2.5 py-2 rounded-lg hover:bg-[var(--st-elev-hover)] flex items-center gap-2.5 text-left cursor-pointer"
+                >
+                  <Shapes className="w-4 h-4 text-sky-500" />
+                  <span>{lang === 'bn' ? 'শেপ ও লোগো' : 'Shapes & Logo'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    bgImageInputRef.current?.click();
+                    setShowAddMenu(false);
+                  }}
+                  className="w-full px-2.5 py-2 rounded-lg hover:bg-[var(--st-elev-hover)] flex items-center gap-2.5 text-left cursor-pointer"
+                >
+                  <Palette className="w-4 h-4 text-purple-500" />
+                  <span>{lang === 'bn' ? 'ব্যাকগ্রাউন্ড ছবি' : 'BG Photo'}</span>
+                </button>
+              </div>
+            )}
+          </div>
+
+          <button
+            type="button"
+            disabled={savingDraft}
+            onClick={() => void handleSaveDraft()}
+            title={lang === 'bn' ? 'ড্রাফট সেভ করুন' : 'Save Project'}
+            className="w-9 h-9 rounded-lg hover:bg-white/15 flex items-center justify-center cursor-pointer disabled:opacity-50"
+          >
+            {savingDraft ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4.5 h-4.5" />}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowExportModal(true)}
+            title={lang === 'bn' ? 'শেয়ার / এক্সপোর্ট HD' : 'Export / Share HD'}
+            className="w-9 h-9 rounded-lg hover:bg-white/15 flex items-center justify-center cursor-pointer"
+          >
+            <Share2 className="w-4.5 h-4.5" />
+          </button>
+
+          <button
+            type="button"
+            onClick={toggleStudioTheme}
+            title={studioTheme === 'dark' ? 'Light Mode' : 'Dark Mode'}
+            className="w-9 h-9 rounded-lg hover:bg-white/15 flex items-center justify-center cursor-pointer"
+          >
+            {studioTheme === 'dark' ? <Sun className="w-4.5 h-4.5" /> : <Moon className="w-4.5 h-4.5" />}
+          </button>
+
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => {
+                setShowResetMenu((v) => !v);
+                setShowAddMenu(false);
+              }}
+              aria-label="More options"
+              className={`w-9 h-9 rounded-lg flex items-center justify-center cursor-pointer ${
+                showResetMenu ? 'bg-white/25' : 'hover:bg-white/15'
+              }`}
+            >
+              <MoreVertical className="w-5 h-5" />
+            </button>
+
+            {showResetMenu && (
+              <div className="absolute right-0 top-10 w-56 rounded-xl bg-[var(--st-surface)] text-[var(--st-text)] border border-[var(--st-border-strong)] shadow-2xl p-1.5 space-y-0.5 z-50 text-xs">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowFormatModal(true);
+                    setShowResetMenu(false);
+                  }}
+                  className="w-full px-2.5 py-2 rounded-lg hover:bg-[var(--st-elev-hover)] flex items-center gap-2 text-left cursor-pointer"
+                >
+                  <Maximize2 className="w-3.5 h-3.5 text-[#2D70E8]" />
+                  <span>{lang === 'bn' ? `ইমেজ সাইজ (${format.tag})` : `Image Size (${format.tag})`}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowDraftsModal(true);
+                    setShowResetMenu(false);
+                  }}
+                  className="w-full px-2.5 py-2 rounded-lg hover:bg-[var(--st-elev-hover)] flex items-center gap-2 text-left cursor-pointer"
+                >
+                  <FolderOpen className="w-3.5 h-3.5 text-[#C8A355]" />
+                  <span>{lang === 'bn' ? 'সংরক্ষিত প্রজেক্ট' : 'My Projects'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowExportModal(true);
+                    setShowResetMenu(false);
+                  }}
+                  className="w-full px-2.5 py-2 rounded-lg hover:bg-[var(--st-elev-hover)] flex items-center gap-2 text-left cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5 text-emerald-500" />
+                  <span>{lang === 'bn' ? 'HD এক্সপোর্ট' : 'Export Image HD'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPixTab('fx');
+                    openSheetTool('ai-clean');
+                    setShowResetMenu(false);
+                  }}
+                  className="w-full px-2.5 py-2 rounded-lg hover:bg-[var(--st-elev-hover)] flex items-center gap-2 text-left cursor-pointer"
+                >
+                  <ShieldCheck className="w-3.5 h-3.5 text-[#2D70E8]" />
+                  <span>{lang === 'bn' ? 'AI লেবেল ক্লিনার' : 'AI Label Cleaner'}</span>
+                </button>
+                {onSaveToProductRef.current && (
+                  <button
+                    type="button"
+                    disabled={savingProduct}
+                    onClick={() => {
+                      void handleSaveToCatalog();
+                      setShowResetMenu(false);
+                    }}
+                    className="w-full px-2.5 py-2 rounded-lg hover:bg-[var(--st-elev-hover)] flex items-center gap-2 text-left cursor-pointer text-emerald-500 font-medium"
+                  >
+                    <Save className="w-3.5 h-3.5" />
+                    <span>{lang === 'bn' ? 'প্রোডাক্টে সেভ করুন' : 'Save to Product'}</span>
+                  </button>
+                )}
+                <div className="my-1 border-t border-[var(--st-border)]" />
+                <button
+                  type="button"
+                  onClick={() => handleResetBlank('pure-white')}
+                  className="w-full px-2.5 py-2 rounded-lg hover:bg-[var(--st-elev-hover)] flex items-center gap-2 text-left cursor-pointer"
+                >
+                  <FilePlus2 className="w-3.5 h-3.5" />
+                  <span>{lang === 'bn' ? 'নতুন ক্যানভাস (সাদা)' : 'Blank White'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleResetBlank('pure-black')}
+                  className="w-full px-2.5 py-2 rounded-lg hover:bg-[var(--st-elev-hover)] flex items-center gap-2 text-left cursor-pointer"
+                >
+                  <FilePlus2 className="w-3.5 h-3.5 text-[var(--st-text-soft)]" />
+                  <span>{lang === 'bn' ? 'নতুন ক্যানভাস (কালো)' : 'Blank Black'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleResetBlank('transparent')}
+                  className="w-full px-2.5 py-2 rounded-lg hover:bg-[var(--st-elev-hover)] flex items-center gap-2 text-left cursor-pointer"
+                >
+                  <FilePlus2 className="w-3.5 h-3.5 text-[var(--st-text-muted)]" />
+                  <span>{lang === 'bn' ? 'স্বচ্ছ PNG ক্যানভাস' : 'Transparent PNG'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleStartBrandCanvas}
+                  className="w-full px-2.5 py-2 rounded-lg hover:bg-[var(--st-elev-hover)] flex items-center gap-2 text-left cursor-pointer"
+                >
+                  <LayoutTemplate className="w-3.5 h-3.5 text-[#C8A355]" />
+                  <span>{lang === 'bn' ? 'ব্র্যান্ড স্টার্টার' : 'Brand Starter'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleRemovePhotosOnly}
+                  className="w-full px-2.5 py-2 rounded-lg hover:bg-[var(--st-danger-soft)] text-[var(--st-danger)] flex items-center gap-2 text-left cursor-pointer"
+                >
+                  <ImageOff className="w-3.5 h-3.5" />
+                  <span>{lang === 'bn' ? 'শুধু ছবিগুলো সরান' : 'Remove Photos Only'}</span>
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Row 2: Brand Pill · Undo · Redo · Zoom · Grid · Layers Drawer */}
+        <div className="h-9.5 px-2 sm:px-3 flex items-center justify-between gap-1">
+          <button
+            type="button"
+            onClick={() => setShowFormatModal(true)}
+            className="h-7 px-3 rounded-full bg-white/15 hover:bg-white/25 text-[11.5px] font-semibold tracking-wide flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <span style={{ fontFamily: '"Playfair Display", Georgia, serif' }} className="italic">
+              SheVeils
+            </span>
+            <span className="text-[10px] opacity-85 tabular-nums">{format.tag}</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={historyRef.current.length === 0}
+            onClick={handleUndo}
+            title="Undo"
+            className="w-8 h-8 rounded-full hover:bg-white/15 disabled:opacity-35 flex items-center justify-center cursor-pointer"
+          >
+            <Undo2 className="w-4.5 h-4.5" />
+          </button>
+
+          <button
+            type="button"
+            disabled={futureRef.current.length === 0}
+            onClick={handleRedo}
+            title="Redo"
+            className="w-8 h-8 rounded-full hover:bg-white/15 disabled:opacity-35 flex items-center justify-center cursor-pointer"
+          >
+            <Redo2 className="w-4.5 h-4.5" />
+          </button>
+
+          <button
+            type="button"
+            onClick={handleCycleZoom}
+            title={lang === 'bn' ? 'জুম পরিবর্তন' : 'Cycle Zoom'}
+            className={`h-8 px-2 rounded-full flex items-center gap-1 cursor-pointer ${
+              viewZoom > 1 ? 'bg-[#1746A2]' : 'hover:bg-white/15'
+            }`}
+          >
+            <Search className="w-4 h-4" />
+            {viewZoom > 1 && <span className="text-[10px] font-bold tabular-nums">{Math.round(viewZoom * 100)}%</span>}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowGrid((g) => !g)}
+            title={lang === 'bn' ? 'গ্রিড' : 'Grid'}
+            className={`w-8 h-8 rounded-full flex items-center justify-center cursor-pointer ${
+              showGrid ? 'bg-[#1746A2] ring-1 ring-white/30' : 'hover:bg-white/15'
+            }`}
+          >
+            <Grid3X3 className="w-4.5 h-4.5" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setLayersDrawerOpen((v) => !v)}
+            title={lang === 'bn' ? 'লেয়ার' : 'Layers'}
+            className={`h-8 px-2 rounded-full flex items-center gap-1 cursor-pointer ${
+              layersDrawerOpen ? 'bg-[#1746A2] ring-1 ring-white/30' : 'hover:bg-white/15'
+            }`}
+          >
+            <Layers className="w-4.5 h-4.5" />
+            {doc.layers.length > 0 && (
+              <span className="text-[10px] font-bold tabular-nums">{doc.layers.length}</span>
+            )}
+          </button>
+        </div>
+      </header>
+
+      {/* ==================== MAIN UNOBSTRUCTED WORKSPACE ==================== */}
+      <div className="flex-1 min-h-0 flex flex-col overflow-hidden relative">
+        {/* Center Interactive Drafting Viewport (Huge clean space like PixelLab!) */}
+        <main className="studio-drafting-bg relative flex-1 min-h-0 flex flex-col items-center justify-center px-3 py-2 sm:p-4 overflow-hidden">
+          {/* Subtle Top-Right Floating Utilities (Compare & Loupe only — Zoom/Grid/Layers live in Row 2 header!) */}
+          <div className="absolute top-2.5 right-2.5 flex items-center gap-1.5 pointer-events-none z-20">
+              {/* Hold-to-Compare Original vs Edited (only when an image layer is selected) */}
+              {selectedLayer?.type === 'image' && (
+                <button
+                  type="button"
+                  onPointerDown={() => setCompareOriginal(true)}
+                  onPointerUp={() => setCompareOriginal(false)}
+                  onPointerLeave={() => setCompareOriginal(false)}
+                  onPointerCancel={() => setCompareOriginal(false)}
+                  className={`pointer-events-auto h-7 px-2 rounded-lg border text-[10.5px] font-medium flex items-center gap-1 cursor-pointer transition-colors ${
+                    compareOriginal
+                      ? 'bg-[#2D70E8] border-[#2D70E8] text-white'
+                      : 'bg-[var(--st-surface)]/88 border-[var(--st-border)] text-[var(--st-text-soft)] hover:bg-[var(--st-elev)]'
+                  }`}
+                >
+                  <SplitSquareHorizontal className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">
+                    {compareOriginal
+                      ? lang === 'bn'
+                        ? 'আসল ছবি'
+                        : 'Original'
+                      : lang === 'bn'
+                        ? 'তুলনা'
+                        : 'Compare'}
+                  </span>
+                </button>
+              )}
+
+              {/* Quick Loupe Visibility Toggle */}
+              <button
+                type="button"
+                onClick={() => {
+                  const nextOn = !magnifier.enabled;
+                  setMagnifier((prev) => ({ ...prev, enabled: nextOn }));
+                  if (nextOn) {
+                    setPixTab('objects');
+                    openSheetTool('magnifier');
+                  } else if (activeTab === 'magnifier') {
+                    setSheetOpen(false);
+                  }
+                  triggerHaptic('light');
+                }}
+                className={`pointer-events-auto h-7 px-2 rounded-lg border text-[10.5px] font-medium flex items-center gap-1 cursor-pointer transition-colors ${
+                  magnifier.enabled
+                    ? 'bg-[#2D70E8] border-[#2D70E8] text-white'
+                    : 'bg-[var(--st-surface)]/88 border-[var(--st-border)] text-[var(--st-text-soft)] hover:bg-[var(--st-elev)]'
+                }`}
+              >
+                <Search className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">{lang === 'bn' ? 'জুম গ্লাস' : 'Loupe'}</span>
+              </button>
+          </div>
+
+          {/* Live Numeric Readout while dragging / rotating / scaling */}
+          {dragReadout && (
+            <div className="absolute top-13 left-1/2 -translate-x-1/2 px-2.5 py-1 rounded-md bg-[var(--st-surface)]/95 border border-[#C8A355]/50 text-[var(--st-gold)] text-[11px] font-medium tabular-nums shadow-xl z-20 pointer-events-none">
+              {dragReadout}
+            </div>
+          )}
+
+          {/* Canvas Frame */}
+          <div className="flex-1 min-h-0 w-full flex items-center justify-center overflow-auto no-scrollbar py-2">
+            <div
+              className="relative flex items-center justify-center transition-transform duration-150 ease-out"
+              style={{ transform: `scale(${viewZoom})`, transformOrigin: 'center center' }}
+            >
+              <canvas
+                ref={canvasRef}
+                onPointerDown={handleCanvasPointerDown}
+                onPointerMove={handleCanvasPointerMove}
+                onPointerUp={handleCanvasPointerUp}
+                onPointerCancel={handleCanvasPointerUp}
+                onPointerLeave={() => setBrushCursor(null)}
+                style={{ touchAction: 'none' }}
+                className={`max-w-full w-auto h-auto rounded-[2px] ring-1 ring-black/15 shadow-[0_18px_50px_rgba(0,0,0,0.52)] ${
+                  sheetOpen ? 'max-h-[42vh]' : 'max-h-[calc(100vh-260px)]'
+                } lg:max-h-[calc(100vh-250px)] ${
+                  isEraserActive
+                    ? 'cursor-none'
+                    : isMagnifierMode
+                      ? 'cursor-grab active:cursor-grabbing'
+                      : 'cursor-move'
+                }`}
+              />
+
+              {/* Pure unobstructed blank canvas (PixelLab style — no mandatory photo/template overlay) */}
+
+              {/* Live Brush Circle Preview */}
+              {isEraserActive && brushCursor && canvasRef.current && (() => {
+                const rect = canvasRef.current.getBoundingClientRect();
+                const ratioX = rect.width / Math.max(1, canvasRef.current.width);
+                const px = brushCursor.x * ratioX;
+                const py = brushCursor.y * ratioX;
+                const d = Math.max(8, brushSize * ratioX);
+                return (
+                  <div
+                    className={`pointer-events-none absolute rounded-full border-2 ${
+                      brushMode === 'erase'
+                        ? 'border-red-400 bg-red-400/15'
+                        : 'border-emerald-400 bg-emerald-400/15'
+                    }`}
+                    style={{
+                      left: `${px - d / 2}px`,
+                      top: `${py - d / 2}px`,
+                      width: `${d}px`,
+                      height: `${d}px`,
+                    }}
+                  />
+                );
+              })()}
+            </div>
+          </div>
+
+          {/* Magnifier Active Mode Bar */}
+          {isMagnifierMode ? (
+            <div className="mt-1 px-3 py-1.5 rounded-lg bg-[var(--st-surface)]/95 border border-[#C8A355]/45 text-[11px] flex items-center gap-2.5 shadow-lg z-20">
+              <Search className="w-3.5 h-3.5 text-[#C8A355] shrink-0" />
+              <span className="text-[var(--st-gold)] whitespace-nowrap">
+                {lang === 'bn' ? 'লেন্স ড্র্যাগ করে বসান' : 'Drag lens to position'}
+              </span>
+              <button
+                type="button"
+                onClick={() => setActiveTab(selectedLayer?.type === 'image' ? 'image' : 'templates')}
+                className="h-6 px-2.5 rounded-md bg-[#166241] hover:bg-[#1C754E] text-white font-medium cursor-pointer"
+              >
+                {lang === 'bn' ? 'হয়েছে' : 'Done'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMagnifier((prev) => ({ ...prev, enabled: false }));
+                  setActiveTab(selectedLayer?.type === 'image' ? 'image' : 'templates');
+                }}
+                className="text-[var(--st-text-muted)] hover:text-[var(--st-text)] cursor-pointer"
+              >
+                {lang === 'bn' ? 'বন্ধ' : 'Off'}
+              </button>
+            </div>
+          ) : (
+            /* Contextual Floating Action Bar beneath canvas */
+            <div className="mt-1 flex items-center gap-1 bg-[var(--st-surface)]/92 border border-[var(--st-border)] rounded-xl px-1.5 py-1 shadow-lg max-w-full overflow-x-auto no-scrollbar z-20">
+              {selectedLayer ? (
+                <>
+                  {selectedLayer.type === 'image' && (
+                    <button
+                      type="button"
+                      onClick={() => setCroppingLayerId(selectedLayer.id)}
+                      className="h-7 px-2.5 rounded-lg bg-[#166241] hover:bg-[#1C754E] text-white text-[11px] font-medium flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      <Crop className="w-3.5 h-3.5" />
+                      <span>{lang === 'bn' ? 'ক্রপ' : 'Crop'}</span>
+                    </button>
+                  )}
+                  {selectedLayer.type === 'text' && (
+                    <button
+                      type="button"
+                      onClick={() => setQuickEditTextId(selectedLayer.id)}
+                      className="h-7 px-2.5 rounded-lg bg-[#2D70E8] hover:bg-[#1D57C2] text-white text-[11px] font-medium flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      <Pencil className="w-3 h-3" />
+                      <span>{lang === 'bn' ? 'এডিট' : 'Edit'}</span>
+                    </button>
+                  )}
+                  {selectedLayer.type === 'badge' && (
+                    <button
+                      type="button"
+                      onClick={() => setQuickEditBadgeId(selectedLayer.id)}
+                      className="h-7 px-2.5 rounded-lg bg-[#2D70E8] hover:bg-[#1D57C2] text-white text-[11px] font-medium flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      <Pencil className="w-3 h-3" />
+                      <span>{lang === 'bn' ? 'দাম বদলান' : 'Edit Price'}</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={handleDuplicateSelected}
+                    title={lang === 'bn' ? 'কপি' : 'Duplicate'}
+                    className="h-7 px-2 rounded-lg hover:bg-[var(--st-elev-hover)] text-[var(--st-text-soft)] text-[11px] flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <Copy className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">{lang === 'bn' ? 'কপি' : 'Duplicate'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleMoveLayerOrder(selectedLayer.id, 'up')}
+                    title={lang === 'bn' ? 'সামনে আনুন' : 'Bring forward'}
+                    className="w-7 h-7 rounded-lg hover:bg-[var(--st-elev-hover)] text-[var(--st-text-soft)] flex items-center justify-center cursor-pointer shrink-0"
+                  >
+                    <ArrowUp className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleMoveLayerOrder(selectedLayer.id, 'down')}
+                    title={lang === 'bn' ? 'পেছনে পাঠান' : 'Send backward'}
+                    className="w-7 h-7 rounded-lg hover:bg-[var(--st-elev-hover)] text-[var(--st-text-soft)] flex items-center justify-center cursor-pointer shrink-0"
+                  >
+                    <ArrowDown className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => updateLayer(selectedLayer.id, { locked: !selectedLayer.locked })}
+                    title={selectedLayer.locked ? 'Unlock' : 'Lock'}
+                    className="w-7 h-7 rounded-lg hover:bg-[var(--st-elev-hover)] text-[var(--st-text-soft)] flex items-center justify-center cursor-pointer shrink-0"
+                  >
+                    {selectedLayer.locked ? (
+                      <Lock className="w-3.5 h-3.5 text-[#C8A355]" />
+                    ) : (
+                      <Unlock className="w-3.5 h-3.5" />
+                    )}
+                  </button>
+                  <div className="w-px h-4 bg-[var(--st-elev)] mx-0.5 shrink-0" />
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteLayer(selectedLayer.id)}
+                    title={lang === 'bn' ? 'মুছুন' : 'Delete'}
+                    className="w-7 h-7 rounded-lg hover:bg-[#B84242]/25 text-[var(--st-danger)] flex items-center justify-center cursor-pointer shrink-0"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    className="h-7 px-2.5 rounded-lg hover:bg-[var(--st-elev-hover)] text-[var(--st-text-soft)] text-[11px] font-medium flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <ImagePlus className="w-3.5 h-3.5 text-[#C8A355]" />
+                    <span>{lang === 'bn' ? 'ছবি যোগ' : 'Add Photo'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleAddText()}
+                    className="h-7 px-2.5 rounded-lg hover:bg-[var(--st-elev-hover)] text-[var(--st-text-soft)] text-[11px] font-medium flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <Type className="w-3.5 h-3.5" />
+                    <span>{lang === 'bn' ? 'টেক্সট' : 'Text'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleAddBadge('emerald-pill')}
+                    className="h-7 px-2.5 rounded-lg hover:bg-[var(--st-elev-hover)] text-[var(--st-text-soft)] text-[11px] font-medium flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <Tag className="w-3.5 h-3.5" />
+                    <span>{lang === 'bn' ? 'প্রাইস' : 'Price'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setGalleryOpen(true)}
+                    className="h-7 px-2.5 rounded-lg bg-[var(--st-gold-soft)] hover:bg-[#C8A355]/22 text-[var(--st-gold)] text-[11px] font-medium flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <LayoutGrid className="w-3.5 h-3.5" />
+                    <span>{lang === 'bn' ? `টেমপ্লেট (${STUDIO_TEMPLATES.length})` : `Templates (${STUDIO_TEMPLATES.length})`}</span>
+                  </button>
+                </>
+              )}
+            </div>
+          )}
+        </main>
+
+        {/* Floating PixelLab Grid + Magnet Pill (visible when Grid is ON, just like Screenshot #6) */}
+        {showGrid && (
+          <div className="pointer-events-auto absolute left-1/2 -translate-x-1/2 bottom-[118px] z-20 flex items-center gap-1 px-2 py-1 rounded-t-xl bg-[#2D70E8] text-white shadow-lg">
+            <button
+              type="button"
+              onClick={() => setShowGrid(false)}
+              title={lang === 'bn' ? 'গ্রিড বন্ধ' : 'Hide Grid'}
+              className="w-8 h-7 rounded-lg hover:bg-white/20 flex items-center justify-center cursor-pointer"
+            >
+              <Magnet className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowFormatModal(true)}
+              title={lang === 'bn' ? 'ক্যানভাস সাইজ' : 'Canvas Size'}
+              className="w-8 h-7 rounded-lg hover:bg-white/20 flex items-center justify-center cursor-pointer"
+            >
+              <Maximize2 className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
+        {/* Compact Pop-Up Inspector Sheet (only opens when user taps a tool needing sliders/pickers!) */}
+        {sheetOpen && (
+          <aside className="shrink-0 w-full max-h-[38vh] sm:max-h-[40vh] lg:max-h-[42vh] bg-[var(--st-surface)] border-t-2 border-[#2D70E8] shadow-[0_-12px_36px_rgba(0,0,0,0.35)] flex flex-col z-25">
+            {/* Compact Confirm / Close Bar (PixelLab Style ✓ / ✕) */}
+            <div className="shrink-0 px-3 py-1.5 border-b border-[var(--st-border)] flex items-center justify-between gap-2 bg-[var(--st-surface-2)]">
+              <span className="text-[11.5px] font-semibold text-[var(--st-text)]">
+                {(() => {
+                  const t = tabs.find((x) => x.id === activeTab);
+                  return lang === 'bn' ? t?.labelBn : t?.labelEn;
+                })()}
+              </span>
+              <div className="flex items-center gap-1.5">
+                {activeTab === 'templates' && (
+                  <button
+                    type="button"
+                    onClick={() => setGalleryOpen(true)}
+                    className="text-[10.5px] font-medium text-[#2D70E8] hover:underline flex items-center gap-1 cursor-pointer mr-1"
+                  >
+                    <LayoutGrid className="w-3 h-3" />
+                    <span>{lang === 'bn' ? 'সব দেখুন' : 'All'}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setSheetOpen(false)}
+                  aria-label="Done"
+                  className="h-6 px-2.5 rounded-md bg-[#2D70E8] hover:bg-[#1D57C2] text-white text-[10.5px] font-semibold flex items-center gap-1 cursor-pointer"
+                >
+                  <Check className="w-3 h-3" />
+                  <span>{lang === 'bn' ? 'ঠিক আছে' : 'Done'}</span>
+                </button>
+              </div>
+            </div>
+
+          {/* Scrollable Inspector Content */}
+          <div className="flex-1 overflow-y-auto px-3.5 py-3 space-y-4 text-xs">
+            {/* ==================== TEMPLATES & BACKGROUND ==================== */}
+            {activeTab === 'templates' && (
+              <div className="space-y-4">
+                <div className="flex items-center gap-2">
+                  <div className="relative flex-1 min-w-0">
+                    <Search className="w-3.5 h-3.5 text-[var(--st-text-muted)] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      value={templateSearch}
+                      onChange={(e) => setTemplateSearch(e.target.value)}
+                      placeholder={lang === 'bn' ? 'টেমপ্লেট খুঁজুন...' : 'Search templates...'}
+                      className="w-full h-8 pl-8 pr-2.5 rounded-lg bg-[var(--st-elev)] border border-[var(--st-border)] text-[11.5px] text-[var(--st-text)] placeholder:text-[var(--st-text-muted)] focus:outline-none focus:border-[#C8A355]/60"
+                    />
+                  </div>
+                  <div className="inline-flex rounded-lg bg-[var(--st-elev)] p-0.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setTemplateApplyMode('full')}
+                      className={`px-2 py-1 rounded-md text-[10.5px] font-medium cursor-pointer ${
+                        templateApplyMode === 'full' ? 'bg-[#166241] text-white' : 'text-[var(--st-text-muted)]'
+                      }`}
+                    >
+                      {lang === 'bn' ? 'পূর্ণ' : 'Full'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setTemplateApplyMode('style')}
+                      className={`px-2 py-1 rounded-md text-[10.5px] font-medium cursor-pointer ${
+                        templateApplyMode === 'style' ? 'bg-[#166241] text-white' : 'text-[var(--st-text-muted)]'
+                      }`}
+                    >
+                      {lang === 'bn' ? 'স্টাইল' : 'Style'}
+                    </button>
+                  </div>
+                </div>
+
+                {/* Category Filter Tabs */}
+                <div className="flex gap-1 overflow-x-auto no-scrollbar">
+                  {TEMPLATE_CATEGORIES.map((c) => {
+                    const active = templateCategory === c.id;
+                    return (
+                      <button
+                        key={c.id}
+                        type="button"
+                        onClick={() => setTemplateCategory(c.id)}
+                        className={`px-2.5 py-1.5 rounded-lg text-[11px] font-medium whitespace-nowrap cursor-pointer shrink-0 transition-colors ${
+                          active
+                            ? 'bg-[#C8A355] text-[#141619]'
+                            : 'bg-[var(--st-elev)] text-[var(--st-text-muted)] hover:text-[var(--st-text)]'
+                        }`}
+                      >
+                        {lang === 'bn' ? c.bn : c.en}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Rendered Template Grid */}
+                <div className="grid grid-cols-2 gap-2.5">
+                  {filteredTemplates.map((tpl) => {
+                    const fmt = getFormatById(tpl.formatId);
+                    return (
+                      <button
+                        key={tpl.id}
+                        type="button"
+                        onClick={() => applyTemplate(tpl)}
+                        className="group rounded-lg bg-[var(--st-elev)] border border-[var(--st-border)] hover:border-[#C8A355]/70 overflow-hidden text-left cursor-pointer transition-colors"
+                      >
+                        <div className="h-28 studio-drafting-bg p-2 flex items-center justify-center overflow-hidden">
+                          <div className="w-full h-full flex items-center justify-center transition-transform duration-150 group-hover:scale-[1.03]">
+                            <TemplatePreviewThumb
+                              template={tpl}
+                              productSrc={activeUserPhotoSrc}
+                              productTitle={launchRef.current?.initialTitle}
+                              productPrice={launchRef.current?.initialPrice}
+                              companyPhone={companyPhone}
+                              fontsVersion={fontsVersion}
+                            />
+                          </div>
+                        </div>
+                        <div className="px-2 py-1.5 flex items-center justify-between gap-1 border-t border-white/[0.05]">
+                          <span className="text-[11px] font-medium text-[var(--st-text)] truncate">
+                            {lang === 'bn' ? tpl.labelBn : tpl.labelEn}
+                          </span>
+                          <span className="text-[9.5px] text-[var(--st-text-muted)] tabular-nums shrink-0">
+                            {fmt.tag}
+                          </span>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Background Swatches */}
+                <div className="pt-3 border-t border-[var(--st-border)]">
+                  <SectionLabel
+                    action={
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('background')}
+                        className="text-[10.5px] font-medium text-[var(--st-gold)] hover:underline cursor-pointer"
+                      >
+                        {lang === 'bn' ? 'কাস্টমাইজ →' : 'Customize →'}
+                      </button>
+                    }
+                  >
+                    {lang === 'bn' ? 'ব্যাকগ্রাউন্ড' : 'Background'}
+                  </SectionLabel>
+                  <div className="grid grid-cols-7 gap-1.5">
+                    {STUDIO_BG_PRESETS.map((bg) => (
+                      <button
+                        key={bg.id}
+                        type="button"
+                        title={lang === 'bn' ? bg.labelBn : bg.labelEn}
+                        onClick={() => {
+                          pushHistory();
+                          setDoc((prev) => ({
+                            ...prev,
+                            bgPresetId: bg.id,
+                            bgMode:
+                              bg.type === 'transparent'
+                                ? 'transparent'
+                                : bg.type === 'solid'
+                                  ? 'solid'
+                                  : 'preset',
+                            customBgColor: bg.colorA === 'transparent' ? '#FFFFFF' : bg.colorA,
+                            bgGlowIntensity: undefined,
+                            bgVignette: undefined,
+                          }));
+                        }}
+                        className={`h-8 rounded-md border cursor-pointer transition-transform ${
+                          doc.bgPresetId === bg.id &&
+                          (doc.bgMode === 'preset' ||
+                            doc.bgMode === 'solid' ||
+                            doc.bgMode === 'transparent' ||
+                            !doc.bgMode)
+                            ? 'border-[var(--st-gold)] ring-1 ring-[var(--st-gold)] scale-105'
+                            : 'border-[var(--st-border-strong)] hover:border-[var(--st-gold-border)]'
+                        }`}
+                        style={{ background: bg.preview }}
+                      />
+                    ))}
+                  </div>
+                </div>
+
+                {/* Decorative Frames */}
+                <div>
+                  <SectionLabel>{lang === 'bn' ? 'ফ্রেম ওভারলে' : 'Frame Overlay'}</SectionLabel>
+                  <div className="flex flex-wrap gap-1.5">
+                    {FRAME_OPTIONS.map((f) => {
+                      const active = doc.frameStyle === f.id;
+                      return (
+                        <button
+                          key={f.id}
+                          type="button"
+                          onClick={() => {
+                            pushHistory();
+                            setDoc((prev) => ({ ...prev, frameStyle: f.id }));
+                          }}
+                          className={`px-2.5 py-1.5 rounded-lg text-[11px] font-medium cursor-pointer border transition-colors ${
+                            active
+                              ? 'bg-[#166241] border-[#166241] text-white'
+                              : 'bg-[var(--st-elev)] border-[var(--st-border)] text-[var(--st-text-soft)] hover:border-[var(--st-border-strong)]'
+                          }`}
+                        >
+                          {lang === 'bn' ? f.bn : f.en}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Curated Brand Color Palettes */}
+                <div className="pt-3 border-t border-[var(--st-border)]">
+                  <SectionLabel>{lang === 'bn' ? 'ব্র্যান্ড কালার প্যালেট' : 'Brand Palettes'}</SectionLabel>
+                  <div className="space-y-1.5">
+                    {BRAND_COLOR_PALETTES.map((pal) => {
+                      const active = activePaletteId === pal.id;
+                      return (
+                        <button
+                          key={pal.id}
+                          type="button"
+                          onClick={() => setActivePaletteId(pal.id)}
+                          className={`w-full px-2.5 py-2 rounded-lg border flex items-center justify-between gap-2 cursor-pointer transition-colors ${
+                            active
+                              ? 'bg-[var(--st-elev)] border-[#C8A355]/70'
+                              : 'bg-[var(--st-elev)]/50 border-[var(--st-border)] hover:border-[var(--st-border-strong)]'
+                          }`}
+                        >
+                          <span className="text-[11px] font-medium text-[var(--st-text-soft)] truncate">
+                            {lang === 'bn' ? pal.labelBn : pal.labelEn}
+                          </span>
+                          <div className="flex items-center -space-x-1 shrink-0">
+                            {pal.colors.slice(0, 5).map((hex) => (
+                              <span
+                                key={hex}
+                                className="w-4 h-4 rounded-full border border-[#141619]"
+                                style={{ backgroundColor: hex }}
+                              />
+                            ))}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* ==================== PIXELLAB-STYLE MANUAL BACKGROUND ==================== */}
+            {activeTab === 'background' && (
+              <StudioBackgroundPanel
+                doc={doc}
+                lang={lang}
+                frameOptions={FRAME_OPTIONS}
+                onUpdateDoc={handleUpdateDocBg}
+                onUploadBgImage={() => bgImageInputRef.current?.click()}
+                onPickFormat={() => setShowFormatModal(true)}
+              />
+            )}
+
+            {/* ==================== PHOTO EDIT / FILTERS / MASK / BG REMOVE ==================== */}
+            {activeTab === 'image' && (
+              <div className="space-y-4">
+                <div className="grid grid-cols-3 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    className="h-9 rounded-lg bg-[#166241] hover:bg-[#1C754E] text-white font-medium flex items-center justify-center gap-1 cursor-pointer text-[11px]"
+                  >
+                    <ImagePlus className="w-3.5 h-3.5" />
+                    <span>{lang === 'bn' ? 'নতুন ছবি' : 'Add'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={selectedLayer?.type !== 'image'}
+                    onClick={() => {
+                      if (selectedLayer?.type === 'image') setCroppingLayerId(selectedLayer.id);
+                    }}
+                    className="h-9 rounded-lg bg-[var(--st-gold-soft)] hover:bg-[#C8A355]/25 border border-[#C8A355]/50 text-[var(--st-gold)] font-medium flex items-center justify-center gap-1 disabled:opacity-30 cursor-pointer text-[11px]"
+                  >
+                    <Crop className="w-3.5 h-3.5" />
+                    <span>{lang === 'bn' ? 'ক্রপ' : 'Crop'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={selectedLayer?.type !== 'image'}
+                    onClick={() => replaceImgInputRef.current?.click()}
+                    className="h-9 rounded-lg bg-[var(--st-elev)] hover:bg-[var(--st-elev-hover)] border border-[var(--st-border)] text-[var(--st-text)] font-medium disabled:opacity-30 cursor-pointer text-[11px]"
+                  >
+                    {lang === 'bn' ? 'বদলান' : 'Replace'}
+                  </button>
+                </div>
+
+                {selectedLayer?.type === 'image' ? (
+                  <>
+                    {/* One-Tap Look Presets */}
+                    <div>
+                      <SectionLabel
+                        action={
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updateLayer<ImageLayer>(
+                                selectedLayer.id,
+                                {
+                                  brightness: 0,
+                                  contrast: 0,
+                                  saturation: 0,
+                                  blacks: 0,
+                                  warmth: 0,
+                                  sharpness: 0,
+                                },
+                                true,
+                              )
+                            }
+                            className="text-[10.5px] text-[#C8A355] hover:underline cursor-pointer"
+                          >
+                            {lang === 'bn' ? 'রিসেট' : 'Reset'}
+                          </button>
+                        }
+                      >
+                        {lang === 'bn' ? 'ওয়ান-ট্যাপ লুক / ফিল্টার' : 'Look Presets'}
+                      </SectionLabel>
+                      <div className="grid grid-cols-4 gap-1.5">
+                        {IMAGE_LOOK_PRESETS.map((preset) => (
+                          <button
+                            key={preset.id}
+                            type="button"
+                            onClick={() =>
+                              updateLayer<ImageLayer>(selectedLayer.id, { ...preset.values }, true)
+                            }
+                            className="p-1 rounded-lg bg-[var(--st-elev)] border border-[var(--st-border)] hover:border-[#C8A355]/60 flex flex-col items-center gap-1 cursor-pointer transition-colors"
+                          >
+                            <span
+                              className="w-full h-6 rounded-sm"
+                              style={{ background: preset.swatch }}
+                            />
+                            <span className="text-[9.5px] text-[var(--st-text-soft)] truncate w-full text-center">
+                              {lang === 'bn' ? preset.labelBn : preset.labelEn}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* PixelLab-style Shape Mask + Zoom/Pan inside Shape */}
+                    <div className="pt-3 border-t border-[var(--st-border)] space-y-3">
+                      <SectionLabel
+                        action={
+                          (selectedLayer.maskShape || 'none') !== 'none' ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                updateLayer<ImageLayer>(
+                                  selectedLayer.id,
+                                  { maskZoom: 1, maskPanX: 0, maskPanY: 0 },
+                                  true,
+                                )
+                              }
+                              className="text-[10.5px] text-[#C8A355] hover:underline cursor-pointer"
+                            >
+                              {lang === 'bn' ? 'পজিশন রিসেট' : 'Center Photo'}
+                            </button>
+                          ) : undefined
+                        }
+                      >
+                        {lang === 'bn' ? 'শেপ মাস্কিং (PixelLab স্টাইল)' : 'Shape Masking'}
+                      </SectionLabel>
+                      <div className="grid grid-cols-5 gap-1.5">
+                        {MASK_SHAPE_OPTIONS.map((m) => {
+                          const active = (selectedLayer.maskShape || 'none') === m.id;
+                          return (
+                            <button
+                              key={m.id}
+                              type="button"
+                              title={lang === 'bn' ? m.bn : m.en}
+                              onClick={() =>
+                                updateLayer<ImageLayer>(selectedLayer.id, { maskShape: m.id }, true)
+                              }
+                              className={`py-1.5 px-1 rounded-lg flex flex-col items-center justify-center gap-1 cursor-pointer border transition-colors ${
+                                active
+                                  ? 'bg-[#C8A355] border-[#C8A355] text-[#141619]'
+                                  : 'bg-[var(--st-elev)] border-[var(--st-border)] text-[var(--st-text-soft)] hover:border-[var(--st-border-strong)]'
+                              }`}
+                            >
+                              <MaskShapeGlyph shape={m.id} className="w-4 h-4" />
+                              <span className="text-[8.5px] font-medium truncate w-full text-center leading-none">
+                                {lang === 'bn' ? m.bn : m.en}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      {/* Zoom & Position photo INSIDE the shape mask */}
+                      <div className="p-2.5 rounded-lg bg-[var(--st-elev)] border border-[var(--st-border)] space-y-2.5">
+                        <div className="text-[10.5px] font-medium text-[var(--st-text-muted)]">
+                          {lang === 'bn' ? 'শেপের ভিতরে ছবি জুম ও পজিশন' : 'Zoom & Pan Inside Shape'}
+                        </div>
+                        <StudioSlider
+                          label={lang === 'bn' ? 'জুম' : 'Mask Zoom'}
+                          value={Number((selectedLayer.maskZoom ?? 1).toFixed(2))}
+                          min={1}
+                          max={3}
+                          step={0.05}
+                          suffix="×"
+                          onChange={(v) =>
+                            updateLayer<ImageLayer>(selectedLayer.id, { maskZoom: v })
+                          }
+                        />
+                        <div className="grid grid-cols-2 gap-2.5">
+                          <StudioSlider
+                            label={lang === 'bn' ? 'ডানে-বামে' : 'Pan X'}
+                            value={Math.round((selectedLayer.maskPanX ?? 0) * 100)}
+                            min={-50}
+                            max={50}
+                            onChange={(v) =>
+                              updateLayer<ImageLayer>(selectedLayer.id, { maskPanX: v / 100 })
+                            }
+                          />
+                          <StudioSlider
+                            label={lang === 'bn' ? 'উপরে-নিচে' : 'Pan Y'}
+                            value={Math.round((selectedLayer.maskPanY ?? 0) * 100)}
+                            min={-50}
+                            max={50}
+                            onChange={(v) =>
+                              updateLayer<ImageLayer>(selectedLayer.id, { maskPanY: v / 100 })
+                            }
+                          />
+                        </div>
+                      </div>
+
+                      {/* Stroke / Border around exact mask path */}
+                      <div className="flex items-center gap-2.5">
+                        <div className="flex-1">
+                          <StudioSlider
+                            label={lang === 'bn' ? 'স্ট্রোক / বর্ডার' : 'Stroke'}
+                            value={selectedLayer.borderWidth || 0}
+                            min={0}
+                            max={24}
+                            suffix="px"
+                            onChange={(v) =>
+                              updateLayer<ImageLayer>(selectedLayer.id, { borderWidth: v })
+                            }
+                          />
+                        </div>
+                        <input
+                          type="color"
+                          value={selectedLayer.borderColor || '#C8A355'}
+                          onChange={(e) =>
+                            updateLayer<ImageLayer>(selectedLayer.id, { borderColor: e.target.value })
+                          }
+                          title="Stroke color"
+                          className="w-8 h-8 rounded-md bg-transparent border border-[var(--st-border-strong)] cursor-pointer mt-3 shrink-0"
+                        />
+                      </div>
+                    </div>
+
+                    {/* Smart BG Remove */}
+                    <div className="pt-3 border-t border-[var(--st-border)] space-y-2.5">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[11.5px] font-medium text-[var(--st-text)]">
+                          {lang === 'bn' ? 'অটো ব্যাকগ্রাউন্ড রিমুভ' : 'Smart BG Remove'}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateLayer<ImageLayer>(
+                              selectedLayer.id,
+                              { bgRemoveEnabled: !selectedLayer.bgRemoveEnabled },
+                              true,
+                            )
+                          }
+                          className={`px-3 py-1 rounded-md text-[10.5px] font-semibold cursor-pointer transition-colors ${
+                            selectedLayer.bgRemoveEnabled
+                              ? 'bg-[#166241] text-white'
+                              : 'bg-[var(--st-elev)] text-[var(--st-text-muted)] border border-[var(--st-border)]'
+                          }`}
+                        >
+                          {selectedLayer.bgRemoveEnabled
+                            ? lang === 'bn'
+                              ? 'চালু'
+                              : 'ON'
+                            : lang === 'bn'
+                              ? 'বন্ধ'
+                              : 'OFF'}
+                        </button>
+                      </div>
+                      {selectedLayer.bgRemoveEnabled && (
+                        <div className="space-y-2.5">
+                          <StudioSlider
+                            label={lang === 'bn' ? 'সেনসিটিভিটি' : 'Tolerance'}
+                            value={selectedLayer.bgTolerance}
+                            min={10}
+                            max={95}
+                            onChange={(v) =>
+                              updateLayer<ImageLayer>(selectedLayer.id, { bgTolerance: v })
+                            }
+                          />
+                          <StudioSlider
+                            label={lang === 'bn' ? 'এজ সফটনেস' : 'Feather'}
+                            value={selectedLayer.bgFeather}
+                            min={0}
+                            max={45}
+                            onChange={(v) =>
+                              updateLayer<ImageLayer>(selectedLayer.id, { bgFeather: v })
+                            }
+                          />
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Tone Adjustments */}
+                    <div className="pt-3 border-t border-[var(--st-border)] space-y-2.5">
+                      <SectionLabel>{lang === 'bn' ? 'কালার ও লাইটিং' : 'Color & Lighting'}</SectionLabel>
+                      <StudioSlider
+                        label={lang === 'bn' ? 'ডিপ ব্ল্যাক (Velvet Black)' : 'Deep Blacks'}
+                        value={selectedLayer.blacks}
+                        min={-60}
+                        max={80}
+                        onChange={(v) => updateLayer<ImageLayer>(selectedLayer.id, { blacks: v })}
+                      />
+                      <StudioSlider
+                        label={lang === 'bn' ? 'ব্রাইটনেস' : 'Brightness'}
+                        value={selectedLayer.brightness}
+                        min={-60}
+                        max={60}
+                        onChange={(v) => updateLayer<ImageLayer>(selectedLayer.id, { brightness: v })}
+                      />
+                      <StudioSlider
+                        label={lang === 'bn' ? 'কনট্রাস্ট' : 'Contrast'}
+                        value={selectedLayer.contrast}
+                        min={-50}
+                        max={70}
+                        onChange={(v) => updateLayer<ImageLayer>(selectedLayer.id, { contrast: v })}
+                      />
+                      <StudioSlider
+                        label={lang === 'bn' ? 'স্যাচুরেশন' : 'Saturation'}
+                        value={selectedLayer.saturation}
+                        min={-80}
+                        max={80}
+                        onChange={(v) => updateLayer<ImageLayer>(selectedLayer.id, { saturation: v })}
+                      />
+                      <StudioSlider
+                        label={lang === 'bn' ? 'ওয়ার্মথ' : 'Warmth'}
+                        value={selectedLayer.warmth}
+                        min={-50}
+                        max={50}
+                        onChange={(v) => updateLayer<ImageLayer>(selectedLayer.id, { warmth: v })}
+                      />
+                      <StudioSlider
+                        label={lang === 'bn' ? 'শার্পনেস' : 'Sharpness'}
+                        value={selectedLayer.sharpness}
+                        min={0}
+                        max={80}
+                        onChange={(v) => updateLayer<ImageLayer>(selectedLayer.id, { sharpness: v })}
+                      />
+                      <StudioSlider
+                        label={lang === 'bn' ? 'কর্নার রাউন্ড' : 'Corner Radius'}
+                        value={selectedLayer.cornerRadius}
+                        min={0}
+                        max={120}
+                        suffix="px"
+                        onChange={(v) =>
+                          updateLayer<ImageLayer>(selectedLayer.id, { cornerRadius: v })
+                        }
+                      />
+                    </div>
+
+                    {/* Shadow Presets + Custom Color / Blur / Offset */}
+                    <div className="pt-3 border-t border-[var(--st-border)] space-y-2.5">
+                      <SectionLabel>{lang === 'bn' ? 'শ্যাডো কন্ট্রোল' : 'Drop Shadow'}</SectionLabel>
+                      <div className="grid grid-cols-4 gap-1.5">
+                        {SHADOW_PRESETS.map((sh) => {
+                          const active = selectedLayer.shadowBlur === sh.blur;
+                          return (
+                            <button
+                              key={sh.id}
+                              type="button"
+                              onClick={() =>
+                                updateLayer<ImageLayer>(
+                                  selectedLayer.id,
+                                  { shadowBlur: sh.blur, shadowOpacity: sh.opacity },
+                                  true,
+                                )
+                              }
+                              className={`h-8 rounded-lg text-[10.5px] font-medium cursor-pointer border ${
+                                active
+                                  ? 'bg-[#166241] border-[#166241] text-white'
+                                  : 'bg-[var(--st-elev)] border-[var(--st-border)] text-[var(--st-text-soft)]'
+                              }`}
+                            >
+                              {lang === 'bn' ? sh.bn : sh.en}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      {selectedLayer.shadowBlur > 0 && (
+                        <div className="p-2.5 rounded-lg bg-[var(--st-elev)] border border-[var(--st-border)] space-y-2">
+                          <div className="flex items-center justify-between text-[11px]">
+                            <span className="text-[var(--st-text-muted)]">{lang === 'bn' ? 'শ্যাডোর রং' : 'Shadow Color'}</span>
+                            <input
+                              type="color"
+                              value={selectedLayer.shadowColor || '#000000'}
+                              onChange={(e) =>
+                                updateLayer<ImageLayer>(selectedLayer.id, { shadowColor: e.target.value })
+                              }
+                              className="w-7 h-5 bg-transparent cursor-pointer"
+                            />
+                          </div>
+                          <StudioSlider
+                            label={lang === 'bn' ? 'ব্লার' : 'Blur'}
+                            value={selectedLayer.shadowBlur}
+                            min={0}
+                            max={64}
+                            suffix="px"
+                            onChange={(v) =>
+                              updateLayer<ImageLayer>(selectedLayer.id, { shadowBlur: v })
+                            }
+                          />
+                          <StudioSlider
+                            label={lang === 'bn' ? 'অফসেট Y' : 'Offset Y'}
+                            value={selectedLayer.shadowOffsetY ?? 10}
+                            min={-20}
+                            max={40}
+                            suffix="px"
+                            onChange={(v) =>
+                              updateLayer<ImageLayer>(selectedLayer.id, { shadowOffsetY: v })
+                            }
+                          />
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Flip */}
+                    <div className="grid grid-cols-2 gap-1.5 pt-1">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          updateLayer<ImageLayer>(selectedLayer.id, { flipH: !selectedLayer.flipH }, true)
+                        }
+                        className="h-9 rounded-lg bg-[var(--st-elev)] hover:bg-[var(--st-elev-hover)] border border-[var(--st-border)] flex items-center justify-center gap-1.5 cursor-pointer text-[11px]"
+                      >
+                        <FlipHorizontal2 className="w-3.5 h-3.5" />
+                        <span>Flip H</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          updateLayer<ImageLayer>(selectedLayer.id, { flipV: !selectedLayer.flipV }, true)
+                        }
+                        className="h-9 rounded-lg bg-[var(--st-elev)] hover:bg-[var(--st-elev-hover)] border border-[var(--st-border)] flex items-center justify-center gap-1.5 cursor-pointer text-[11px]"
+                      >
+                        <FlipVertical2 className="w-3.5 h-3.5" />
+                        <span>Flip V</span>
+                      </button>
+                    </div>
+                  </>
+                ) : (
+                  <p className="text-center text-[var(--st-text-muted)] py-8 leading-relaxed">
+                    {lang === 'bn'
+                      ? 'ক্যানভাসে একটি ছবি সিলেক্ট করুন অথবা “নতুন ছবি” বাটনে ট্যাপ করুন'
+                      : 'Select an image on the canvas or add a new photo'}
+                  </p>
+                )}
+              </div>
+            )}
+
+            {/* ==================== TEXT / LUXURY TYPOGRAPHY ==================== */}
+            {activeTab === 'text' && (
+              <div className="space-y-4">
+                <button
+                  type="button"
+                  onClick={() => handleAddText()}
+                  className="w-full h-9 rounded-lg bg-[#166241] hover:bg-[#1C754E] text-white font-medium flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>{lang === 'bn' ? 'নতুন লেখা যোগ করুন' : 'Add Text Layer'}</span>
+                </button>
+
+                {/* One-Tap Typography Style Combos */}
+                <div>
+                  <SectionLabel>{lang === 'bn' ? 'রেডি টাইপোগ্রাফি স্টাইল' : 'Typography Styles'}</SectionLabel>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {TEXT_STYLE_PRESETS.map((preset) => (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() => {
+                          if (selectedLayer?.type === 'text') {
+                            updateLayer<TextLayer>(selectedLayer.id, preset.patch, true);
+                          } else {
+                            handleAddText({ text: preset.sample, ...preset.patch });
+                          }
+                        }}
+                        className="h-12 px-2.5 rounded-lg bg-[var(--st-elev)] hover:border-[#C8A355]/60 border border-[var(--st-border)] flex flex-col items-center justify-center cursor-pointer transition-colors"
+                      >
+                        <span className="text-[12px] font-semibold text-[var(--st-text)] truncate max-w-full">
+                          {preset.sample}
+                        </span>
+                        <span className="text-[9.5px] text-[var(--st-text-muted)]">
+                          {lang === 'bn' ? preset.labelBn : preset.labelEn}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Custom Font Uploader */}
+                <div className="pt-3 border-t border-[var(--st-border)] space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-medium text-[var(--st-text-muted)]">
+                      {lang === 'bn' ? 'কাস্টম ফন্ট (.TTF / .OTF)' : 'Custom Fonts'}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={uploadingFont}
+                      onClick={() => fontInputRef.current?.click()}
+                      className="h-7 px-2.5 rounded-md bg-[var(--st-gold-soft)] hover:bg-[#C8A355]/25 border border-[#C8A355]/50 text-[var(--st-gold)] text-[10.5px] font-medium flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                    >
+                      {uploadingFont ? <Loader2 className="w-3 h-3 animate-spin" /> : <Upload className="w-3 h-3" />}
+                      <span>{lang === 'bn' ? 'আপলোড' : 'Upload'}</span>
+                    </button>
+                  </div>
+                  {customFonts.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {customFonts.map((cf) => (
+                        <div
+                          key={cf.id}
+                          className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-[var(--st-elev)] border border-[var(--st-border)] text-[10.5px] text-[var(--st-gold)]"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (selectedLayer?.type === 'text') {
+                                updateLayer<TextLayer>(selectedLayer.id, { fontId: cf.id }, true);
+                              }
+                            }}
+                            style={{ fontFamily: cf.family }}
+                            className="cursor-pointer hover:underline"
+                          >
+                            {cf.label}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteCustomFont(cf.id)}
+                            className="text-[var(--st-text-muted)] hover:text-[var(--st-danger)] cursor-pointer"
+                            aria-label="Remove font"
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {selectedLayer?.type === 'text' ? (
+                  <div className="space-y-3.5 pt-3 border-t border-[var(--st-border)]">
+                    <textarea
+                      rows={3}
+                      value={selectedLayer.text}
+                      onChange={(e) =>
+                        updateLayer<TextLayer>(selectedLayer.id, {
+                          text: e.target.value,
+                          name: e.target.value.slice(0, 18) || 'Text',
+                        })
+                      }
+                      className="w-full rounded-lg bg-[var(--st-elev)] border border-[var(--st-border-strong)] px-3 py-2 text-xs text-[var(--st-text)] focus:outline-none focus:border-[#C8A355]"
+                    />
+
+                    <div>
+                      <SectionLabel>{lang === 'bn' ? 'ফন্ট' : 'Font Family'}</SectionLabel>
+                      <select
+                        value={selectedLayer.fontId}
+                        onChange={(e) =>
+                          updateLayer<TextLayer>(selectedLayer.id, { fontId: e.target.value }, true)
+                        }
+                        className="w-full h-9 px-2.5 rounded-lg bg-[var(--st-elev)] border border-[var(--st-border-strong)] text-xs text-[var(--st-text)]"
+                      >
+                        {customFonts.length > 0 && (
+                          <optgroup label={lang === 'bn' ? 'কাস্টম ফন্ট' : 'Custom Fonts'}>
+                            {customFonts.map((f) => (
+                              <option key={f.id} value={f.id}>
+                                {f.label}
+                              </option>
+                            ))}
+                          </optgroup>
+                        )}
+                        <optgroup label={lang === 'bn' ? 'বাংলা ফন্ট' : 'Bengali Fonts'}>
+                          {allFonts
+                            .filter((f) => !f.isCustom && (f.lang === 'bn' || f.lang === 'both'))
+                            .map((f) => (
+                              <option key={f.id} value={f.id}>
+                                {f.label}
+                              </option>
+                            ))}
+                        </optgroup>
+                        <optgroup label={lang === 'bn' ? 'ইংরেজি ফন্ট' : 'English Display'}>
+                          {allFonts
+                            .filter((f) => !f.isCustom && f.lang === 'en')
+                            .map((f) => (
+                              <option key={f.id} value={f.id}>
+                                {f.label}
+                              </option>
+                            ))}
+                        </optgroup>
+                      </select>
+                    </div>
+
+                    {/* Bold, Italic, Align, Case */}
+                    <div className="grid grid-cols-6 gap-1">
+                      <button
+                        type="button"
+                        onClick={() => updateLayer<TextLayer>(selectedLayer.id, { bold: !selectedLayer.bold }, true)}
+                        className={`h-8 rounded-lg flex items-center justify-center cursor-pointer ${
+                          selectedLayer.bold ? 'bg-[#166241] text-white' : 'bg-[var(--st-elev)] text-[var(--st-text-muted)]'
+                        }`}
+                      >
+                        <Bold className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => updateLayer<TextLayer>(selectedLayer.id, { italic: !selectedLayer.italic }, true)}
+                        className={`h-8 rounded-lg flex items-center justify-center cursor-pointer ${
+                          selectedLayer.italic ? 'bg-[#166241] text-white' : 'bg-[var(--st-elev)] text-[var(--st-text-muted)]'
+                        }`}
+                      >
+                        <Italic className="w-3.5 h-3.5" />
+                      </button>
+                      {(['left', 'center', 'right'] as const).map((al) => {
+                        const Icon = al === 'left' ? AlignLeft : al === 'right' ? AlignRight : AlignCenter;
+                        return (
+                          <button
+                            key={al}
+                            type="button"
+                            onClick={() => updateLayer<TextLayer>(selectedLayer.id, { align: al }, true)}
+                            className={`h-8 rounded-lg flex items-center justify-center cursor-pointer ${
+                              selectedLayer.align === al
+                                ? 'bg-[#C8A355] text-[#141619]'
+                                : 'bg-[var(--st-elev)] text-[var(--st-text-muted)]'
+                            }`}
+                          >
+                            <Icon className="w-3.5 h-3.5" />
+                          </button>
+                        );
+                      })}
+                      <button
+                        type="button"
+                        title="Toggle UPPERCASE"
+                        onClick={() => {
+                          const isUpper = selectedLayer.text === selectedLayer.text.toUpperCase();
+                          updateLayer<TextLayer>(
+                            selectedLayer.id,
+                            { text: isUpper ? selectedLayer.text.toLowerCase() : selectedLayer.text.toUpperCase() },
+                            true,
+                          );
+                        }}
+                        className="h-8 rounded-lg bg-[var(--st-elev)] hover:bg-[var(--st-elev-hover)] text-[var(--st-text-soft)] text-[10.5px] font-semibold cursor-pointer"
+                      >
+                        AA
+                      </button>
+                    </div>
+
+                    {/* Sliders */}
+                    <div className="space-y-2.5">
+                      <StudioSlider
+                        label={lang === 'bn' ? 'ফন্ট সাইজ' : 'Size'}
+                        value={Math.round(selectedLayer.fontSizeFrac * 1000)}
+                        min={16}
+                        max={140}
+                        onChange={(v) =>
+                          updateLayer<TextLayer>(selectedLayer.id, { fontSizeFrac: v / 1000 })
+                        }
+                      />
+                      <StudioSlider
+                        label={lang === 'bn' ? 'অক্ষরের ফাঁকা' : 'Letter Spacing'}
+                        value={selectedLayer.letterSpacing}
+                        min={-2}
+                        max={18}
+                        step={0.5}
+                        onChange={(v) =>
+                          updateLayer<TextLayer>(selectedLayer.id, { letterSpacing: v })
+                        }
+                      />
+                      <StudioSlider
+                        label={lang === 'bn' ? 'লাইন হাইট' : 'Line Height'}
+                        value={Number(selectedLayer.lineHeight.toFixed(2))}
+                        min={0.9}
+                        max={2.2}
+                        step={0.05}
+                        onChange={(v) =>
+                          updateLayer<TextLayer>(selectedLayer.id, { lineHeight: v })
+                        }
+                      />
+                      <StudioSlider
+                        label={lang === 'bn' ? 'টেক্সট বক্স চওড়া' : 'Box Width'}
+                        value={Math.round(selectedLayer.maxWidthFrac * 100)}
+                        min={25}
+                        max={98}
+                        suffix="%"
+                        onChange={(v) =>
+                          updateLayer<TextLayer>(selectedLayer.id, { maxWidthFrac: v / 100 })
+                        }
+                      />
+                    </div>
+
+                    {/* Brand Palette Swatches */}
+                    <div>
+                      <SectionLabel
+                        action={
+                          <input
+                            type="color"
+                            value={selectedLayer.color}
+                            onChange={(e) =>
+                              updateLayer<TextLayer>(selectedLayer.id, { color: e.target.value })
+                            }
+                            className="w-6 h-5 bg-transparent cursor-pointer"
+                          />
+                        }
+                      >
+                        {lang === 'bn' ? 'রং' : 'Color'}
+                      </SectionLabel>
+                      <div className="grid grid-cols-6 gap-1.5">
+                        {activePalette.colors.map((c) => (
+                          <button
+                            key={c}
+                            type="button"
+                            onClick={() => updateLayer<TextLayer>(selectedLayer.id, { color: c })}
+                            className={`h-7 rounded-md border cursor-pointer ${
+                              selectedLayer.color === c ? 'border-[#C8A355] ring-1 ring-[#C8A355]' : 'border-white/[0.14]'
+                            }`}
+                            style={{ backgroundColor: c }}
+                          />
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* Effects with real sub-controls */}
+                    <div className="space-y-2.5 pt-2 border-t border-[var(--st-border)]">
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateLayer<TextLayer>(selectedLayer.id, { useGradient: !selectedLayer.useGradient }, true)
+                          }
+                          className={`h-8 rounded-lg font-medium cursor-pointer border ${
+                            selectedLayer.useGradient
+                              ? 'bg-[#C8A355] border-[#C8A355] text-[#141619]'
+                              : 'bg-[var(--st-elev)] border-[var(--st-border)] text-[var(--st-text-soft)]'
+                          }`}
+                        >
+                          {lang === 'bn' ? 'গ্রেডিয়েন্ট' : 'Gradient'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateLayer<TextLayer>(selectedLayer.id, { strokeEnabled: !selectedLayer.strokeEnabled }, true)
+                          }
+                          className={`h-8 rounded-lg font-medium cursor-pointer border ${
+                            selectedLayer.strokeEnabled
+                              ? 'bg-[#166241] border-[#166241] text-white'
+                              : 'bg-[var(--st-elev)] border-[var(--st-border)] text-[var(--st-text-soft)]'
+                          }`}
+                        >
+                          {lang === 'bn' ? 'আউটলাইন' : 'Outline'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateLayer<TextLayer>(selectedLayer.id, { shadowEnabled: !selectedLayer.shadowEnabled }, true)
+                          }
+                          className={`h-8 rounded-lg font-medium cursor-pointer border ${
+                            selectedLayer.shadowEnabled
+                              ? 'bg-[#166241] border-[#166241] text-white'
+                              : 'bg-[var(--st-elev)] border-[var(--st-border)] text-[var(--st-text-soft)]'
+                          }`}
+                        >
+                          {lang === 'bn' ? 'শ্যাডো' : 'Shadow'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateLayer<TextLayer>(selectedLayer.id, { bgEnabled: !selectedLayer.bgEnabled }, true)
+                          }
+                          className={`h-8 rounded-lg font-medium cursor-pointer border ${
+                            selectedLayer.bgEnabled
+                              ? 'bg-[#166241] border-[#166241] text-white'
+                              : 'bg-[var(--st-elev)] border-[var(--st-border)] text-[var(--st-text-soft)]'
+                          }`}
+                        >
+                          {lang === 'bn' ? 'ব্যাকগ্রাউন্ড' : 'Box BG'}
+                        </button>
+                      </div>
+
+                      {/* Curved Text Arc Control */}
+                      <div className="p-2.5 rounded-lg bg-[var(--st-elev)] border border-[var(--st-border)] space-y-2">
+                        <StudioSlider
+                          label={lang === 'bn' ? 'কার্ভ টেক্সট (আর্ক)' : 'Curve Text'}
+                          value={selectedLayer.curveAngle || 0}
+                          min={-160}
+                          max={160}
+                          suffix="°"
+                          onChange={(v) =>
+                            updateLayer<TextLayer>(selectedLayer.id, { curveAngle: v })
+                          }
+                        />
+                        <div className="grid grid-cols-3 gap-1.5">
+                          {([-75, 0, 75] as const).map((deg) => (
+                            <button
+                              key={deg}
+                              type="button"
+                              onClick={() =>
+                                updateLayer<TextLayer>(selectedLayer.id, { curveAngle: deg }, true)
+                              }
+                              className={`h-7 rounded-md text-[10.5px] font-medium cursor-pointer border ${
+                                (selectedLayer.curveAngle || 0) === deg
+                                  ? 'bg-[#C8A355] border-[#C8A355] text-[#141619]'
+                                  : 'bg-[var(--st-surface)] border-[var(--st-border)] text-[var(--st-text-soft)]'
+                              }`}
+                            >
+                              {deg === 0
+                                ? lang === 'bn'
+                                  ? 'সোজা'
+                                  : 'Flat'
+                                : deg > 0
+                                  ? lang === 'bn'
+                                    ? 'উপরে ∩'
+                                    : 'Arch ∩'
+                                  : lang === 'bn'
+                                    ? 'নিচে ∪'
+                                    : 'Smile ∪'}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      {selectedLayer.useGradient && (
+                        <div className="space-y-2 p-2.5 rounded-lg bg-[var(--st-elev)]">
+                          <div className="grid grid-cols-3 gap-1.5">
+                            {TEXT_GRADIENT_PRESETS.map((gp) => (
+                              <button
+                                key={gp.id}
+                                type="button"
+                                onClick={() =>
+                                  updateLayer<TextLayer>(
+                                    selectedLayer.id,
+                                    { color: gp.from, gradientEnd: gp.to },
+                                    true,
+                                  )
+                                }
+                                className="h-7 rounded-md text-[10.5px] font-semibold text-[#141619] cursor-pointer"
+                                style={{ background: `linear-gradient(135deg, ${gp.from}, ${gp.to})` }}
+                              >
+                                {gp.label}
+                              </button>
+                            ))}
+                          </div>
+                          <div className="flex items-center justify-between text-[11px]">
+                            <span className="text-[var(--st-text-muted)]">{lang === 'bn' ? 'শেষ রং' : 'End Color'}</span>
+                            <input
+                              type="color"
+                              value={selectedLayer.gradientEnd}
+                              onChange={(e) =>
+                                updateLayer<TextLayer>(selectedLayer.id, { gradientEnd: e.target.value })
+                              }
+                              className="w-7 h-5 bg-transparent cursor-pointer"
+                            />
+                          </div>
+                        </div>
+                      )}
+
+                      {selectedLayer.strokeEnabled && (
+                        <div className="space-y-2 p-2.5 rounded-lg bg-[var(--st-elev)]">
+                          <div className="flex items-center justify-between text-[11px]">
+                            <span className="text-[var(--st-text-muted)]">{lang === 'bn' ? 'আউটলাইন রং' : 'Outline Color'}</span>
+                            <input
+                              type="color"
+                              value={selectedLayer.strokeColor}
+                              onChange={(e) =>
+                                updateLayer<TextLayer>(selectedLayer.id, { strokeColor: e.target.value })
+                              }
+                              className="w-7 h-5 bg-transparent cursor-pointer"
+                            />
+                          </div>
+                          <StudioSlider
+                            label={lang === 'bn' ? 'পুরুত্ব' : 'Width'}
+                            value={selectedLayer.strokeWidth}
+                            min={1}
+                            max={18}
+                            suffix="px"
+                            onChange={(v) =>
+                              updateLayer<TextLayer>(selectedLayer.id, { strokeWidth: v })
+                            }
+                          />
+                        </div>
+                      )}
+
+                      {selectedLayer.shadowEnabled && (
+                        <div className="space-y-2 p-2.5 rounded-lg bg-[var(--st-elev)]">
+                          <StudioSlider
+                            label={lang === 'bn' ? 'শ্যাডো সফটনেস' : 'Shadow Blur'}
+                            value={selectedLayer.shadowBlur}
+                            min={0}
+                            max={36}
+                            suffix="px"
+                            onChange={(v) =>
+                              updateLayer<TextLayer>(selectedLayer.id, { shadowBlur: v })
+                            }
+                          />
+                        </div>
+                      )}
+
+                      {selectedLayer.bgEnabled && (
+                        <div className="space-y-2 p-2.5 rounded-lg bg-[var(--st-elev)]">
+                          <div className="flex items-center justify-between text-[11px]">
+                            <span className="text-[var(--st-text-muted)]">{lang === 'bn' ? 'বক্সের রং' : 'Box Color'}</span>
+                            <input
+                              type="color"
+                              value={selectedLayer.bgColor}
+                              onChange={(e) =>
+                                updateLayer<TextLayer>(selectedLayer.id, { bgColor: e.target.value })
+                              }
+                              className="w-7 h-5 bg-transparent cursor-pointer"
+                            />
+                          </div>
+                          <StudioSlider
+                            label={lang === 'bn' ? 'প্যাডিং' : 'Padding'}
+                            value={selectedLayer.bgPadding}
+                            min={4}
+                            max={42}
+                            suffix="px"
+                            onChange={(v) =>
+                              updateLayer<TextLayer>(selectedLayer.id, { bgPadding: v })
+                            }
+                          />
+                          <StudioSlider
+                            label={lang === 'bn' ? 'রাউন্ড' : 'Radius'}
+                            value={selectedLayer.bgRadius}
+                            min={0}
+                            max={80}
+                            suffix="px"
+                            onChange={(v) =>
+                              updateLayer<TextLayer>(selectedLayer.id, { bgRadius: v })
+                            }
+                          />
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                ) : (
+                  <p className="text-center text-[var(--st-text-muted)] py-4">
+                    {lang === 'bn'
+                      ? 'উপর থেকে যেকোনো স্টাইল বেছে নিন অথবা ক্যানভাসের টেক্সট সিলেক্ট করুন'
+                      : 'Pick a style above or select a text layer'}
+                  </p>
+                )}
+              </div>
+            )}
+
+            {/* ==================== PRICE BADGE ==================== */}
+            {activeTab === 'badge' && (
+              <div className="space-y-4">
+                <div className="grid grid-cols-2 gap-1.5">
+                  {PRICE_BADGE_VARIANTS.map((v) => {
+                    const active = selectedLayer?.type === 'badge' && selectedLayer.variant === v.id;
+                    return (
+                      <button
+                        key={v.id}
+                        type="button"
+                        onClick={() => {
+                          if (selectedLayer?.type === 'badge') {
+                            updateLayer<BadgeLayer>(
+                              selectedLayer.id,
+                              {
+                                variant: v.id,
+                                bgColor: v.defaultBg,
+                                accentColor: v.defaultAccent,
+                                textColor: v.defaultText,
+                              },
+                              true,
+                            );
+                          } else {
+                            handleAddBadge(v.id);
+                          }
+                        }}
+                        className={`h-11 px-2.5 rounded-lg border text-[11px] font-medium flex items-center gap-2 cursor-pointer transition-colors ${
+                          active
+                            ? 'border-[#C8A355] bg-[var(--st-gold-soft)] text-[var(--st-text)]'
+                            : 'border-[var(--st-border)] bg-[var(--st-elev)] text-[var(--st-text-soft)] hover:border-[var(--st-border-strong)]'
+                        }`}
+                      >
+                        <span
+                          className="px-1.5 py-0.5 rounded text-[9px] font-bold shrink-0 border"
+                          style={{
+                            backgroundColor: v.defaultBg,
+                            borderColor: v.defaultAccent,
+                            color: v.defaultText,
+                          }}
+                        >
+                          ৳350
+                        </span>
+                        <span className="truncate">{lang === 'bn' ? v.labelBn : v.labelEn}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {selectedLayer?.type === 'badge' && (
+                  <div className="space-y-3 pt-3 border-t border-[var(--st-border)]">
+                    <button
+                      type="button"
+                      onClick={() => setQuickEditBadgeId(selectedLayer.id)}
+                      className="w-full h-9 rounded-lg bg-[#2D70E8] hover:bg-[#1D57C2] text-white text-[11.5px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <Pencil className="w-3.5 h-3.5" />
+                      <span>{lang === 'bn' ? 'দাম ও স্টাইল এডিট (+ / −)' : 'Quick Price Editor (+ / −)'}</span>
+                    </button>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      <div>
+                        <label className="text-[10.5px] text-[var(--st-text-muted)]">
+                          {lang === 'bn' ? 'দাম' : 'Price'}
+                        </label>
+                        <input
+                          value={selectedLayer.price}
+                          onChange={(e) =>
+                            updateLayer<BadgeLayer>(selectedLayer.id, { price: e.target.value })
+                          }
+                          className="w-full h-8 px-2 mt-0.5 rounded-lg bg-[var(--st-elev)] border border-[var(--st-border)] text-xs text-[var(--st-text)] tabular-nums"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[10.5px] text-[var(--st-text-muted)]">
+                          {lang === 'bn' ? 'আগের দাম' : 'Old Price'}
+                        </label>
+                        <input
+                          value={selectedLayer.oldPrice}
+                          onChange={(e) =>
+                            updateLayer<BadgeLayer>(selectedLayer.id, { oldPrice: e.target.value })
+                          }
+                          className="w-full h-8 px-2 mt-0.5 rounded-lg bg-[var(--st-elev)] border border-[var(--st-border)] text-xs text-[var(--st-text)] tabular-nums"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[10.5px] text-[var(--st-text-muted)]">
+                          {lang === 'bn' ? 'মুদ্রা' : 'Symbol'}
+                        </label>
+                        <input
+                          value={selectedLayer.currency}
+                          onChange={(e) =>
+                            updateLayer<BadgeLayer>(selectedLayer.id, { currency: e.target.value })
+                          }
+                          className="w-full h-8 px-2 mt-0.5 rounded-lg bg-[var(--st-elev)] border border-[var(--st-border)] text-xs text-[var(--st-text)]"
+                        />
+                      </div>
+                    </div>
+
+                    {/* Quick Price Tap Row */}
+                    <div className="flex flex-wrap gap-1">
+                      {QUICK_PRICE_PRESETS.map((p) => (
+                        <button
+                          key={p}
+                          type="button"
+                          onClick={() => updateLayer<BadgeLayer>(selectedLayer.id, { price: p }, true)}
+                          className="px-2 py-1 rounded-md bg-[var(--st-elev)] hover:bg-[var(--st-elev-hover)] border border-[var(--st-border)] text-[10.5px] tabular-nums text-[var(--st-text-soft)] cursor-pointer"
+                        >
+                          ৳{p}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div>
+                      <label className="text-[10.5px] text-[var(--st-text-muted)]">
+                        {lang === 'bn' ? 'ট্যাগ লেবেল' : 'Badge Label'}
+                      </label>
+                      <input
+                        value={selectedLayer.label}
+                        onChange={(e) =>
+                          updateLayer<BadgeLayer>(selectedLayer.id, { label: e.target.value })
+                        }
+                        placeholder="SAVE 20%"
+                        className="w-full h-8 px-2 mt-0.5 rounded-lg bg-[var(--st-elev)] border border-[var(--st-border)] text-xs text-[var(--st-text)]"
+                      />
+                      <div className="flex flex-wrap gap-1 mt-1.5">
+                        {QUICK_BADGE_LABELS.map((lbl) => (
+                          <button
+                            key={lbl || 'none'}
+                            type="button"
+                            onClick={() => updateLayer<BadgeLayer>(selectedLayer.id, { label: lbl }, true)}
+                            className="px-2 py-0.5 rounded bg-[var(--st-elev)] hover:bg-[var(--st-elev-hover)] text-[10px] text-[var(--st-text-muted)] cursor-pointer"
+                          >
+                            {lbl || (lang === 'bn' ? 'ফাঁকা' : 'None')}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-2">
+                      <label className="flex items-center justify-between bg-[var(--st-elev)] border border-[var(--st-border)] px-2.5 py-1.5 rounded-lg cursor-pointer">
+                        <span className="text-[10.5px] text-[var(--st-text-muted)]">BG</span>
+                        <input
+                          type="color"
+                          value={selectedLayer.bgColor}
+                          onChange={(e) =>
+                            updateLayer<BadgeLayer>(selectedLayer.id, { bgColor: e.target.value })
+                          }
+                          className="w-5 h-5 bg-transparent cursor-pointer"
+                        />
+                      </label>
+                      <label className="flex items-center justify-between bg-[var(--st-elev)] border border-[var(--st-border)] px-2.5 py-1.5 rounded-lg cursor-pointer">
+                        <span className="text-[10.5px] text-[var(--st-text-muted)]">Border</span>
+                        <input
+                          type="color"
+                          value={selectedLayer.accentColor}
+                          onChange={(e) =>
+                            updateLayer<BadgeLayer>(selectedLayer.id, { accentColor: e.target.value })
+                          }
+                          className="w-5 h-5 bg-transparent cursor-pointer"
+                        />
+                      </label>
+                      <label className="flex items-center justify-between bg-[var(--st-elev)] border border-[var(--st-border)] px-2.5 py-1.5 rounded-lg cursor-pointer">
+                        <span className="text-[10.5px] text-[var(--st-text-muted)]">Text</span>
+                        <input
+                          type="color"
+                          value={selectedLayer.textColor}
+                          onChange={(e) =>
+                            updateLayer<BadgeLayer>(selectedLayer.id, { textColor: e.target.value })
+                          }
+                          className="w-5 h-5 bg-transparent cursor-pointer"
+                        />
+                      </label>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* ==================== STICKERS / BOUTIQUE SEALS ==================== */}
+            {activeTab === 'stickers' && (
+              <div className="space-y-4">
+                <div>
+                  <SectionLabel>{lang === 'bn' ? 'প্রিমিয়াম স্টিকার ও সিল' : 'Boutique Stickers'}</SectionLabel>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {STICKER_CATALOG.map((stk) => (
+                      <button
+                        key={stk.id}
+                        type="button"
+                        onClick={() => handleAddSticker(stk.id)}
+                        className="p-2 rounded-xl bg-[var(--st-elev)] border border-[var(--st-border)] hover:border-[#C8A355]/70 flex flex-col items-center gap-1 cursor-pointer transition-colors"
+                      >
+                        <div className="h-9 flex items-center justify-center">
+                          <StickerThumbGlyph
+                            kind={stk.id}
+                            color={stk.defaultColor}
+                            accent={stk.defaultAccent}
+                          />
+                        </div>
+                        <span className="text-[9.5px] text-[var(--st-text-soft)] font-medium truncate w-full text-center">
+                          {lang === 'bn' ? stk.labelBn : stk.labelEn}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {selectedLayer?.type === 'sticker' && (
+                  <div className="pt-3 border-t border-[var(--st-border)] space-y-3">
+                    <SectionLabel>{lang === 'bn' ? 'সিলেক্টেড স্টিকার কন্ট্রোল' : 'Edit Selected Sticker'}</SectionLabel>
+                    {selectedLayer.kind !== 'crescent-star' &&
+                      selectedLayer.kind !== 'botanical-leaf' &&
+                      selectedLayer.kind !== 'five-star' && (
+                        <div>
+                          <div className="text-[10.5px] text-[var(--st-text-muted)] mb-1">
+                            {lang === 'bn' ? 'স্টিকার লেখা' : 'Sticker Text'}
+                          </div>
+                          <input
+                            type="text"
+                            value={selectedLayer.text}
+                            onChange={(e) =>
+                              updateLayer<StickerLayer>(selectedLayer.id, { text: e.target.value })
+                            }
+                            className="w-full h-9 px-2.5 rounded-lg bg-[var(--st-elev)] border border-[var(--st-border)] text-xs text-[var(--st-text)] focus:outline-none focus:border-[#C8A355]"
+                          />
+                        </div>
+                      )}
+
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <label className="flex items-center justify-between px-2.5 py-2 rounded-lg bg-[var(--st-elev)] border border-[var(--st-border)] text-[11px] cursor-pointer">
+                        <span className="text-[var(--st-text-soft)]">{lang === 'bn' ? 'মূল রং' : 'Color'}</span>
+                        <input
+                          type="color"
+                          value={selectedLayer.color}
+                          onChange={(e) =>
+                            updateLayer<StickerLayer>(selectedLayer.id, { color: e.target.value })
+                          }
+                          className="w-6 h-5 bg-transparent cursor-pointer"
+                        />
+                      </label>
+                      <label className="flex items-center justify-between px-2.5 py-2 rounded-lg bg-[var(--st-elev)] border border-[var(--st-border)] text-[11px] cursor-pointer">
+                        <span className="text-[var(--st-text-soft)]">{lang === 'bn' ? 'অ্যাকসেন্ট' : 'Accent'}</span>
+                        <input
+                          type="color"
+                          value={selectedLayer.accentColor}
+                          onChange={(e) =>
+                            updateLayer<StickerLayer>(selectedLayer.id, { accentColor: e.target.value })
+                          }
+                          className="w-6 h-5 bg-transparent cursor-pointer"
+                        />
+                      </label>
+                    </div>
+
+                    <StudioSlider
+                      label={lang === 'bn' ? 'সাইজ' : 'Size'}
+                      value={Math.round(selectedLayer.widthFrac * 100)}
+                      min={6}
+                      max={55}
+                      suffix="%"
+                      onChange={(v) =>
+                        updateLayer<StickerLayer>(selectedLayer.id, { widthFrac: v / 100 })
+                      }
+                    />
+                    <StudioSlider
+                      label={lang === 'bn' ? 'ঘোরানো (Rotation)' : 'Rotation'}
+                      value={Math.round(selectedLayer.rotation)}
+                      min={-180}
+                      max={180}
+                      suffix="°"
+                      onChange={(v) =>
+                        updateLayer<StickerLayer>(selectedLayer.id, { rotation: v })
+                      }
+                    />
+                    <StudioSlider
+                      label={lang === 'bn' ? 'স্ট্রোক' : 'Stroke'}
+                      value={selectedLayer.strokeWidth || 0}
+                      min={0}
+                      max={14}
+                      suffix="px"
+                      onChange={(v) =>
+                        updateLayer<StickerLayer>(selectedLayer.id, { strokeWidth: v })
+                      }
+                    />
+
+                    <label className="flex items-center justify-between py-1 cursor-pointer">
+                      <span className="text-[var(--st-text-soft)]">
+                        {lang === 'bn' ? 'ড্রপ শ্যাডো' : 'Drop Shadow'}
+                      </span>
+                      <input
+                        type="checkbox"
+                        checked={selectedLayer.shadowEnabled}
+                        onChange={(e) =>
+                          updateLayer<StickerLayer>(
+                            selectedLayer.id,
+                            { shadowEnabled: e.target.checked },
+                            true,
+                          )
+                        }
+                        className="w-4 h-4 accent-[#166241]"
+                      />
+                    </label>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* ==================== ELEMENTS / LOGOS / SHAPES ==================== */}
+            {activeTab === 'add' && (
+              <div className="space-y-4">
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    className="h-14 rounded-lg bg-[var(--st-elev)] hover:border-[#C8A355]/60 border border-[var(--st-border)] flex flex-col items-center justify-center gap-1 cursor-pointer transition-colors"
+                  >
+                    <ImagePlus className="w-4 h-4 text-[#C8A355]" />
+                    <span className="text-[11px] font-medium text-[var(--st-text)]">
+                      {lang === 'bn' ? 'ছবি আপলোড' : 'Upload Photo'}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleAddText()}
+                    className="h-14 rounded-lg bg-[var(--st-elev)] hover:border-[#C8A355]/60 border border-[var(--st-border)] flex flex-col items-center justify-center gap-1 cursor-pointer transition-colors"
+                  >
+                    <Type className="w-4 h-4 text-[var(--st-text)]" />
+                    <span className="text-[11px] font-medium text-[var(--st-text)]">
+                      {lang === 'bn' ? 'নতুন টেক্সট' : 'Add Text'}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleAddBadge('emerald-pill')}
+                    className="h-14 rounded-lg bg-[var(--st-elev)] hover:border-[#C8A355]/60 border border-[var(--st-border)] flex flex-col items-center justify-center gap-1 cursor-pointer transition-colors"
+                  >
+                    <Tag className="w-4 h-4 text-[#C8A355]" />
+                    <span className="text-[11px] font-medium text-[var(--st-text)]">
+                      {lang === 'bn' ? 'প্রাইস ব্যাজ' : 'Price Badge'}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('stickers')}
+                    className="h-14 rounded-lg bg-[var(--st-elev)] hover:border-[#C8A355]/60 border border-[var(--st-border)] flex flex-col items-center justify-center gap-1 cursor-pointer transition-colors"
+                  >
+                    <Sparkles className="w-4 h-4 text-[#C8A355]" />
+                    <span className="text-[11px] font-medium text-[var(--st-text)]">
+                      {lang === 'bn' ? 'স্টিকার ও সিল' : 'Stickers'}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => customLogoInputRef.current?.click()}
+                    className="col-span-2 h-11 rounded-lg bg-[var(--st-elev)] hover:border-[#C8A355]/60 border border-[var(--st-border)] flex items-center justify-center gap-2 cursor-pointer transition-colors"
+                  >
+                    <Upload className="w-4 h-4 text-[var(--st-text-muted)]" />
+                    <span className="text-[11px] font-medium text-[var(--st-text)]">
+                      {lang === 'bn' ? 'কাস্টম লোগো আপলোড' : 'Upload Custom Logo'}
+                    </span>
+                  </button>
+                </div>
+
+                <div className="pt-3 border-t border-[var(--st-border)]">
+                  <SectionLabel>{lang === 'bn' ? 'SheVeils লোগো' : 'Brand Logos'}</SectionLabel>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleAddLogo('dark')}
+                      className="h-12 rounded-lg bg-[#F8F4EA] border border-white/10 flex items-center justify-center px-3 cursor-pointer hover:opacity-90"
+                    >
+                      <img
+                        src="/assets/catalog/sheveils-logo-dark.png"
+                        alt="SheVeils Dark Logo"
+                        className="h-6 object-contain"
+                      />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleAddLogo('light')}
+                      className="h-12 rounded-lg bg-[#0D3F2A] border border-[var(--st-border-strong)] flex items-center justify-center px-3 cursor-pointer hover:opacity-90"
+                    >
+                      <img
+                        src="/assets/catalog/sheveils-logo-light.png"
+                        alt="SheVeils Light Logo"
+                        className="h-6 object-contain"
+                      />
+                    </button>
+                  </div>
+                </div>
+
+                <div className="pt-3 border-t border-[var(--st-border)]">
+                  <SectionLabel>{lang === 'bn' ? 'শেপ ও ডেকোরেশন' : 'Shapes & Accents'}</SectionLabel>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {SHAPE_OPTIONS.map((s) => (
+                      <button
+                        key={s.id}
+                        type="button"
+                        onClick={() => handleAddShape(s.id)}
+                        className="h-9 px-3 rounded-lg bg-[var(--st-elev)] hover:bg-[var(--st-elev-hover)] border border-[var(--st-border)] text-[var(--st-text-soft)] font-medium text-[11px] text-left cursor-pointer"
+                      >
+                        + {lang === 'bn' ? s.bn : s.en}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* ==================== ERASER BRUSH ==================== */}
+            {activeTab === 'eraser' && (
+              <div className="space-y-4">
+                {selectedLayer?.type !== 'image' ? (
+                  <p className="text-center text-[var(--st-text-muted)] py-8">
+                    {lang === 'bn'
+                      ? 'ইরেজার ব্যবহার করতে প্রথমে একটি ছবি লেয়ার সিলেক্ট করুন'
+                      : 'Select an image layer to use the eraser brush'}
+                  </p>
+                ) : (
+                  <>
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMagnifier((prev) => ({ ...prev, enabled: false }));
+                          setBrushMode('erase');
+                        }}
+                        className={`h-10 rounded-lg font-medium flex items-center justify-center gap-1.5 cursor-pointer border ${
+                          brushMode === 'erase'
+                            ? 'bg-[#B84242] border-[#B84242] text-white'
+                            : 'bg-[var(--st-elev)] border-[var(--st-border)] text-[var(--st-text-muted)]'
+                        }`}
+                      >
+                        <Eraser className="w-4 h-4" />
+                        <span>{lang === 'bn' ? 'মুছুন' : 'Erase'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMagnifier((prev) => ({ ...prev, enabled: false }));
+                          setBrushMode('restore');
+                        }}
+                        className={`h-10 rounded-lg font-medium flex items-center justify-center gap-1.5 cursor-pointer border ${
+                          brushMode === 'restore'
+                            ? 'bg-[#166241] border-[#166241] text-white'
+                            : 'bg-[var(--st-elev)] border-[var(--st-border)] text-[var(--st-text-muted)]'
+                        }`}
+                      >
+                        <Paintbrush className="w-4 h-4" />
+                        <span>{lang === 'bn' ? 'ফিরিয়ে আনুন' : 'Restore'}</span>
+                      </button>
+                    </div>
+                    <div className="space-y-3">
+                      <StudioSlider
+                        label={lang === 'bn' ? 'ব্রাশ সাইজ' : 'Brush Size'}
+                        value={brushSize}
+                        min={8}
+                        max={160}
+                        suffix="px"
+                        onChange={setBrushSize}
+                      />
+                      <StudioSlider
+                        label={lang === 'bn' ? 'সফটনেস' : 'Softness'}
+                        value={brushSoftness}
+                        min={0}
+                        max={95}
+                        suffix="%"
+                        onChange={setBrushSoftness}
+                      />
+                      <StudioSlider
+                        label={lang === 'bn' ? 'শক্তি (Opacity)' : 'Opacity'}
+                        value={brushOpacity}
+                        min={10}
+                        max={100}
+                        suffix="%"
+                        onChange={setBrushOpacity}
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        liveMaskCanvasRef.current = null;
+                        liveMaskLayerIdRef.current = null;
+                        updateLayer<ImageLayer>(selectedLayer.id, { maskDataUrl: null }, true);
+                        showToast(lang === 'bn' ? 'ইরেজার মাস্ক রিসেট হয়েছে' : 'Mask reset');
+                      }}
+                      className="w-full h-9 rounded-lg bg-[var(--st-elev)] hover:bg-[var(--st-elev-hover)] border border-[var(--st-border)] text-[var(--st-text-soft)] font-medium cursor-pointer"
+                    >
+                      {lang === 'bn' ? 'সম্পূর্ণ ছবি ফিরিয়ে আনুন' : 'Reset Mask'}
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
+
+            {/* ==================== RAZOR-SHARP MAGNIFIER LOUPE ==================== */}
+            {activeTab === 'magnifier' && (
+              <div className="space-y-4">
+                <div className="p-3 rounded-xl bg-[var(--st-elev)] border border-[var(--st-border)] space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-medium text-[var(--st-text)]">
+                      {lang === 'bn' ? 'ক্রিস্প ডিটেল লুপ' : 'HD Detail Loupe'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setMagnifier((prev) => ({ ...prev, enabled: !prev.enabled }))}
+                      className={`px-3 py-1 rounded-md text-[11px] font-semibold cursor-pointer ${
+                        magnifier.enabled
+                          ? 'bg-[#C8A355] text-[#141619]'
+                          : 'bg-[var(--st-elev)] text-[var(--st-text-muted)]'
+                      }`}
+                    >
+                      {magnifier.enabled
+                        ? lang === 'bn'
+                          ? 'চালু'
+                          : 'ON'
+                        : lang === 'bn'
+                          ? 'বন্ধ'
+                          : 'OFF'}
+                    </button>
+                  </div>
+                  <p className="text-[11px] text-[var(--st-text-muted)] leading-relaxed">
+                    {lang === 'bn'
+                      ? 'রিয়েল-টাইম ভেক্টর জুম — লেন্সটি ড্র্যাগ করে যেকোনো অংশ একদম শার্পভাবে বড় করুন।'
+                      : 'Real-time razor-sharp zoom — drag the lens over any detail.'}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab(selectedLayer?.type === 'image' ? 'image' : 'templates')}
+                    className="w-full h-8 rounded-lg bg-[#166241] hover:bg-[#1C754E] text-white text-[11px] font-medium cursor-pointer"
+                  >
+                    {lang === 'bn' ? 'এডিটিংয়ে ফিরুন (Done)' : 'Done Positioning'}
+                  </button>
+                </div>
+
+                {/* 6 Premium Loupe Styles */}
+                <div>
+                  <SectionLabel>{lang === 'bn' ? 'লুপ স্টাইল (৬টি প্রিমিয়াম)' : 'Loupe Style'}</SectionLabel>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {MAGNIFIER_STYLES.map((st) => {
+                      const activeStyle: MagnifierStyle =
+                        magnifier.style ||
+                        (magnifier.shape === 'rounded'
+                          ? 'rounded-card'
+                          : magnifier.bezel === 'silver'
+                            ? 'round-silver'
+                            : magnifier.bezel === 'dark'
+                              ? 'dark-glass'
+                              : 'gold-ring');
+                      const active = activeStyle === st.id;
+                      return (
+                        <button
+                          key={st.id}
+                          type="button"
+                          onClick={() =>
+                            setMagnifier((prev) => ({
+                              ...prev,
+                              style: st.id,
+                              shape: st.id === 'rounded-card' ? 'rounded' : 'circle',
+                              bezel:
+                                st.id === 'round-silver'
+                                  ? 'silver'
+                                  : st.id === 'dark-glass'
+                                    ? 'dark'
+                                    : 'gold',
+                            }))
+                          }
+                          className={`p-2 rounded-lg border flex items-center gap-2 cursor-pointer transition-colors ${
+                            active
+                              ? 'bg-[var(--st-gold-soft)] border-[#C8A355] text-[var(--st-text)]'
+                              : 'bg-[var(--st-elev)] border-[var(--st-border)] text-[var(--st-text-muted)] hover:border-[var(--st-border-strong)]'
+                          }`}
+                        >
+                          <span
+                            className={`w-6 h-6 shrink-0 border border-white/20 ${
+                              st.id === 'rounded-card' ? 'rounded-md' : 'rounded-full'
+                            }`}
+                            style={{ background: st.swatch }}
+                          />
+                          <span className="text-[10.5px] font-medium truncate">
+                            {lang === 'bn' ? st.labelBn : st.labelEn}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="space-y-2 border-t border-[var(--st-border)] pt-3">
+                  <label className="flex items-center justify-between py-0.5 cursor-pointer">
+                    <span className="text-[var(--st-text-soft)]">
+                      {lang === 'bn' ? 'এক্সপোর্টেও লেন্স যুক্ত রাখুন' : 'Include in HD export'}
+                    </span>
+                    <input
+                      type="checkbox"
+                      checked={magnifier.bakeToExport}
+                      onChange={(e) =>
+                        setMagnifier((prev) => ({ ...prev, bakeToExport: e.target.checked }))
+                      }
+                      className="w-4 h-4 accent-[#166241]"
+                    />
+                  </label>
+                  <label className="flex items-center justify-between py-0.5 cursor-pointer">
+                    <span className="text-[var(--st-text-soft)]">
+                      {lang === 'bn' ? 'মেটালিক হ্যান্ডেল দেখান' : 'Show Handle'}
+                    </span>
+                    <input
+                      type="checkbox"
+                      checked={magnifier.showHandle ?? true}
+                      onChange={(e) =>
+                        setMagnifier((prev) => ({ ...prev, showHandle: e.target.checked }))
+                      }
+                      className="w-4 h-4 accent-[#166241]"
+                    />
+                  </label>
+                  <label className="flex items-center justify-between py-0.5 cursor-pointer">
+                    <span className="text-[var(--st-text-soft)]">
+                      {lang === 'bn' ? 'জুম ব্যাজ (যেমন 2.8×)' : 'Show Zoom Badge'}
+                    </span>
+                    <input
+                      type="checkbox"
+                      checked={magnifier.showZoomTag ?? true}
+                      onChange={(e) =>
+                        setMagnifier((prev) => ({ ...prev, showZoomTag: e.target.checked }))
+                      }
+                      className="w-4 h-4 accent-[#166241]"
+                    />
+                  </label>
+                </div>
+
+                <div className="space-y-3">
+                  <StudioSlider
+                    label={lang === 'bn' ? 'জুম পাওয়ার' : 'Zoom Power'}
+                    value={Number(magnifier.zoom.toFixed(1))}
+                    min={1.4}
+                    max={5}
+                    step={0.1}
+                    suffix="×"
+                    onChange={(v) => setMagnifier((prev) => ({ ...prev, zoom: v }))}
+                  />
+                  <StudioSlider
+                    label={lang === 'bn' ? 'লেন্সের সাইজ' : 'Lens Size'}
+                    value={Math.round(magnifier.sizeFrac * 100)}
+                    min={9}
+                    max={28}
+                    suffix="%"
+                    onChange={(v) => setMagnifier((prev) => ({ ...prev, sizeFrac: v / 100 }))}
+                  />
+                </div>
+
+                <div className="pt-3 border-t border-[var(--st-border)] space-y-2.5">
+                  <SectionLabel
+                    action={
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setMagnifier((prev) => ({ ...prev, srcOffsetX: 0, srcOffsetY: 0 }))
+                        }
+                        className="text-[10.5px] text-[#C8A355] hover:underline cursor-pointer"
+                      >
+                        {lang === 'bn' ? 'রিসেট' : 'Reset'}
+                      </button>
+                    }
+                  >
+                    {lang === 'bn' ? 'কলআউট টার্গেট অফসেট' : 'Callout Target Offset'}
+                  </SectionLabel>
+                  <StudioSlider
+                    label="X"
+                    value={Math.round(magnifier.srcOffsetX * 100)}
+                    min={-35}
+                    max={35}
+                    onChange={(v) => setMagnifier((prev) => ({ ...prev, srcOffsetX: v / 100 }))}
+                  />
+                  <StudioSlider
+                    label="Y"
+                    value={Math.round(magnifier.srcOffsetY * 100)}
+                    min={-35}
+                    max={35}
+                    onChange={(v) => setMagnifier((prev) => ({ ...prev, srcOffsetY: v / 100 }))}
+                  />
+                </div>
+              </div>
+            )}
+
+            {/* ==================== ARRANGE / POSITION / SHAPE ==================== */}
+            {activeTab === 'position' && (
+              <div className="space-y-4">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-medium text-[var(--st-text-muted)]">
+                    {lang === 'bn' ? 'নাজ স্টেপ' : 'Nudge Step'}
+                  </span>
+                  <div className="flex gap-1">
+                    {([1, 5, 15] as const).map((s) => (
+                      <button
+                        key={s}
+                        type="button"
+                        onClick={() => setNudgeStepPx(s)}
+                        className={`px-2.5 py-1 rounded-md text-[10.5px] font-medium tabular-nums cursor-pointer ${
+                          nudgeStepPx === s
+                            ? 'bg-[#C8A355] text-[#141619]'
+                            : 'bg-[var(--st-elev)] text-[var(--st-text-muted)]'
+                        }`}
+                      >
+                        {s}px
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Precision D-Pad */}
+                <div className="grid grid-cols-3 gap-1.5 max-w-[186px] mx-auto">
+                  <div />
+                  <button
+                    type="button"
+                    onClick={() => handleNudge(0, -nudgeStepPx)}
+                    className="h-10 rounded-lg bg-[var(--st-elev)] hover:bg-[var(--st-elev-hover)] border border-[var(--st-border)] flex items-center justify-center cursor-pointer"
+                  >
+                    <ArrowUp className="w-4 h-4" />
+                  </button>
+                  <div />
+                  <button
+                    type="button"
+                    onClick={() => handleNudge(-nudgeStepPx, 0)}
+                    className="h-10 rounded-lg bg-[var(--st-elev)] hover:bg-[var(--st-elev-hover)] border border-[var(--st-border)] flex items-center justify-center cursor-pointer"
+                  >
+                    <ArrowLeft className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleAlign('cx')}
+                    className="h-10 rounded-lg bg-[var(--st-emerald-soft)] border border-[#166241]/60 text-emerald-200 text-[10px] font-semibold cursor-pointer"
+                  >
+                    MID
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleNudge(nudgeStepPx, 0)}
+                    className="h-10 rounded-lg bg-[var(--st-elev)] hover:bg-[var(--st-elev-hover)] border border-[var(--st-border)] flex items-center justify-center cursor-pointer"
+                  >
+                    <ArrowRight className="w-4 h-4" />
+                  </button>
+                  <div />
+                  <button
+                    type="button"
+                    onClick={() => handleNudge(0, nudgeStepPx)}
+                    className="h-10 rounded-lg bg-[var(--st-elev)] hover:bg-[var(--st-elev-hover)] border border-[var(--st-border)] flex items-center justify-center cursor-pointer"
+                  >
+                    <ArrowDown className="w-4 h-4" />
+                  </button>
+                  <div />
+                </div>
+
+                {selectedLayer && (
+                  <>
+                    <div className="grid grid-cols-6 gap-1">
+                      <button type="button" onClick={() => handleAlign('left')} title="Left" className="h-8 rounded-lg bg-[var(--st-elev)] hover:bg-[var(--st-elev-hover)] flex items-center justify-center cursor-pointer"><AlignLeft className="w-3.5 h-3.5" /></button>
+                      <button type="button" onClick={() => handleAlign('cx')} title="Center X" className="h-8 rounded-lg bg-[var(--st-elev)] hover:bg-[var(--st-elev-hover)] flex items-center justify-center cursor-pointer"><AlignCenterHorizontal className="w-3.5 h-3.5" /></button>
+                      <button type="button" onClick={() => handleAlign('right')} title="Right" className="h-8 rounded-lg bg-[var(--st-elev)] hover:bg-[var(--st-elev-hover)] flex items-center justify-center cursor-pointer"><AlignRight className="w-3.5 h-3.5" /></button>
+                      <button type="button" onClick={() => handleAlign('top')} title="Top" className="h-8 rounded-lg bg-[var(--st-elev)] hover:bg-[var(--st-elev-hover)] text-[10px] font-semibold cursor-pointer">T</button>
+                      <button type="button" onClick={() => handleAlign('cy')} title="Middle Y" className="h-8 rounded-lg bg-[var(--st-elev)] hover:bg-[var(--st-elev-hover)] flex items-center justify-center cursor-pointer"><AlignCenterVertical className="w-3.5 h-3.5" /></button>
+                      <button type="button" onClick={() => handleAlign('bottom')} title="Bottom" className="h-8 rounded-lg bg-[var(--st-elev)] hover:bg-[var(--st-elev-hover)] text-[10px] font-semibold cursor-pointer">B</button>
+                    </div>
+
+                    <div className="space-y-3 pt-2 border-t border-[var(--st-border)]">
+                      <StudioSlider
+                        label={lang === 'bn' ? 'সাইজ (Scale)' : 'Scale'}
+                        value={Math.round(selectedLayer.scale * 100)}
+                        min={20}
+                        max={280}
+                        suffix="%"
+                        onChange={(v) => updateLayer(selectedLayer.id, { scale: v / 100 })}
+                      />
+                      <StudioSlider
+                        label={lang === 'bn' ? 'ঘোরান (Rotate)' : 'Rotate'}
+                        value={selectedLayer.rotation}
+                        min={-180}
+                        max={180}
+                        suffix="°"
+                        onChange={(v) => updateLayer(selectedLayer.id, { rotation: v })}
+                      />
+                      <StudioSlider
+                        label={lang === 'bn' ? 'অপাসিটি' : 'Opacity'}
+                        value={Math.round(selectedLayer.opacity * 100)}
+                        min={10}
+                        max={100}
+                        suffix="%"
+                        onChange={(v) => updateLayer(selectedLayer.id, { opacity: v / 100 })}
+                      />
+                    </div>
+
+                    {selectedLayer.type === 'shape' && (
+                      <div className="space-y-3 pt-3 border-t border-[var(--st-border)]">
+                        <div className="grid grid-cols-2 gap-2">
+                          <label className="flex items-center justify-between bg-[var(--st-elev)] border border-[var(--st-border)] px-2.5 py-1.5 rounded-lg cursor-pointer">
+                            <span className="text-[11px] text-[var(--st-text-muted)]">{lang === 'bn' ? 'ভিতর' : 'Fill'}</span>
+                            <input
+                              type="color"
+                              value={selectedLayer.fillColor === 'transparent' ? '#ffffff' : selectedLayer.fillColor.slice(0, 7)}
+                              onChange={(e) =>
+                                updateLayer<ShapeLayer>(selectedLayer.id, { fillColor: e.target.value })
+                              }
+                              className="w-6 h-5 bg-transparent cursor-pointer"
+                            />
+                          </label>
+                          <label className="flex items-center justify-between bg-[var(--st-elev)] border border-[var(--st-border)] px-2.5 py-1.5 rounded-lg cursor-pointer">
+                            <span className="text-[11px] text-[var(--st-text-muted)]">{lang === 'bn' ? 'বর্ডার' : 'Stroke'}</span>
+                            <input
+                              type="color"
+                              value={selectedLayer.strokeColor}
+                              onChange={(e) =>
+                                updateLayer<ShapeLayer>(selectedLayer.id, { strokeColor: e.target.value })
+                              }
+                              className="w-6 h-5 bg-transparent cursor-pointer"
+                            />
+                          </label>
+                        </div>
+                        <StudioSlider
+                          label={lang === 'bn' ? 'বর্ডার পুরুত্ব' : 'Stroke Width'}
+                          value={selectedLayer.strokeWidth}
+                          min={0}
+                          max={20}
+                          suffix="px"
+                          onChange={(v) => updateLayer<ShapeLayer>(selectedLayer.id, { strokeWidth: v })}
+                        />
+                        <StudioSlider
+                          label={lang === 'bn' ? 'কর্নার রাউন্ড' : 'Corner Radius'}
+                          value={selectedLayer.cornerRadius}
+                          min={0}
+                          max={120}
+                          suffix="px"
+                          onChange={(v) => updateLayer<ShapeLayer>(selectedLayer.id, { cornerRadius: v })}
+                        />
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-2 gap-2 pt-2">
+                      <button
+                        type="button"
+                        onClick={handleDuplicateSelected}
+                        className="h-9 rounded-lg bg-[var(--st-elev)] hover:bg-[var(--st-elev-hover)] border border-[var(--st-border)] font-medium flex items-center justify-center gap-1.5 cursor-pointer"
+                      >
+                        <Copy className="w-3.5 h-3.5" />
+                        <span>{lang === 'bn' ? 'কপি' : 'Duplicate'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteLayer(selectedLayer.id)}
+                        className="h-9 rounded-lg bg-[#B84242]/18 hover:bg-[#B84242]/30 border border-[#B84242]/40 text-[var(--st-danger)] font-medium flex items-center justify-center gap-1.5 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>{lang === 'bn' ? 'মুছুন' : 'Delete'}</span>
+                      </button>
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
+
+            {/* ==================== LAYERS STACK ==================== */}
+            {activeTab === 'layers' && (
+              <div className="space-y-1.5">
+                {doc.layers.length === 0 ? (
+                  <p className="text-center text-[var(--st-text-muted)] py-8">
+                    {lang === 'bn' ? 'কোনো লেয়ার নেই' : 'No layers yet'}
+                  </p>
+                ) : (
+                  [...doc.layers].reverse().map((layer) => {
+                    const active = layer.id === selectedId;
+                    const TypeIcon =
+                      layer.type === 'image'
+                        ? ImageIcon
+                        : layer.type === 'text'
+                          ? Type
+                          : layer.type === 'badge'
+                            ? Tag
+                            : layer.type === 'shape'
+                              ? Shapes
+                              : layer.type === 'sticker'
+                                ? Sparkles
+                                : LayoutTemplate;
+                    return (
+                      <div
+                        key={layer.id}
+                        onClick={() => setSelectedId(layer.id)}
+                        className={`px-2.5 py-2 rounded-lg border flex items-center gap-2 cursor-pointer transition-colors ${
+                          active
+                            ? 'bg-[var(--st-emerald-soft)] border-[#C8A355]/65 text-[var(--st-text)]'
+                            : 'bg-[var(--st-elev)] border-[var(--st-border)] text-[var(--st-text-soft)] hover:border-[var(--st-border-strong)]'
+                        }`}
+                      >
+                        <TypeIcon className={`w-3.5 h-3.5 shrink-0 ${active ? 'text-[#C8A355]' : 'text-[var(--st-text-muted)]'}`} />
+                        <div className="flex-1 min-w-0">
+                          <div className="font-medium truncate text-[11.5px]">
+                            {layer.name || layer.type}
+                          </div>
+                          <div className="text-[9.5px] text-[var(--st-text-muted)] capitalize">{layer.type}</div>
+                        </div>
+                        <button type="button" title="Bring to front" onClick={(e) => { e.stopPropagation(); handleMoveLayerOrder(layer.id, 'front'); }} className="p-1 hover:bg-[var(--st-elev-hover)] rounded cursor-pointer"><ArrowUpToLine className="w-3 h-3" /></button>
+                        <button type="button" title="Send to back" onClick={(e) => { e.stopPropagation(); handleMoveLayerOrder(layer.id, 'back'); }} className="p-1 hover:bg-[var(--st-elev-hover)] rounded cursor-pointer"><ArrowDownToLine className="w-3 h-3" /></button>
+                        <button type="button" onClick={(e) => { e.stopPropagation(); updateLayer(layer.id, { visible: !layer.visible }); }} className="p-1 hover:bg-[var(--st-elev-hover)] rounded cursor-pointer">
+                          {layer.visible ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5 opacity-40" />}
+                        </button>
+                        <button type="button" onClick={(e) => { e.stopPropagation(); updateLayer(layer.id, { locked: !layer.locked }); }} className="p-1 hover:bg-[var(--st-elev-hover)] rounded cursor-pointer">
+                          {layer.locked ? <Lock className="w-3.5 h-3.5 text-[#C8A355]" /> : <Unlock className="w-3.5 h-3.5 opacity-45" />}
+                        </button>
+                        <button type="button" onClick={(e) => { e.stopPropagation(); handleDeleteLayer(layer.id); }} className="p-1 hover:bg-[#B84242]/25 text-[var(--st-danger)] rounded cursor-pointer">
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            )}
+
+            {/* ==================== AI LABEL REMOVER ==================== */}
+            {activeTab === 'ai-clean' && (
+              <div className="space-y-4">
+                <div className="p-3 rounded-xl bg-[var(--st-elev)] border border-[var(--st-border)] space-y-1.5">
+                  <div className="flex items-center gap-1.5 font-semibold text-[var(--st-gold)]">
+                    <ShieldCheck className="w-4 h-4 text-[#C8A355]" />
+                    <span>{lang === 'bn' ? 'AI লেবেল সরান (লসলেস)' : 'Lossless Metadata Cleaner'}</span>
+                  </div>
+                  <p className="text-[11px] text-[var(--st-text-muted)] leading-relaxed">
+                    {lang === 'bn'
+                      ? 'লুকানো C2PA, প্রম্পট, মডেলের নাম ও মেটাডেটা কোনো পিক্সেল পরিবর্তন ছাড়াই সরিয়ে নিন।'
+                      : 'Remove hidden C2PA credentials, prompts, and model tags without re-encoding pixels.'}
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => aiInputRef.current?.click()}
+                  className="w-full h-18 rounded-xl border border-dashed border-white/20 hover:border-[#C8A355] bg-[var(--st-elev)]/60 flex flex-col items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                >
+                  <Upload className="w-4 h-4 text-[#C8A355]" />
+                  <span className="font-medium text-[var(--st-text-soft)] text-[11.5px]">
+                    {lang === 'bn' ? 'PNG · JPEG · WebP ছবি বেছে নিন' : 'Select PNG · JPEG · WebP'}
+                  </span>
+                </button>
+
+                {aiBusy && (
+                  <div className="py-3 flex items-center justify-center gap-2 text-[var(--st-text-muted)]">
+                    <Loader2 className="w-4 h-4 animate-spin text-[#C8A355]" />
+                    <span>{lang === 'bn' ? 'স্ক্যান ও ক্লিন হচ্ছে...' : 'Scanning & cleaning...'}</span>
+                  </div>
+                )}
+
+                {aiError && (
+                  <div className="p-2.5 rounded-lg bg-[#B84242]/18 border border-[#B84242]/40 text-[var(--st-danger)]">
+                    {aiError}
+                  </div>
+                )}
+
+                {aiResult && (() => {
+                  const tagLabels = Array.from(
+                    new Set([
+                      ...aiResult.detectedTags.map((t) => t.label),
+                      ...aiResult.removedChunks,
+                    ]),
+                  );
+                  const totalRemoved = aiResult.removedChunks.length;
+                  return (
+                    <div className="p-3 rounded-xl bg-[var(--st-elev)] border border-[var(--st-border)] space-y-3">
+                      {aiPreviewUrl && (
+                        <div className="flex items-center gap-2.5">
+                          <img
+                            src={aiPreviewUrl}
+                            alt="Preview"
+                            className="w-12 h-12 rounded-lg object-cover bg-black/40"
+                          />
+                          <div className="min-w-0 flex-1">
+                            <div className="font-medium text-[var(--st-text)] truncate">
+                              {aiFile?.name || 'image'}
+                            </div>
+                            <div className="text-[11px] text-[var(--st-text-muted)] tabular-nums">
+                              {formatBytesCompact(aiResult.originalBytes)} →{' '}
+                              {formatBytesCompact(aiResult.cleanBytes)}
+                            </div>
+                          </div>
+                        </div>
+                      )}
+
+                      <div className="flex items-center gap-1.5 text-emerald-300 font-medium text-[11.5px]">
+                        <CheckCircle2 className="w-4 h-4 shrink-0" />
+                        <span>
+                          {totalRemoved > 0
+                            ? lang === 'bn'
+                              ? `${totalRemoved}টি মেটাডেটা/AI ট্যাগ সরানো হয়েছে`
+                              : `Removed ${totalRemoved} tag(s)`
+                            : lang === 'bn'
+                              ? 'কোনো লুকানো AI/মেটাডেটা ট্যাগ পাওয়া যায়নি'
+                              : 'No hidden AI/metadata tags found'}
+                        </span>
+                      </div>
+
+                      {tagLabels.length > 0 && (
+                        <div className="text-[10.5px] text-[var(--st-text-muted)] max-h-20 overflow-y-auto leading-relaxed">
+                          {tagLabels.join(' · ')}
+                        </div>
+                      )}
+
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => void handleDownloadAiClean()}
+                          className="h-9 rounded-lg bg-[#166241] hover:bg-[#1C754E] text-white font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          <span>{lang === 'bn' ? 'ডাউনলোড' : 'Download'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleUseAiCleanInStudio()}
+                          className="h-9 rounded-lg bg-[var(--st-elev)] hover:bg-[var(--st-elev-hover)] text-[var(--st-text)] font-medium cursor-pointer"
+                        >
+                          {lang === 'bn' ? 'স্টুডিওতে আনুন' : 'Add Layer'}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })()}
+              </div>
+            )}
+          </div>
+          </aside>
+        )}
+
+        {/* ==================== PIXELLAB 2-TIER COMPACT BOTTOM DOCK ==================== */}
+        <footer
+          className="shrink-0 bg-[var(--st-surface)] border-t border-[var(--st-border-strong)] z-30"
+          onClick={(e) => e.stopPropagation()}
+        >
+          {/* Tier 1: Sub-Tool Horizontal Icon Strip (~68px tall, EXACTLY like PixelLab!) */}
+          <div className="h-[68px] border-b border-[var(--st-border)] flex items-center gap-1.5 px-2 overflow-x-auto no-scrollbar">
+            {pixTab === 'templates' && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setShowDraftsModal(true)}
+                  className="shrink-0 w-[62px] h-[54px] rounded-xl hover:bg-[var(--st-elev)] flex flex-col items-center justify-center gap-1 text-[9.5px] font-medium text-[var(--st-text-soft)] cursor-pointer border border-transparent"
+                >
+                  <FolderOpen className="w-5 h-5 text-[var(--st-text-muted)]" />
+                  <span className="truncate max-w-full">{lang === 'bn' ? 'প্রজেক্ট' : 'projects'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleResetBlank('pure-white')}
+                  title={lang === 'bn' ? 'খালি সাদা ক্যানভাস' : 'Blank White'}
+                  className="shrink-0 w-[56px] h-[54px] rounded-lg border border-[var(--st-border-strong)] hover:border-[#2D70E8] bg-white text-neutral-800 flex flex-col items-center justify-center gap-0.5 text-[9px] font-medium cursor-pointer"
+                >
+                  <FilePlus2 className="w-4 h-4 text-neutral-500" />
+                  <span>{lang === 'bn' ? 'সাদা' : 'White'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleResetBlank('pure-black')}
+                  title={lang === 'bn' ? 'খালি কালো ক্যানভাস' : 'Blank Black'}
+                  className="shrink-0 w-[56px] h-[54px] rounded-lg border border-[var(--st-border-strong)] hover:border-[#2D70E8] bg-black text-white flex flex-col items-center justify-center gap-0.5 text-[9px] font-medium cursor-pointer"
+                >
+                  <FilePlus2 className="w-4 h-4 text-white/75" />
+                  <span>{lang === 'bn' ? 'কালো' : 'Black'}</span>
+                </button>
+                <div className="w-px h-10 bg-[var(--st-border)] shrink-0" />
+                {STUDIO_TEMPLATES.map((tpl) => (
+                  <button
+                    key={tpl.id}
+                    type="button"
+                    onClick={() => applyTemplate(tpl)}
+                    title={lang === 'bn' ? tpl.labelBn : tpl.labelEn}
+                    className="shrink-0 w-[64px] h-[54px] rounded-lg overflow-hidden border border-[var(--st-border-strong)] hover:border-[#2D70E8] relative cursor-pointer transition-transform active:scale-95 bg-[var(--st-elev)]"
+                  >
+                    <TemplatePreviewThumb
+                      template={tpl}
+                      productSrc={activeUserPhotoSrc}
+                      productTitle={launchRef.current?.initialTitle}
+                      productPrice={launchRef.current?.initialPrice}
+                      companyPhone={companyPhone}
+                      fontsVersion={fontsVersion}
+                    />
+                    <span className="absolute inset-x-0 bottom-0 bg-black/60 text-white text-[8.5px] font-medium px-1 py-0.5 truncate leading-none text-center">
+                      {lang === 'bn' ? tpl.labelBn : tpl.labelEn}
+                    </span>
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={() => setGalleryOpen(true)}
+                  className="shrink-0 w-[58px] h-[54px] rounded-xl bg-[var(--st-elev)] hover:bg-[var(--st-elev-hover)] border border-dashed border-[var(--st-border-strong)] flex flex-col items-center justify-center gap-1 text-[9.5px] font-medium text-[#2D70E8] cursor-pointer"
+                >
+                  <LayoutGrid className="w-4 h-4" />
+                  <span>{lang === 'bn' ? 'সব' : 'all'}</span>
+                </button>
+              </>
+            )}
+
+            {pixTab === 'text' && (
+              <>
+                {[
+                  { id: 'add', bn: 'টেক্সট', en: 'text', Icon: Plus, onClick: () => handleAddText() },
+                  {
+                    id: 'edit',
+                    bn: 'এডিট',
+                    en: 'edit',
+                    Icon: Pencil,
+                    onClick: () => {
+                      if (selectedLayer?.type === 'text') setQuickEditTextId(selectedLayer.id);
+                      else handleAddText();
+                    },
+                  },
+                  { id: 'font', bn: 'ফন্ট/রঙ', en: 'style', Icon: Type, onClick: () => openSheetTool('text') },
+                  { id: 'arrange', bn: 'অ্যালাইন', en: 'position', Icon: Move, onClick: () => openSheetTool('position') },
+                  {
+                    id: 'dup',
+                    bn: 'কপি',
+                    en: 'copy',
+                    Icon: Copy,
+                    onClick: () => {
+                      if (selectedLayer) handleDuplicateSelected();
+                    },
+                  },
+                  {
+                    id: 'del',
+                    bn: 'মুছুন',
+                    en: 'delete',
+                    Icon: Trash2,
+                    onClick: () => {
+                      if (selectedLayer) handleDeleteLayer(selectedLayer.id);
+                    },
+                  },
+                ].map(({ id, bn, en, Icon, onClick }) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={onClick}
+                    className={`shrink-0 min-w-[60px] h-[54px] px-2 rounded-xl flex flex-col items-center justify-center gap-1 text-[10px] font-medium cursor-pointer transition-colors ${
+                      id === 'font' && sheetOpen && activeTab === 'text'
+                        ? 'bg-[var(--st-blue-soft)] text-[#2D70E8]'
+                        : 'text-[var(--st-text-soft)] hover:bg-[var(--st-elev)]'
+                    }`}
+                  >
+                    <Icon className="w-4.5 h-4.5" />
+                    <span>{lang === 'bn' ? bn : en}</span>
+                  </button>
+                ))}
+              </>
+            )}
+
+            {pixTab === 'objects' && (
+              <>
+                {[
+                  { id: 'stickers', bn: 'স্টিকার', en: 'stickers', Icon: Sparkles, active: sheetOpen && activeTab === 'stickers', onClick: () => openSheetTool('stickers') },
+                  { id: 'import', bn: 'ছবি আনুন', en: 'import', Icon: ImagePlus, active: false, onClick: () => fileInputRef.current?.click() },
+                  {
+                    id: 'price',
+                    bn: 'প্রাইস ট্যাগ',
+                    en: 'price tag',
+                    Icon: Tag,
+                    active: sheetOpen && activeTab === 'badge',
+                    onClick: () => {
+                      if (selectedLayer?.type === 'badge') setQuickEditBadgeId(selectedLayer.id);
+                      else openSheetTool('badge');
+                    },
+                  },
+                  { id: 'badge-styles', bn: 'ট্যাগ স্টাইল', en: 'tag style', Icon: LayoutGrid, active: false, onClick: () => openSheetTool('badge') },
+                  { id: 'shapes', bn: 'শেপ/লোগো', en: 'shapes', Icon: Shapes, active: sheetOpen && activeTab === 'add', onClick: () => openSheetTool('add') },
+                  {
+                    id: 'crop',
+                    bn: 'ক্রপ',
+                    en: 'crop',
+                    Icon: Crop,
+                    active: false,
+                    onClick: () => {
+                      if (selectedLayer?.type === 'image') setCroppingLayerId(selectedLayer.id);
+                      else showToast(lang === 'bn' ? 'আগে একটি ছবি সিলেক্ট করুন' : 'Select a photo first');
+                    },
+                  },
+                  { id: 'photo-edit', bn: 'এডিট/মাস্ক', en: 'mask', Icon: SlidersHorizontal, active: sheetOpen && activeTab === 'image', onClick: () => openSheetTool('image') },
+                  { id: 'eraser', bn: 'ইরেজার', en: 'eraser', Icon: Eraser, active: sheetOpen && activeTab === 'eraser', onClick: () => openSheetTool('eraser') },
+                  { id: 'loupe', bn: 'লুপ জুম', en: 'loupe', Icon: Search, active: sheetOpen && activeTab === 'magnifier', onClick: () => openSheetTool('magnifier') },
+                ].map(({ id, bn, en, Icon, active, onClick }) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={onClick}
+                    className={`shrink-0 min-w-[60px] h-[54px] px-2 rounded-xl flex flex-col items-center justify-center gap-1 text-[10px] font-medium cursor-pointer transition-colors ${
+                      active
+                        ? 'bg-[var(--st-blue-soft)] text-[#2D70E8]'
+                        : 'text-[var(--st-text-soft)] hover:bg-[var(--st-elev)]'
+                    }`}
+                  >
+                    <Icon className="w-4.5 h-4.5" />
+                    <span>{lang === 'bn' ? bn : en}</span>
+                  </button>
+                ))}
+              </>
+            )}
+
+            {pixTab === 'bg' && (
+              <>
+                {[
+                  { id: 'color', bn: 'রঙ/সব', en: 'color', Icon: Palette, active: sheetOpen && activeTab === 'background', onClick: () => openSheetTool('background') },
+                  {
+                    id: 'white',
+                    bn: 'সাদা',
+                    en: 'white',
+                    Icon: () => <span className="w-4.5 h-4.5 rounded border border-black/25 bg-white block" />,
+                    active: doc.bgPresetId === 'pure-white' && doc.bgMode !== 'transparent',
+                    onClick: () => handleUpdateDocBg({ bgMode: 'solid', bgPresetId: 'pure-white', customBgColor: '#FFFFFF' }, true),
+                  },
+                  {
+                    id: 'black',
+                    bn: 'কালো',
+                    en: 'black',
+                    Icon: () => <span className="w-4.5 h-4.5 rounded border border-white/25 bg-black block" />,
+                    active: doc.bgPresetId === 'pure-black' && doc.bgMode !== 'transparent',
+                    onClick: () => handleUpdateDocBg({ bgMode: 'solid', bgPresetId: 'pure-black', customBgColor: '#000000' }, true),
+                  },
+                  {
+                    id: 'png',
+                    bn: 'স্বচ্ছ',
+                    en: 'transparent',
+                    Icon: () => (
+                      <span
+                        className="w-4.5 h-4.5 rounded border border-black/20 block"
+                        style={{ background: 'repeating-conic-gradient(#d1d5db 0% 25%,#f9fafb 0% 50%) 50%/8px 8px' }}
+                      />
+                    ),
+                    active: doc.bgMode === 'transparent' || doc.bgPresetId === 'transparent',
+                    onClick: () => handleUpdateDocBg({ bgMode: 'transparent', bgPresetId: 'transparent' }, true),
+                  },
+                  { id: 'size', bn: 'সাইজ', en: 'image size', Icon: Maximize2, active: false, onClick: () => setShowFormatModal(true) },
+                  { id: 'bg-img', bn: 'গ্যালারি', en: 'from gallery', Icon: ImagePlus, active: false, onClick: () => bgImageInputRef.current?.click() },
+                  { id: 'fx-more', bn: 'গ্রেড/ফ্রেম', en: 'effects', Icon: Layers, active: false, onClick: () => openSheetTool('background') },
+                ].map(({ id, bn, en, Icon, active, onClick }) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={onClick}
+                    className={`shrink-0 min-w-[60px] h-[54px] px-2 rounded-xl flex flex-col items-center justify-center gap-1 text-[10px] font-medium cursor-pointer transition-colors ${
+                      active
+                        ? 'bg-[var(--st-blue-soft)] text-[#2D70E8]'
+                        : 'text-[var(--st-text-soft)] hover:bg-[var(--st-elev)]'
+                    }`}
+                  >
+                    <Icon className="w-4.5 h-4.5" />
+                    <span>{lang === 'bn' ? bn : en}</span>
+                  </button>
+                ))}
+              </>
+            )}
+
+            {pixTab === 'fx' && (
+              <>
+                {[
+                  { id: 'bg-fx', bn: 'ভিন্যেট/প্যাটার্ন', en: 'vignette', Icon: Sparkles, active: sheetOpen && activeTab === 'background', onClick: () => openSheetTool('background') },
+                  { id: 'photo-fx', bn: 'ফিল্টার/আলো', en: 'adjust', Icon: SlidersHorizontal, active: sheetOpen && activeTab === 'image', onClick: () => openSheetTool('image') },
+                  { id: 'loupe', bn: 'লুপ জুম', en: 'loupe', Icon: Search, active: sheetOpen && activeTab === 'magnifier', onClick: () => openSheetTool('magnifier') },
+                  { id: 'arrange', bn: 'অ্যালাইন', en: 'arrange', Icon: Move, active: sheetOpen && activeTab === 'position', onClick: () => openSheetTool('position') },
+                  { id: 'ai-clean', bn: 'AI ক্লিনার', en: 'AI clean', Icon: ShieldCheck, active: sheetOpen && activeTab === 'ai-clean', onClick: () => openSheetTool('ai-clean') },
+                  { id: 'export', bn: 'HD সেভ', en: 'export', Icon: Download, active: false, onClick: () => setShowExportModal(true) },
+                ].map(({ id, bn, en, Icon, active, onClick }) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={onClick}
+                    className={`shrink-0 min-w-[64px] h-[54px] px-2 rounded-xl flex flex-col items-center justify-center gap-1 text-[10px] font-medium cursor-pointer transition-colors ${
+                      active
+                        ? 'bg-[var(--st-blue-soft)] text-[#2D70E8]'
+                        : 'text-[var(--st-text-soft)] hover:bg-[var(--st-elev)]'
+                    }`}
+                  >
+                    <Icon className="w-4.5 h-4.5" />
+                    <span>{lang === 'bn' ? bn : en}</span>
+                  </button>
+                ))}
+              </>
+            )}
+          </div>
+
+          {/* Tier 2: PixelLab Signature 5-Icon Category Bar (~48px tall) */}
+          <nav
+            aria-label="Studio categories"
+            className="h-[48px] grid grid-cols-5 items-stretch bg-[var(--st-surface)]"
+          >
+            {(
+              [
+                { id: 'templates', label: lang === 'bn' ? 'টেমপ্লেট' : 'Style', Icon: CircleDot },
+                { id: 'text', label: lang === 'bn' ? 'টেক্সট' : 'Text', Icon: Type },
+                { id: 'objects', label: lang === 'bn' ? 'অবজেক্ট' : 'Objects', Icon: Hexagon },
+                { id: 'bg', label: lang === 'bn' ? 'ব্যাকগ্রাউন্ড' : 'BG', Icon: Copy },
+                { id: 'fx', label: lang === 'bn' ? 'ইফেক্ট' : 'FX', Icon: Wand2 },
+              ] as const
+            ).map(({ id, label, Icon }) => {
+              const active = pixTab === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => {
+                    setPixTab(id);
+                    setSheetOpen(false);
+                    triggerHaptic('light');
+                  }}
+                  title={label}
+                  aria-label={label}
+                  className={`relative flex items-center justify-center cursor-pointer transition-colors ${
+                    active
+                      ? 'text-[#2D70E8]'
+                      : 'text-[var(--st-text-muted)] hover:text-[var(--st-text)]'
+                  }`}
+                >
+                  {active && (
+                    <span className="absolute top-0 inset-x-4 h-[2px] rounded-full bg-[#2D70E8]" />
+                  )}
+                  <Icon className={`w-5 h-5 ${active ? 'stroke-[2.25]' : 'stroke-[1.7]'}`} />
+                </button>
+              );
+            })}
+          </nav>
+        </footer>
+      </div>
+
+      {/* ==================== PIXELLAB OVERLAY LAYERS DRAWER ==================== */}
+      <PixelLabLayersDrawer
+        open={layersDrawerOpen}
+        lang={lang}
+        layers={doc.layers}
+        selectedId={selectedId}
+        onClose={() => setLayersDrawerOpen(false)}
+        onSelect={(id) => {
+          setSelectedId(id);
+          const l = doc.layers.find((x) => x.id === id);
+          if (l?.type === 'text') setPixTab('text');
+          else if (l) setPixTab('objects');
+        }}
+        onEdit={(layer) => {
+          setSelectedId(layer.id);
+          setLayersDrawerOpen(false);
+          if (layer.type === 'text') setQuickEditTextId(layer.id);
+          else if (layer.type === 'badge') setQuickEditBadgeId(layer.id);
+          else if (layer.type === 'image') openSheetTool('image');
+          else if (layer.type === 'sticker') openSheetTool('stickers');
+          else openSheetTool('add');
+        }}
+        onToggleLock={(id) => {
+          const l = doc.layers.find((x) => x.id === id);
+          if (l) updateLayer(id, { locked: !l.locked });
+        }}
+        onToggleVisible={(id) => {
+          const l = doc.layers.find((x) => x.id === id);
+          if (l) updateLayer(id, { visible: !l.visible });
+        }}
+        onDelete={handleDeleteLayer}
+        onMove={handleMoveLayerOrder}
+        onQuickAdd={(kind) => {
+          if (kind === 'text') handleAddText();
+          else if (kind === 'badge') {
+            handleAddBadge('emerald-pill');
+            setLayersDrawerOpen(false);
+          } else {
+            fileInputRef.current?.click();
+            setLayersDrawerOpen(false);
+          }
+        }}
+      />
+
+      {/* ==================== INSTANT PRICE TAG QUICK EDITOR ==================== */}
+      <StudioPriceEditModal
+        layer={quickEditBadgeLayer}
+        lang={lang}
+        onClose={() => setQuickEditBadgeId(null)}
+        onUpdate={(patch, rec) => {
+          if (quickEditBadgeLayer) {
+            updateLayer<BadgeLayer>(quickEditBadgeLayer.id, patch, rec);
+          }
+        }}
+      />
+
+      {/* ==================== FULL-SCREEN TEMPLATE GALLERY ==================== */}
+      {galleryOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-[60] bg-[var(--st-canvas)]/97 flex flex-col"
+          onClick={() => setGalleryOpen(false)}
+        >
+          <div
+            className="px-4 py-3 bg-[var(--st-surface)] border-b border-[var(--st-border)] flex items-center justify-between gap-2 shrink-0"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center gap-2">
+              <LayoutTemplate className="w-4 h-4 text-[#C8A355]" />
+              <h2 className="text-sm font-semibold text-[var(--st-text)]">
+                {lang === 'bn'
+                  ? `টেমপ্লেট গ্যালারি (${STUDIO_TEMPLATES.length})`
+                  : `Templates (${STUDIO_TEMPLATES.length})`}
+              </h2>
+            </div>
+            <div className="flex items-center gap-2">
+              <div className="inline-flex rounded-lg bg-[var(--st-elev)] p-0.5 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => setTemplateApplyMode('full')}
+                  className={`px-2.5 py-1 rounded-md font-medium cursor-pointer ${
+                    templateApplyMode === 'full' ? 'bg-[#166241] text-white' : 'text-[var(--st-text-muted)]'
+                  }`}
+                >
+                  {lang === 'bn' ? 'পূর্ণ' : 'Full'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTemplateApplyMode('style')}
+                  className={`px-2.5 py-1 rounded-md font-medium cursor-pointer ${
+                    templateApplyMode === 'style' ? 'bg-[#166241] text-white' : 'text-[var(--st-text-muted)]'
+                  }`}
+                >
+                  {lang === 'bn' ? 'শুধু স্টাইল' : 'Style'}
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={() => setGalleryOpen(false)}
+                className="w-8 h-8 rounded-lg hover:bg-[var(--st-elev-hover)] flex items-center justify-center cursor-pointer text-[var(--st-text-muted)]"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+
+          <div
+            className="px-4 py-2.5 bg-[#121417] border-b border-[var(--st-border)] flex items-center gap-1.5 overflow-x-auto no-scrollbar shrink-0"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {TEMPLATE_CATEGORIES.map((c) => (
+              <button
+                key={c.id}
+                type="button"
+                onClick={() => setTemplateCategory(c.id)}
+                className={`px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap cursor-pointer shrink-0 transition-colors ${
+                  templateCategory === c.id
+                    ? 'bg-[#C8A355] text-[#141619]'
+                    : 'bg-[var(--st-elev)] text-[var(--st-text-muted)] hover:text-[var(--st-text)]'
+                }`}
+              >
+                {lang === 'bn' ? c.bn : c.en}
+              </button>
+            ))}
+          </div>
+
+          <div
+            className="flex-1 overflow-y-auto p-4 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3.5 max-w-6xl w-full mx-auto"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <button
+              type="button"
+              onClick={() => {
+                handleResetBlank('pure-white');
+                setGalleryOpen(false);
+              }}
+              className="rounded-xl border border-dashed border-white/20 hover:border-[#C8A355] bg-[var(--st-surface)] flex flex-col items-center justify-center gap-2 min-h-[210px] p-4 cursor-pointer transition-colors"
+            >
+              <FilePlus2 className="w-7 h-7 text-[#C8A355]" />
+              <span className="text-xs font-medium text-[var(--st-text)]">
+                {lang === 'bn' ? 'ব্ল্যাঙ্ক ক্যানভাস' : 'Start Blank'}
+              </span>
+              <span className="text-[10.5px] text-[var(--st-text-muted)] text-center">
+                {lang === 'bn' ? 'শূন্য থেকে ডিজাইন তৈরি করুন' : 'Create from scratch'}
+              </span>
+            </button>
+
+            {filteredTemplates.map((tpl) => {
+              const fmt = getFormatById(tpl.formatId);
+              return (
+                <button
+                  key={tpl.id}
+                  type="button"
+                  onClick={() => applyTemplate(tpl)}
+                  className="group rounded-xl bg-[var(--st-elev)] border border-[var(--st-border)] hover:border-[#C8A355]/70 overflow-hidden text-left flex flex-col cursor-pointer transition-colors"
+                >
+                  <div className="h-48 studio-drafting-bg p-3 flex items-center justify-center overflow-hidden">
+                    <div className="w-full h-full flex items-center justify-center transition-transform duration-150 group-hover:scale-[1.03]">
+                      <TemplatePreviewThumb
+                        template={tpl}
+                        productSrc={activeUserPhotoSrc}
+                        productTitle={launchRef.current?.initialTitle}
+                        productPrice={launchRef.current?.initialPrice}
+                        companyPhone={companyPhone}
+                        fontsVersion={fontsVersion}
+                      />
+                    </div>
+                  </div>
+                  <div className="px-3 py-2.5 flex items-center justify-between gap-2 border-t border-[var(--st-border)]">
+                    <div className="min-w-0">
+                      <div className="text-xs font-medium text-[var(--st-text)] truncate">
+                        {lang === 'bn' ? tpl.labelBn : tpl.labelEn}
+                      </div>
+                      <div className="text-[10px] text-[var(--st-text-muted)] tabular-nums">
+                        {fmt.width} × {fmt.height}
+                      </div>
+                    </div>
+                    <span className="text-[10.5px] text-[#C8A355] font-medium tabular-nums shrink-0">
+                      {fmt.tag}
+                    </span>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* ==================== QUICK DOUBLE-TAP TEXT EDITOR ==================== */}
+      {quickEditTextLayer && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-[70] bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setQuickEditTextId(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-xl bg-[var(--st-surface)] border border-[var(--st-border-strong)] p-4 space-y-3 shadow-2xl"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-[var(--st-text)]">
+                {lang === 'bn' ? 'টেক্সট এডিট করুন' : 'Edit Text'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setQuickEditTextId(null)}
+                className="w-7 h-7 rounded-md hover:bg-[var(--st-elev-hover)] flex items-center justify-center cursor-pointer text-[var(--st-text-muted)]"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <textarea
+              autoFocus
+              rows={4}
+              value={quickEditTextLayer.text}
+              onChange={(e) =>
+                updateLayer<TextLayer>(quickEditTextLayer.id, {
+                  text: e.target.value,
+                  name: e.target.value.slice(0, 18) || 'Text',
+                })
+              }
+              className="w-full rounded-lg bg-[var(--st-elev)] border border-[var(--st-border-strong)] px-3 py-2.5 text-sm text-[var(--st-text)] focus:outline-none focus:border-[#C8A355]"
+            />
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => setQuickEditTextId(null)}
+                className="h-9 px-4 rounded-lg bg-[#166241] hover:bg-[#1C754E] text-white text-xs font-semibold cursor-pointer"
+              >
+                {lang === 'bn' ? 'সম্পন্ন' : 'Done'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== INTERACTIVE CROP MODAL ==================== */}
+      {croppingLayer && (
+        <ImageCropModal
+          src={croppingLayer.src}
+          lang={lang}
+          onCancel={() => setCroppingLayerId(null)}
+          onApply={({ dataUrl, aspect }) => {
+            clearStudioCaches();
+            updateLayer<ImageLayer>(
+              croppingLayer.id,
+              {
+                src: dataUrl,
+                aspect,
+                maskDataUrl: null,
+              },
+              true,
+            );
+            setCroppingLayerId(null);
+            showToast(lang === 'bn' ? 'ছবি ক্রপ করা হয়েছে' : 'Photo cropped');
+          }}
+        />
+      )}
+
+      {/* ==================== VISUAL FORMAT PICKER MODAL ==================== */}
+      {showFormatModal && (
+        <StudioFormatModal
+          currentFormatId={doc.formatId}
+          lang={lang}
+          onSelect={(formatId: StudioFormatId) => {
+            pushHistory();
+            setDoc((prev) => ({ ...prev, formatId }));
+            triggerHaptic('light');
+          }}
+          onClose={() => setShowFormatModal(false)}
+        />
+      )}
+
+      {/* ==================== SAVED DRAFTS LIBRARY MODAL ==================== */}
+      {showDraftsModal && (
+        <StudioDraftsModal
+          lang={lang}
+          currentTitle={projectTitle}
+          onSaveCurrent={handleSaveDraft}
+          onLoadDraft={handleLoadDraft}
+          onClose={() => setShowDraftsModal(false)}
+        />
+      )}
+
+      {/* ==================== LIVE EXPORT PREVIEW MODAL ==================== */}
+      {showExportModal && (
+        <StudioExportModal
+          doc={doc}
+          format={format}
+          magnifier={magnifier}
+          title={projectTitle}
+          lang={lang}
+          onClose={() => setShowExportModal(false)}
+          onExportAction={handleExportAction}
+          onCopySuccess={() =>
+            showToast(lang === 'bn' ? 'ছবি ক্লিপবোর্ডে কপি হয়েছে' : 'Copied to clipboard')
+          }
+          onCopyError={(msg) => showToast(msg, { variant: 'error' })}
+        />
+      )}
+    </div>
+  );
+};
+
+export default PhotoStudioPage;

@@ -13,6 +13,7 @@ export type OrderStatus =
   | 'order_placed'
   | 'order_confirmed'
   | 'order_shipped'
+  | 'partly_delivered'
   | 'order_delivered'
   | 'order_completed'
   | 'order_cancelled'
@@ -359,6 +360,7 @@ export interface SalesSummary {
     placed_orders?: number;
     confirmed_orders: number;
     shipped_orders?: number;
+    partly_delivered_orders?: number;
     delivered_orders: number;
     completed_orders?: number;
     cancelled_orders: number;

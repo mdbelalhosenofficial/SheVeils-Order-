@@ -166,8 +166,10 @@ export const OrderCard = React.memo<OrderCardProps>(({
       onPointerCancel={cancelLongPress}
       onClick={handleCardClick}
       className={`relative glass-card order-card-perf rounded-2xl p-2.5 sm:p-3 space-y-1.5 cursor-pointer select-none touch-manipulation hover:border-[var(--border-strong)] ${
-        selected ? 'ring-2 ring-[var(--primary)] border-[var(--primary)]/60' : ''
-      }`}
+        statusMeta.value === 'partly_delivered'
+          ? 'border-cyan-500/45 dark:border-cyan-400/40 bg-cyan-500/[0.03]'
+          : ''
+      } ${selected ? 'ring-2 ring-[var(--primary)] border-[var(--primary)]/60' : ''}`}
     >
       {/* Line 1: [Checkbox] #OrderNo + Status + Creator (+ Exchange) | Total + Payment */}
       <div className="flex items-center justify-between gap-1.5 min-w-0">
@@ -189,9 +191,14 @@ export const OrderCard = React.memo<OrderCardProps>(({
           </span>
 
           <span
-            className={`inline-flex items-center px-1.5 py-0.5 rounded-full border text-[9.5px] sm:text-[10px] font-bold leading-none shrink-0 whitespace-nowrap ${statusPill.cls}`}
+            className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border text-[9.5px] sm:text-[10px] font-bold leading-none shrink-0 whitespace-nowrap ${statusPill.cls}`}
           >
-            {statusPill.label}
+            <span
+              className={`w-1.5 h-1.5 rounded-full shrink-0 ${statusMeta.dotClass} ${
+                statusMeta.value === 'partly_delivered' ? 'ring-1 ring-cyan-500/40' : ''
+              }`}
+            />
+            <span>{statusPill.label}</span>
           </span>
 
           {resolvedCreator && (

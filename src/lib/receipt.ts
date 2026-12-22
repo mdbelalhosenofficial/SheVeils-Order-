@@ -1,7 +1,6 @@
 import type { CompanySettings, Order } from '@/types';
 import type { Lang } from '@/i18n';
 import { capitalizeMethod, getDueAmount, getPaidAmount } from './format';
-import { getMediaUrl } from './supabase';
 import { saveOrShareDataUrl } from './native';
 import { CATALOG_BRAND_SLOGAN, CATALOG_LOGO_DARK_URL } from './catalogExporter';
 
@@ -9,15 +8,6 @@ function esc(s: unknown): string {
   return String(s ?? '').replace(/[&<>"']/g, (c) =>
     ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!,
   );
-}
-
-function safeMediaUrl(raw?: string | null): string {
-  const s = String(raw ?? '').trim();
-  if (!s) return '';
-  if (s.startsWith('/') || s.startsWith('https://') || s.startsWith('http://') || s.startsWith('data:image/')) {
-    return s;
-  }
-  return '';
 }
 
 export function buildReceiptHtml(
@@ -49,13 +39,8 @@ export function buildReceiptHtml(
   const origin =
     typeof window !== 'undefined' && window.location?.origin ? window.location.origin : '';
   const officialLogoUrl = `${origin}${CATALOG_LOGO_DARK_URL}`;
-  const rawLogoUrl = safeMediaUrl(getMediaUrl(company.logo_path));
-  const resolvedLogoUrl = rawLogoUrl
-    ? rawLogoUrl.startsWith('/')
-      ? `${origin}${rawLogoUrl}`
-      : rawLogoUrl
-    : officialLogoUrl;
-  const logoHtml = `<img src="${esc(resolvedLogoUrl)}" crossorigin="anonymous" alt="${esc(company.name || 'SheVeils')}" style="height:56px; width:auto; max-width:210px; display:block; object-fit:contain;" onerror="this.onerror=null;this.src='${esc(officialLogoUrl)}';">`;
+  const logoFallbackName = esc(company.name || 'SheVeils');
+  const logoHtml = `<img src="${esc(officialLogoUrl)}" crossorigin="anonymous" alt="${logoFallbackName}" style="height:56px;width:auto;max-width:210px;display:block;object-fit:contain;background:transparent;" onerror="this.style.display='none';if(this.nextElementSibling){this.nextElementSibling.style.display='inline-block';}"><span style="display:none;font-size:24px;font-weight:800;color:#144530;line-height:1;">${logoFallbackName}</span>`;
 
   const itemsHtml = (order.items || [])
     .map((it) => {

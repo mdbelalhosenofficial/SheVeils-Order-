@@ -27,6 +27,7 @@ import {
   usePendingQueueOrders,
   useSettings,
   useStaffList,
+  useUpdateOrderStatus,
 } from '@/hooks/useAppData';
 import {
   useHorizontalSwipeHandler,
@@ -35,9 +36,11 @@ import {
 import { fmtBDT, getPaymentBreakdown } from '@/lib/format';
 import {
   ORDER_STATUSES,
+  detectPartlyDeliveredSignal,
   isExcludedFromRevenueStatus,
   normalizeOrderStatus,
 } from '@/lib/orderStatus';
+import { pickFresherOrder } from '@/lib/offlineOrdersStore';
 import { ORDER_SOURCES, SourceIcon, getSourceLabel } from '@/components/SourceBadge';
 import { OrderCard } from '@/components/OrderCard';
 import {
@@ -131,6 +134,9 @@ export const OrdersPage: React.FC = () => {
 
   const [detailOrder, setDetailOrder] = useState<Order | null>(null);
   const [nativePrintHtml, setNativePrintHtml] = useState<string | null>(null);
+  const [showPartialDetector, setShowPartialDetector] = useState(false);
+  const [bulkConvertingPartial, setBulkConvertingPartial] = useState(false);
+  const updateStatus = useUpdateOrderStatus();
 
   const [filterOpen, setFilterOpen] = useState(false);
   const filterBtnRef = useRef<HTMLButtonElement | null>(null);
@@ -262,25 +268,30 @@ export const OrdersPage: React.FC = () => {
     const notInQueue = (o: Order) =>
       !queueIds.has(o.id) && !(o.client_id && queueClientIds.has(o.client_id));
 
-    if (data && searchInput === debouncedSearch) {
-      const list = serverItems.filter(notInQueue);
-      if (!canViewAllOrders) {
-        return userId ? list.filter((o) => o.created_by === userId) : [];
-      }
-      if (staffFilter !== 'all') {
-        return list.filter((o) => o.created_by === staffFilter);
-      }
+    if (data && searchInput === debouncedSearch && statusFilter !== 'partly_delivered') {
+      const list = serverItems.filter((o) => {
+        if (!notInQueue(o)) return false;
+        if (statusFilter !== 'all' && normalizeOrderStatus(o.status) !== statusFilter) return false;
+        if (!canViewAllOrders) return Boolean(userId) && o.created_by === userId;
+        if (staffFilter !== 'all') return o.created_by === staffFilter;
+        return true;
+      });
       return list;
     }
 
     const defaultCached = userId
       ? qc.getQueryData<InfiniteData<{ items: Order[] }>>([...getDefaultOrdersQueryKey(userId, canViewAllOrders)])
       : undefined;
-    const pool = (
-      allCachedOrders.length > 0
-        ? allCachedOrders
-        : defaultCached?.pages.flatMap((p) => p.items) || []
-    ).filter(notInQueue);
+    const poolMap = new Map<string, Order>();
+    const upsertPool = (o: Order) => {
+      if (!o?.id || o.deleted_at) return;
+      const prev = poolMap.get(o.id);
+      poolMap.set(o.id, prev ? pickFresherOrder(prev, o) : o);
+    };
+    for (const o of allCachedOrders) upsertPool(o);
+    for (const o of defaultCached?.pages.flatMap((p) => p.items) || []) upsertPool(o);
+    for (const o of serverItems) upsertPool(o);
+    const pool = Array.from(poolMap.values()).filter(notInQueue);
 
     return filterOrdersLocally(
       pool,
@@ -320,7 +331,8 @@ export const OrdersPage: React.FC = () => {
           byClientId.set(o.client_id, o.id);
         }
       }
-      byId.set(o.id, o);
+      const prev = byId.get(o.id);
+      byId.set(o.id, prev ? pickFresherOrder(prev, o) : o);
     };
 
     for (const o of allCachedOrders) putOrder(o);
@@ -410,6 +422,72 @@ export const OrdersPage: React.FC = () => {
       },
     };
   }, [baseMatchingOrders, baseStatusCounts, filteredQueueOrders.length, orders.length, statusFilter]);
+
+  // Smart detection of existing delivered/shipped orders that are actually Partly Delivered
+  const partlyDeliveredCandidates = useMemo(() => {
+    const out: Array<{ order: Order; reason: 'payment_partial' | 'note_keyword' }> = [];
+    for (const o of baseMatchingOrders) {
+      const sig = detectPartlyDeliveredSignal(o);
+      if (sig.matched && sig.reason) {
+        out.push({ order: o, reason: sig.reason });
+      }
+    }
+    return out;
+  }, [baseMatchingOrders]);
+
+  const handleMarkSinglePartlyDelivered = useCallback(
+    (order: Order) => {
+      if (!perms.change_order_status) return;
+      triggerHaptic('success');
+      updateStatus.mutate(
+        {
+          orderId: order.id,
+          status: 'partly_delivered',
+          expectedUpdatedAt: order._offlinePending ? null : order.updated_at,
+        },
+        {
+          onSuccess: () => {
+            showToast(
+              lang === 'bn'
+                ? `#${order.order_no || ''} Partly Delivered করা হয়েছে`
+                : `Marked #${order.order_no || ''} as Partly Delivered`,
+            );
+          },
+          onError: (err) => {
+            showToast((err as Error).message, { variant: 'error' });
+          },
+        },
+      );
+    },
+    [lang, perms.change_order_status, showToast, updateStatus],
+  );
+
+  const handleMarkAllCandidatesPartlyDelivered = useCallback(async () => {
+    if (!perms.change_order_status || bulkConvertingPartial || partlyDeliveredCandidates.length === 0) return;
+    setBulkConvertingPartial(true);
+    let done = 0;
+    try {
+      for (const { order } of partlyDeliveredCandidates) {
+        await updateStatus.mutateAsync({
+          orderId: order.id,
+          status: 'partly_delivered',
+          expectedUpdatedAt: order._offlinePending ? null : order.updated_at,
+        });
+        done += 1;
+      }
+      setShowPartialDetector(false);
+      triggerHaptic('success');
+      showToast(
+        lang === 'bn'
+          ? `${done}টি অর্ডার Partly Delivered করা হয়েছে`
+          : `Moved ${done} order(s) to Partly Delivered`,
+      );
+    } catch (err) {
+      showToast((err as Error).message, { variant: 'error' });
+    } finally {
+      setBulkConvertingPartial(false);
+    }
+  }, [bulkConvertingPartial, lang, partlyDeliveredCandidates, perms.change_order_status, showToast, updateStatus]);
 
   // Keep detail modal synchronized at 0ms even if order moves out of active status-filtered tab or is offline queued
   const activeDetailOrder = useMemo(() => {
@@ -943,6 +1021,126 @@ export const OrdersPage: React.FC = () => {
               )}
             </div>
           )}
+
+          {/* Compact link on Partly Delivered tab so Delivered orders never appear mixed into this list */}
+          {statusFilter === 'partly_delivered' &&
+            partlyDeliveredCandidates.length > 0 &&
+            perms.change_order_status && (
+              <div
+                data-no-swipe="true"
+                className="flex items-center justify-between gap-2 rounded-xl border border-cyan-500/25 bg-cyan-500/[0.05] px-3 py-2 text-[11px]"
+              >
+                <span className="font-semibold text-cyan-800 dark:text-cyan-200">
+                  {lang === 'bn'
+                    ? `ডেলিভারড ট্যাবে ${partlyDeliveredCandidates.length}টি সম্ভাব্য আংশিক অর্ডার পাওয়া গেছে`
+                    : `${partlyDeliveredCandidates.length} possible partial order(s) found in Delivered`}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    selectStatusFilter('order_delivered');
+                    setShowPartialDetector(true);
+                  }}
+                  className="font-bold text-cyan-700 dark:text-cyan-300 underline cursor-pointer shrink-0 whitespace-nowrap"
+                >
+                  {lang === 'bn' ? 'ডেলিভারডে দেখুন' : 'View in Delivered'}
+                </button>
+              </div>
+            )}
+
+          {/* Smart Partly Delivered Auto-Detector (shown exclusively on Order Delivered tab) */}
+          {statusFilter === 'order_delivered' &&
+            partlyDeliveredCandidates.length > 0 &&
+            perms.change_order_status && (
+              <div
+                data-no-swipe="true"
+                className="rounded-2xl border border-cyan-500/35 bg-cyan-500/[0.06] p-3 space-y-2.5"
+              >
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div className="min-w-0">
+                    <div className="text-xs font-extrabold text-cyan-800 dark:text-cyan-200">
+                      {lang === 'bn'
+                        ? `ডেলিভারিতে ${partlyDeliveredCandidates.length}টি অর্ডার Partly Delivered মনে হচ্ছে`
+                        : `${partlyDeliveredCandidates.length} delivered order(s) look Partly Delivered`}
+                    </div>
+                    <div className="text-[11px] font-medium text-cyan-700/90 dark:text-cyan-300/85">
+                      {lang === 'bn'
+                        ? 'আংশিক পেমেন্ট বা নোটের ভিত্তিতে স্বয়ংক্রিয়ভাবে শনাক্ত করা হয়েছে'
+                        : 'Auto-detected from partial payments or delivery notes'}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setShowPartialDetector((v) => !v)}
+                      className="h-8 px-3 rounded-xl bg-white dark:bg-slate-900 border border-cyan-500/40 text-cyan-800 dark:text-cyan-200 text-[11px] font-bold cursor-pointer whitespace-nowrap"
+                    >
+                      {showPartialDetector
+                        ? lang === 'bn'
+                          ? 'লুকান'
+                          : 'Hide'
+                        : lang === 'bn'
+                          ? 'দেখুন ও মার্ক করুন'
+                          : 'Review'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={bulkConvertingPartial}
+                      onClick={handleMarkAllCandidatesPartlyDelivered}
+                      className="h-8 px-3 rounded-xl bg-cyan-600 hover:bg-cyan-700 text-white text-[11px] font-bold cursor-pointer whitespace-nowrap disabled:opacity-60"
+                    >
+                      {bulkConvertingPartial
+                        ? lang === 'bn'
+                          ? 'আপডেট হচ্ছে...'
+                          : 'Moving...'
+                        : lang === 'bn'
+                          ? 'সব মার্ক করুন'
+                          : 'Mark All'}
+                    </button>
+                  </div>
+                </div>
+
+                {showPartialDetector && (
+                  <div className="divide-y divide-cyan-500/20 rounded-xl bg-white/85 dark:bg-slate-900/70 border border-cyan-500/20 max-h-60 overflow-y-auto">
+                    {partlyDeliveredCandidates.slice(0, 40).map(({ order: co, reason }) => {
+                      const bd = getPaymentBreakdown(co);
+                      return (
+                        <div
+                          key={co.id}
+                          className="px-2.5 py-2 flex items-center justify-between gap-2 text-xs"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => handleOpenDetail(co)}
+                            className="min-w-0 flex-1 text-left cursor-pointer"
+                          >
+                            <div className="font-bold text-[var(--text)] truncate tabular-nums">
+                              #{co.order_no > 0 ? co.order_no : '—'} · {co.name}
+                            </div>
+                            <div className="text-[10.5px] text-[var(--text-soft)] truncate tabular-nums">
+                              {reason === 'note_keyword'
+                                ? lang === 'bn'
+                                  ? `নোট: ${co.notes}`
+                                  : `Note: ${co.notes}`
+                                : lang === 'bn'
+                                  ? `আদায় ${fmtBDT(bd.totalPaid)} · বাকি ${fmtBDT(bd.dueAmount)}`
+                                  : `Paid ${fmtBDT(bd.totalPaid)} · Due ${fmtBDT(bd.dueAmount)}`}
+                            </div>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleMarkSinglePartlyDelivered(co)}
+                            className="h-7 px-2.5 rounded-lg bg-cyan-600 hover:bg-cyan-700 text-white text-[10.5px] font-bold cursor-pointer shrink-0 whitespace-nowrap"
+                          >
+                            {lang === 'bn' ? 'মার্ক করুন' : 'Mark'}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
 
           {/* Offline Queue Items */}
           {filteredQueueOrders.length > 0 && (

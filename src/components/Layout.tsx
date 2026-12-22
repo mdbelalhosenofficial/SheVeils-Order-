@@ -355,7 +355,9 @@ export const Layout: React.FC = () => {
 
   const { data: settings } = useSettings();
   const sync = useSyncStore();
-  const companyLogo = getMediaUrl(settings?.company?.logo_path) || '/brand-logo.png';
+  const customLogoPath = settings?.company?.logo_path;
+  const hasCustomLogo = Boolean(getMediaUrl(customLogoPath));
+  const companyLogo = getMediaUrl(customLogoPath) || '/brand-logo.png';
   const updateReady = Boolean(availableUpdate);
 
   useEffect(() => {
@@ -539,7 +541,11 @@ export const Layout: React.FC = () => {
               const img = e.currentTarget as HTMLImageElement;
               if (!img.src.endsWith('/brand-logo.png')) img.src = '/brand-logo.png';
             }}
-            className="w-7 h-7 rounded-full object-cover bg-[var(--surface-2)] border border-[var(--border)] shadow-xs shrink-0"
+            className={`w-7 h-7 rounded-full border shadow-xs shrink-0 ${
+              hasCustomLogo
+                ? 'object-contain p-0.5 bg-[#144530] border-[#144530]'
+                : 'object-cover bg-[var(--surface-2)] border-[var(--border)]'
+            }`}
           />
           <img
             src="/assets/catalog/sheveils-logo-dark.png"
@@ -725,7 +731,11 @@ export const Layout: React.FC = () => {
                         const img = e.currentTarget as HTMLImageElement;
                         if (!img.src.endsWith('/brand-logo.png')) img.src = '/brand-logo.png';
                       }}
-                      className="w-full h-full rounded-full object-cover bg-[var(--surface-2)]"
+                      className={`w-full h-full rounded-full ${
+                        hasCustomLogo
+                          ? 'object-contain p-0.5 bg-[#144530]'
+                          : 'object-cover bg-[var(--surface-2)]'
+                      }`}
                     />
                   </span>
                   <span

@@ -983,7 +983,11 @@ export const SettingsPage: React.FC<{ topSlot?: React.ReactNode }> = ({ topSlot 
             }}
             aria-expanded={orgDetailsOpen}
             aria-label={lang === 'bn' ? 'প্রতিষ্ঠানের তথ্য দেখুন' : 'Show organization details'}
-            className="w-14 h-14 rounded-2xl bg-[var(--surface-2)] border border-[var(--border)] overflow-hidden flex items-center justify-center shrink-0 relative cursor-pointer tactile p-1"
+            className={`w-14 h-14 rounded-2xl border overflow-hidden flex items-center justify-center shrink-0 relative cursor-pointer tactile p-1.5 ${
+              logoUrl
+                ? 'bg-[#144530] border-[#144530]'
+                : 'bg-[var(--surface-2)] border-[var(--border)]'
+            }`}
           >
             {logoUrl ? (
               <img
@@ -991,8 +995,8 @@ export const SettingsPage: React.FC<{ topSlot?: React.ReactNode }> = ({ topSlot 
                 alt={compName || 'SheVeils'}
                 onError={(e) => {
                   const img = e.currentTarget as HTMLImageElement;
-                  if (!img.src.endsWith('/assets/catalog/sheveils-logo-dark.png')) {
-                    img.src = '/assets/catalog/sheveils-logo-dark.png';
+                  if (!img.src.endsWith('/assets/catalog/sheveils-logo-light.png')) {
+                    img.src = '/assets/catalog/sheveils-logo-light.png';
                   }
                 }}
                 className="w-full h-full object-contain"

@@ -108,7 +108,7 @@ export const LoginPage: React.FC = () => {
       <div className="w-full max-w-sm bg-[var(--surface)] border border-[var(--border)] rounded-3xl p-6 sm:p-7 shadow-sm">
         <div className="flex flex-col items-center text-center mb-6">
           {getMediaUrl(settings?.company?.logo_path) ? (
-            <div className="w-16 h-16 rounded-full overflow-hidden bg-[var(--surface-2)] border border-[var(--border)] mb-3">
+            <div className="w-16 h-16 rounded-full overflow-hidden bg-[#144530] border border-[#144530] p-1.5 mb-3 flex items-center justify-center">
               <img
                 src={logoSrc}
                 alt={settings?.company?.name || 'SheVeils'}
@@ -116,7 +116,7 @@ export const LoginPage: React.FC = () => {
                   const img = e.currentTarget as HTMLImageElement;
                   if (!img.src.endsWith('/brand-logo.png')) img.src = '/brand-logo.png';
                 }}
-                className="w-full h-full object-cover"
+                className="w-full h-full object-contain"
               />
             </div>
           ) : null}
