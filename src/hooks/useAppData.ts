@@ -1368,7 +1368,10 @@ export function useFollowupOrders() {
           const st = normalizeOrderStatus(o.status);
           return (
             !o.deleted_at &&
-            (st === 'order_placed' || st === 'order_delivered' || st === 'order_completed') &&
+            (st === 'order_placed' ||
+              st === 'partly_delivered' ||
+              st === 'order_delivered' ||
+              st === 'order_completed') &&
             (canViewAllOrders || o.created_by === userId)
           );
         });
@@ -1381,7 +1384,14 @@ export function useFollowupOrders() {
           .from('orders')
           .select(selectCols)
           .is('deleted_at', null)
-          .in('status', ['order_placed', 'order_delivered', 'order_completed', 'pending', 'delivered'])
+          .in('status', [
+            'order_placed',
+            'partly_delivered',
+            'order_delivered',
+            'order_completed',
+            'pending',
+            'delivered',
+          ])
           .gte('created_at', cutoff)
           .order('created_at', { ascending: false })
           .limit(150);

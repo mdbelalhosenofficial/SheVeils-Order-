@@ -72,14 +72,17 @@ export const MorePage: React.FC = () => {
 
     items.push({
       id: 'catalog',
-      titleBn: 'প্রোডাক্ট টেবিল',
-      titleEn: 'Product Table',
-      subBn: 'সাইজ, দাম ও ১-ট্যাপ কপি',
-      subEn: 'Prices, sizes & 1-tap copy',
+      titleBn: 'প্রোডাক্ট টেমপ্লেট',
+      titleEn: 'Product Cards',
+      subBn: 'স্টুডিওতে এডিট ও HD এক্সপোর্ট',
+      subEn: 'Edit & export inside Studio',
       icon: TableProperties,
       iconBg: 'bg-indigo-500/12',
       iconFg: 'text-indigo-600 dark:text-indigo-400',
-      onClick: () => navigate('/messages?tab=catalog'),
+      onClick: () => {
+        setStudioLaunchPayload({ startBlank: true, openProducts: true, returnTo: '/more' });
+        navigate('/studio');
+      },
     });
 
     items.push({

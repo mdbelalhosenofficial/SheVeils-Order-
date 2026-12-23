@@ -12,6 +12,8 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    env:
+      ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
 
     steps:
       - name: Checkout repository
@@ -36,7 +38,15 @@ jobs:
           key: sheveils-android-debug-keystore-v1
 
       - name: Install dependencies
-        run: npm install --legacy-peer-deps
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci --legacy-peer-deps
+          else
+            npm install --legacy-peer-deps
+          fi
+
+      - name: Type check
+        run: npm run lint
 
       - name: Sync App Version from GitHub Tag or package.json
         run: |
@@ -60,11 +70,10 @@ jobs:
 
       - name: Add and sync Capacitor Android
         run: |
-          npm install @capacitor/core @capacitor/cli @capacitor/android @capacitor/app @capacitor/filesystem @capacitor/share @capacitor/status-bar @capacitor/keyboard @capacitor/haptics @capacitor/assets --legacy-peer-deps
           if [ ! -d "android" ]; then
             npx cap add android
           fi
-          npx @capacitor/assets generate --android --iconBackgroundColor '#000000' --splashBackgroundColor '#000000'
+          npx --yes @capacitor/assets generate --android --iconBackgroundColor '#eef3ff' --splashBackgroundColor '#eef3ff'
           npx cap sync android
 
       - name: Cache Gradle packages
@@ -167,6 +176,9 @@ jobs:
               --out ../apk-out/SheVeils.apk \
               "$ALIGNED_APK"
             rm -f release.keystore "$ALIGNED_APK"
+          elif [[ "${GITHUB_REF:-}" == refs/tags/* ]]; then
+            echo "ERROR: Release tag build requires ANDROID_KEYSTORE_BASE64 secret to avoid publishing a debug-signed APK."
+            exit 1
           else
             run_gradle assembleDebug
             cp app/build/outputs/apk/debug/app-debug.apk ../apk-out/SheVeils.apk

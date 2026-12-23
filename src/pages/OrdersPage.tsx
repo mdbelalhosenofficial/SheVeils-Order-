@@ -390,16 +390,20 @@ export const OrdersPage: React.FC = () => {
     for (const o of activeTabOrders) {
       const st = normalizeOrderStatus(o.status);
       const tot = Number(o.total) || 0;
+      const payBd = getPaymentBreakdown(o);
       if (st === 'order_cancelled') {
         cancelledCount += 1;
         cancelledAmount += tot;
       } else if (st === 'order_returned') {
         returnedCount += 1;
         returnedAmount += tot;
+      } else if (st === 'partly_delivered') {
+        activeCount += 1;
+        activeAmount += Math.min(tot, Math.max(0, payBd.totalPaid));
       } else if (!isExcludedFromRevenueStatus(st)) {
         activeCount += 1;
         activeAmount += tot;
-        activeDue += getPaymentBreakdown(o).dueAmount;
+        activeDue += payBd.dueAmount;
       }
     }
 
@@ -967,7 +971,13 @@ export const OrdersPage: React.FC = () => {
                     </span>
                     <span className="shrink-0">·</span>
                     <span className="shrink-0">
-                      {lang === 'bn' ? 'বিক্রি' : 'Sales'}{' '}
+                      {statusFilter === 'partly_delivered'
+                        ? lang === 'bn'
+                          ? 'আদায়'
+                          : 'Collected'
+                        : lang === 'bn'
+                          ? 'বিক্রি'
+                          : 'Sales'}{' '}
                       <strong className="text-[var(--text)]">{fmtBDT(filteredSummary.activeAmount)}</strong>
                     </span>
                     {filteredSummary.activeDue > 0 && (
@@ -1022,31 +1032,7 @@ export const OrdersPage: React.FC = () => {
             </div>
           )}
 
-          {/* Compact link on Partly Delivered tab so Delivered orders never appear mixed into this list */}
-          {statusFilter === 'partly_delivered' &&
-            partlyDeliveredCandidates.length > 0 &&
-            perms.change_order_status && (
-              <div
-                data-no-swipe="true"
-                className="flex items-center justify-between gap-2 rounded-xl border border-cyan-500/25 bg-cyan-500/[0.05] px-3 py-2 text-[11px]"
-              >
-                <span className="font-semibold text-cyan-800 dark:text-cyan-200">
-                  {lang === 'bn'
-                    ? `ডেলিভারড ট্যাবে ${partlyDeliveredCandidates.length}টি সম্ভাব্য আংশিক অর্ডার পাওয়া গেছে`
-                    : `${partlyDeliveredCandidates.length} possible partial order(s) found in Delivered`}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    selectStatusFilter('order_delivered');
-                    setShowPartialDetector(true);
-                  }}
-                  className="font-bold text-cyan-700 dark:text-cyan-300 underline cursor-pointer shrink-0 whitespace-nowrap"
-                >
-                  {lang === 'bn' ? 'ডেলিভারডে দেখুন' : 'View in Delivered'}
-                </button>
-              </div>
-            )}
+          {/* Smart Partly Delivered Auto-Detector lives strictly on the Order Delivered tab so Partly Delivered matches every other tab cleanly */}
 
           {/* Smart Partly Delivered Auto-Detector (shown exclusively on Order Delivered tab) */}
           {statusFilter === 'order_delivered' &&
@@ -1210,7 +1196,7 @@ export const OrdersPage: React.FC = () => {
                   ))}
                 </div>
 
-                {hasNextPage && (
+                {hasNextPage && statusFilter !== 'partly_delivered' && (
                   <div ref={loadMoreRef} className="pt-2 flex justify-center">
                     <button
                       type="button"

@@ -40,7 +40,7 @@ export function buildReceiptHtml(
     typeof window !== 'undefined' && window.location?.origin ? window.location.origin : '';
   const officialLogoUrl = `${origin}${CATALOG_LOGO_DARK_URL}`;
   const logoFallbackName = esc(company.name || 'SheVeils');
-  const logoHtml = `<img src="${esc(officialLogoUrl)}" crossorigin="anonymous" alt="${logoFallbackName}" style="height:56px;width:auto;max-width:210px;display:block;object-fit:contain;background:transparent;" onerror="this.style.display='none';if(this.nextElementSibling){this.nextElementSibling.style.display='inline-block';}"><span style="display:none;font-size:24px;font-weight:800;color:#144530;line-height:1;">${logoFallbackName}</span>`;
+  const logoHtml = `<img src="${esc(officialLogoUrl)}" crossorigin="anonymous" alt="${logoFallbackName}" data-receipt-logo="1" style="height:56px;width:auto;max-width:210px;display:block;object-fit:contain;background:transparent;"><span data-receipt-logo-fallback="1" style="display:none;font-size:24px;font-weight:800;color:#144530;line-height:1;">${logoFallbackName}</span>`;
 
   const itemsHtml = (order.items || [])
     .map((it) => {
@@ -181,6 +181,15 @@ async function renderReceiptCanvas(order: Order, company: CompanySettings, lang:
   const wrapper = document.createElement('div');
   wrapper.style.cssText = 'position:fixed;left:-9999px;top:0;pointer-events:none;';
   wrapper.innerHTML = buildReceiptHtml(order, company, lang);
+  wrapper.querySelectorAll<HTMLImageElement>('img[data-receipt-logo="1"]').forEach((img) => {
+    const showFallback = () => {
+      img.style.display = 'none';
+      const fallback = img.nextElementSibling as HTMLElement | null;
+      if (fallback) fallback.style.display = 'inline-block';
+    };
+    img.addEventListener('error', showFallback, { once: true });
+    if (img.complete && img.naturalWidth === 0) showFallback();
+  });
   document.body.appendChild(wrapper);
   try {
     return await html2canvas(wrapper.firstElementChild as HTMLElement, {
@@ -220,7 +229,7 @@ export function printSingleReceipt(order: Order, company: CompanySettings, lang:
   <html>
     <head>
       <meta charset="utf-8" />
-      <title>Receipt #${order.order_no}</title>
+      <title>Receipt #${esc(order.order_no)}</title>
       <style>
         body { margin: 0; padding: 16px; background: #fff; font-family: 'Noto Sans Bengali', system-ui, sans-serif; }
         #receipt-render-area { width: 100% !important; max-width: 760px; margin: 0 auto; padding: 16px !important; }
@@ -237,15 +246,55 @@ export function printSingleReceipt(order: Order, company: CompanySettings, lang:
   iframe.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0;';
   document.body.appendChild(iframe);
   const doc = iframe.contentWindow?.document;
-  if (!doc) return;
+  if (!doc) {
+    iframe.remove();
+    return;
+  }
   doc.open();
   doc.write(html);
   doc.close();
-  setTimeout(() => {
+
+  const imgs = Array.from(doc.querySelectorAll<HTMLImageElement>('img'));
+  imgs.forEach((img) => {
+    if (img.dataset.receiptLogo === '1') {
+      const showFallback = () => {
+        img.style.display = 'none';
+        const fallback = img.nextElementSibling as HTMLElement | null;
+        if (fallback) fallback.style.display = 'inline-block';
+      };
+      img.addEventListener('error', showFallback, { once: true });
+      if (img.complete && img.naturalWidth === 0) showFallback();
+    }
+  });
+
+  let printed = false;
+  const triggerPrint = () => {
+    if (printed) return;
+    printed = true;
     iframe.contentWindow?.focus();
     iframe.contentWindow?.print();
-    setTimeout(() => {
-      if (iframe.parentNode) document.body.removeChild(iframe);
+    window.setTimeout(() => {
+      iframe.remove();
     }, 1500);
-  }, 450);
+  };
+
+  if (imgs.length === 0) {
+    window.setTimeout(triggerPrint, 250);
+    return;
+  }
+
+  let pending = imgs.length;
+  const onSettled = () => {
+    pending -= 1;
+    if (pending <= 0) window.setTimeout(triggerPrint, 100);
+  };
+  imgs.forEach((img) => {
+    if (img.complete) {
+      onSettled();
+    } else {
+      img.addEventListener('load', onSettled, { once: true });
+      img.addEventListener('error', onSettled, { once: true });
+    }
+  });
+  window.setTimeout(triggerPrint, 1500);
 }

@@ -56,6 +56,7 @@ import {
   Shapes,
   Share2,
   ShieldCheck,
+  ShoppingBag,
   SlidersHorizontal,
   Sparkles,
   SplitSquareHorizontal,
@@ -71,7 +72,7 @@ import {
 } from 'lucide-react';
 import { useI18n } from '@/i18n';
 import { useToast } from '@/hooks/useToast';
-import { useSettings } from '@/hooks/useAppData';
+import { useProducts, useSettings } from '@/hooks/useAppData';
 import { consumeStudioLaunchPayload, type StudioLaunchTab } from '@/lib/studioBridge';
 import {
   BRAND_COLOR_PALETTES,
@@ -148,6 +149,9 @@ import StudioDraftsModal from '@/components/studio/StudioDraftsModal';
 import StudioBackgroundPanel from '@/components/studio/StudioBackgroundPanel';
 import PixelLabLayersDrawer from '@/components/studio/PixelLabLayersDrawer';
 import StudioPriceEditModal from '@/components/studio/StudioPriceEditModal';
+import StudioProductPickerModal, {
+  type StudioProductSelection,
+} from '@/components/studio/StudioProductPickerModal';
 import { MaskShapeGlyph, StickerThumbGlyph } from '@/components/studio/StudioShapeGlyph';
 
 type StudioTab = StudioLaunchTab;
@@ -263,6 +267,7 @@ export const PhotoStudioPage: React.FC = () => {
   const { showToast } = useToast();
   const navigate = useNavigate();
   const { data: settings } = useSettings();
+  const { data: liveProducts = [] } = useProducts();
   const companyPhone = settings?.company?.phone || '+8801329205695';
 
   // Read launch context once on mount
@@ -369,6 +374,9 @@ export const PhotoStudioPage: React.FC = () => {
   const [croppingLayerId, setCroppingLayerId] = useState<string | null>(null);
   const [quickEditTextId, setQuickEditTextId] = useState<string | null>(null);
   const [quickEditBadgeId, setQuickEditBadgeId] = useState<string | null>(null);
+  const [productPickerOpen, setProductPickerOpen] = useState<boolean>(() =>
+    Boolean(launchRef.current?.openProducts),
+  );
 
   const [nudgeStepPx, setNudgeStepPx] = useState<1 | 5 | 15>(5);
   const [savingProduct, setSavingProduct] = useState(false);
@@ -1440,6 +1448,143 @@ export const PhotoStudioPage: React.FC = () => {
     triggerHaptic('success');
   };
 
+  const handleInsertProduct = (item: StudioProductSelection) => {
+    const numericPrice = String(item.price || '0').replace(/[^\d.]/g, '') || '0';
+    pushHistory();
+    clearStudioCaches();
+
+    if (item.mode === 'photo-only') {
+      if (!item.imageUrl) {
+        showToast(lang === 'bn' ? 'এই প্রোডাক্টে কোনো ছবি নেই' : 'No image found for this product');
+        return;
+      }
+      const imgLayer = createDefaultImageLayer(item.imageUrl, {
+        name: item.name.slice(0, 18),
+        x: 0.5,
+        y: 0.5,
+        widthFrac: 0.72,
+      });
+      setDoc((prev) => ({ ...prev, layers: [...prev.layers, imgLayer] }));
+      setSelectedId(imgLayer.id);
+      setProjectTitle(item.name);
+      setPixTab('objects');
+      setActiveTab('image');
+      setProductPickerOpen(false);
+      triggerHaptic('success');
+      showToast(lang === 'bn' ? 'প্রোডাক্টের ছবি যোগ হয়েছে' : 'Product photo added');
+      return;
+    }
+
+    if (item.mode === 'price-only') {
+      const badgeLayer = createDefaultBadgeLayer({
+        name: item.name.slice(0, 16),
+        variant: 'emerald-pill',
+        price: numericPrice,
+        label: item.name.length <= 16 ? item.name.toUpperCase() : '',
+        x: 0.76,
+        y: 0.78,
+      });
+      setDoc((prev) => ({ ...prev, layers: [...prev.layers, badgeLayer] }));
+      setSelectedId(badgeLayer.id);
+      setPixTab('objects');
+      setActiveTab('badge');
+      setProductPickerOpen(false);
+      triggerHaptic('success');
+      showToast(lang === 'bn' ? 'প্রাইস ট্যাগ যোগ হয়েছে' : 'Price tag added');
+      return;
+    }
+
+    // Full clean editable Product Card (PixelLab-style, airy studio layout)
+    const fresh = createBlankDocument('ig_post', 'pure-white');
+    fresh.frameStyle = 'gold-double';
+    const cardLayers: StudioLayer[] = [
+      createDefaultLogoLayer('dark', { x: 0.5, y: 0.085, widthFrac: 0.25 }),
+    ];
+
+    if (item.imageUrl) {
+      cardLayers.push(
+        createDefaultImageLayer(item.imageUrl, {
+          name: item.name.slice(0, 18),
+          x: 0.5,
+          y: 0.43,
+          widthFrac: 0.62,
+          maskShape: 'rounded',
+          borderWidth: 2,
+          borderColor: '#E8DEC8',
+        }),
+      );
+    }
+
+    const titleLayer = createDefaultTextLayer({
+      name: 'Product Name',
+      text: item.name,
+      fontId: 'playfair',
+      fontSizeFrac: item.name.length > 26 ? 0.038 : 0.046,
+      color: '#0D3F2A',
+      bold: true,
+      x: 0.5,
+      y: item.imageUrl ? 0.755 : 0.44,
+      maxWidthFrac: 0.82,
+    });
+    cardLayers.push(titleLayer);
+
+    const metaParts: string[] = [];
+    if (item.sizes) metaParts.push(`Sizes: ${item.sizes}`);
+    if (item.variants && item.variants.length > 0) metaParts.push(item.variants.slice(0, 4).join(' · '));
+    else if (item.details) metaParts.push(item.details);
+    if (metaParts.length > 0) {
+      cardLayers.push(
+        createDefaultTextLayer({
+          name: 'Details',
+          text: metaParts.join('  |  '),
+          fontId: 'jakarta',
+          fontSizeFrac: 0.022,
+          color: '#5A615E',
+          x: 0.5,
+          y: item.imageUrl ? 0.815 : 0.53,
+          maxWidthFrac: 0.84,
+        }),
+      );
+    }
+
+    const priceBadge = createDefaultBadgeLayer({
+      name: 'Price Tag',
+      variant: 'luxury-gold',
+      price: numericPrice,
+      label: '',
+      x: item.imageUrl ? 0.77 : 0.5,
+      y: item.imageUrl ? 0.64 : 0.65,
+      scale: 0.96,
+    });
+    cardLayers.push(priceBadge);
+
+    cardLayers.push(
+      createDefaultTextLayer({
+        name: 'Phone',
+        text: `${settings?.company?.name || 'SheVeils'} · ${companyPhone}`,
+        fontId: 'jakarta',
+        fontSizeFrac: 0.021,
+        color: '#7A561E',
+        x: 0.5,
+        y: 0.915,
+      }),
+    );
+
+    fresh.layers = cardLayers;
+    setDoc(fresh);
+    setProjectTitle(item.name);
+    setSelectedId(priceBadge.id);
+    setPixTab('objects');
+    setSheetOpen(false);
+    setProductPickerOpen(false);
+    triggerHaptic('success');
+    showToast(
+      lang === 'bn'
+        ? 'প্রোডাক্ট কার্ড তৈরি হয়েছে — যেকোনো অংশ ট্যাপ করে এডিট করুন'
+        : 'Product card created — tap any layer to edit',
+    );
+  };
+
   const handleExportAction = async (opts: {
     dataUrl: string;
     mime: string;
@@ -1704,6 +1849,17 @@ export const PhotoStudioPage: React.FC = () => {
                 >
                   <Type className="w-4 h-4 text-[#2D70E8]" />
                   <span>{lang === 'bn' ? 'নতুন টেক্সট' : 'Text'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setProductPickerOpen(true);
+                    setShowAddMenu(false);
+                  }}
+                  className="w-full px-2.5 py-2 rounded-lg hover:bg-[var(--st-elev-hover)] flex items-center gap-2.5 text-left cursor-pointer"
+                >
+                  <ShoppingBag className="w-4 h-4 text-[#166241]" />
+                  <span>{lang === 'bn' ? 'প্রোডাক্ট কার্ড / টেমপ্লেট' : 'Product Card'}</span>
                 </button>
                 <button
                   type="button"
@@ -2138,14 +2294,43 @@ export const PhotoStudioPage: React.FC = () => {
               {selectedLayer ? (
                 <>
                   {selectedLayer.type === 'image' && (
-                    <button
-                      type="button"
-                      onClick={() => setCroppingLayerId(selectedLayer.id)}
-                      className="h-7 px-2.5 rounded-lg bg-[#166241] hover:bg-[#1C754E] text-white text-[11px] font-medium flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
-                    >
-                      <Crop className="w-3.5 h-3.5" />
-                      <span>{lang === 'bn' ? 'ক্রপ' : 'Crop'}</span>
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setCroppingLayerId(selectedLayer.id)}
+                        className="h-7 px-2.5 rounded-lg bg-[#166241] hover:bg-[#1C754E] text-white text-[11px] font-medium flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                      >
+                        <Crop className="w-3.5 h-3.5" />
+                        <span>{lang === 'bn' ? 'ক্রপ' : 'Crop'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const nextOn = !selectedLayer.bgRemoveEnabled;
+                          updateLayer<ImageLayer>(
+                            selectedLayer.id,
+                            {
+                              bgRemoveEnabled: nextOn,
+                              bgDecontaminate:
+                                selectedLayer.bgDecontaminate === undefined
+                                  ? true
+                                  : selectedLayer.bgDecontaminate,
+                            },
+                            true,
+                          );
+                          setPixTab('objects');
+                          openSheetTool('eraser');
+                        }}
+                        className={`h-7 px-2.5 rounded-lg text-[11px] font-medium flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
+                          selectedLayer.bgRemoveEnabled
+                            ? 'bg-[#C8A355] text-[#141619]'
+                            : 'bg-[#2D70E8] hover:bg-[#1D57C2] text-white'
+                        }`}
+                      >
+                        <Wand2 className="w-3.5 h-3.5" />
+                        <span>{lang === 'bn' ? 'BG রিমুভ' : 'BG Remove'}</span>
+                      </button>
+                    </>
                   )}
                   {selectedLayer.type === 'text' && (
                     <button
@@ -2780,6 +2965,42 @@ export const PhotoStudioPage: React.FC = () => {
                               updateLayer<ImageLayer>(selectedLayer.id, { bgFeather: v })
                             }
                           />
+                          <div className="grid grid-cols-2 gap-1.5 pt-0.5">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                updateLayer<ImageLayer>(
+                                  selectedLayer.id,
+                                  { bgRemoveHoles: !selectedLayer.bgRemoveHoles },
+                                  true,
+                                )
+                              }
+                              className={`h-8 px-2 rounded-lg text-[10.5px] font-medium border cursor-pointer transition-colors ${
+                                selectedLayer.bgRemoveHoles
+                                  ? 'bg-[#166241]/20 border-[#166241] text-emerald-500'
+                                  : 'bg-[var(--st-elev)] border-[var(--st-border)] text-[var(--st-text-muted)]'
+                              }`}
+                            >
+                              {lang === 'bn' ? 'ভিতরের ফাঁকা মুছুন' : 'Inner Holes'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                updateLayer<ImageLayer>(
+                                  selectedLayer.id,
+                                  { bgDecontaminate: !(selectedLayer.bgDecontaminate ?? true) },
+                                  true,
+                                )
+                              }
+                              className={`h-8 px-2 rounded-lg text-[10.5px] font-medium border cursor-pointer transition-colors ${
+                                (selectedLayer.bgDecontaminate ?? true)
+                                  ? 'bg-[#166241]/20 border-[#166241] text-emerald-500'
+                                  : 'bg-[var(--st-elev)] border-[var(--st-border)] text-[var(--st-text-muted)]'
+                              }`}
+                            >
+                              {lang === 'bn' ? 'এজ ক্লিন / হ্যালো' : 'Halo Clean'}
+                            </button>
+                          </div>
                         </div>
                       )}
                     </div>
@@ -3849,6 +4070,105 @@ export const PhotoStudioPage: React.FC = () => {
                   </p>
                 ) : (
                   <>
+                    {/* 1-Tap Smart BG Removal right at top of Eraser */}
+                    <div className="p-2.5 rounded-xl bg-[var(--st-elev)] border border-[var(--st-border)] space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <Wand2 className="w-3.5 h-3.5 text-[#C8A355] shrink-0" />
+                          <span className="text-[11.5px] font-semibold text-[var(--st-text)] truncate">
+                            {lang === 'bn' ? 'অটো BG রিমুভ (স্মার্ট)' : 'Smart Auto BG Remove'}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateLayer<ImageLayer>(
+                              selectedLayer.id,
+                              {
+                                bgRemoveEnabled: !selectedLayer.bgRemoveEnabled,
+                                bgDecontaminate: selectedLayer.bgDecontaminate ?? true,
+                              },
+                              true,
+                            )
+                          }
+                          className={`px-3 py-1 rounded-md text-[10.5px] font-semibold cursor-pointer transition-colors shrink-0 ${
+                            selectedLayer.bgRemoveEnabled
+                              ? 'bg-[#166241] text-white'
+                              : 'bg-[#2D70E8] text-white hover:bg-[#1D57C2]'
+                          }`}
+                        >
+                          {selectedLayer.bgRemoveEnabled
+                            ? lang === 'bn'
+                              ? 'চালু ✓'
+                              : 'ON ✓'
+                            : lang === 'bn'
+                              ? 'চালু করুন'
+                              : 'Remove BG'}
+                        </button>
+                      </div>
+                      {selectedLayer.bgRemoveEnabled && (
+                        <div className="space-y-2">
+                          <StudioSlider
+                            label={lang === 'bn' ? 'সেনসিটিভিটি' : 'Tolerance'}
+                            value={selectedLayer.bgTolerance}
+                            min={10}
+                            max={95}
+                            onChange={(v) =>
+                              updateLayer<ImageLayer>(selectedLayer.id, { bgTolerance: v })
+                            }
+                          />
+                          <StudioSlider
+                            label={lang === 'bn' ? 'এজ সফটনেস' : 'Feather'}
+                            value={selectedLayer.bgFeather}
+                            min={0}
+                            max={45}
+                            onChange={(v) =>
+                              updateLayer<ImageLayer>(selectedLayer.id, { bgFeather: v })
+                            }
+                          />
+                          <div className="grid grid-cols-2 gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                updateLayer<ImageLayer>(
+                                  selectedLayer.id,
+                                  { bgRemoveHoles: !selectedLayer.bgRemoveHoles },
+                                  true,
+                                )
+                              }
+                              className={`h-8 px-2 rounded-lg text-[10.5px] font-medium border cursor-pointer transition-colors ${
+                                selectedLayer.bgRemoveHoles
+                                  ? 'bg-[#166241]/20 border-[#166241] text-emerald-500'
+                                  : 'bg-[var(--st-surface)] border-[var(--st-border)] text-[var(--st-text-muted)]'
+                              }`}
+                            >
+                              {lang === 'bn' ? 'ভিতরের ফাঁকা মুছুন' : 'Inner Holes'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                updateLayer<ImageLayer>(
+                                  selectedLayer.id,
+                                  { bgDecontaminate: !(selectedLayer.bgDecontaminate ?? true) },
+                                  true,
+                                )
+                              }
+                              className={`h-8 px-2 rounded-lg text-[10.5px] font-medium border cursor-pointer transition-colors ${
+                                (selectedLayer.bgDecontaminate ?? true)
+                                  ? 'bg-[#166241]/20 border-[#166241] text-emerald-500'
+                                  : 'bg-[var(--st-surface)] border-[var(--st-border)] text-[var(--st-text-muted)]'
+                              }`}
+                            >
+                              {lang === 'bn' ? 'এজ ক্লিন / হ্যালো' : 'Halo Clean'}
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="text-[10.5px] font-medium text-[var(--st-text-muted)]">
+                      {lang === 'bn' ? 'সূক্ষ্ম ব্রাশ দিয়ে মুছুন / ফিরিয়ে আনুন' : 'Fine Manual Brush'}
+                    </div>
                     <div className="grid grid-cols-2 gap-2">
                       <button
                         type="button"
@@ -4468,6 +4788,14 @@ export const PhotoStudioPage: React.FC = () => {
               <>
                 <button
                   type="button"
+                  onClick={() => setProductPickerOpen(true)}
+                  className="shrink-0 w-[64px] h-[54px] rounded-xl bg-[#166241]/12 hover:bg-[#166241]/20 border border-[#166241]/40 flex flex-col items-center justify-center gap-1 text-[9.5px] font-semibold text-[#166241] cursor-pointer"
+                >
+                  <ShoppingBag className="w-5 h-5" />
+                  <span className="truncate max-w-full">{lang === 'bn' ? 'প্রোডাক্ট' : 'products'}</span>
+                </button>
+                <button
+                  type="button"
                   onClick={() => setShowDraftsModal(true)}
                   className="shrink-0 w-[62px] h-[54px] rounded-xl hover:bg-[var(--st-elev)] flex flex-col items-center justify-center gap-1 text-[9.5px] font-medium text-[var(--st-text-soft)] cursor-pointer border border-transparent"
                 >
@@ -4580,21 +4908,30 @@ export const PhotoStudioPage: React.FC = () => {
             {pixTab === 'objects' && (
               <>
                 {[
-                  { id: 'stickers', bn: 'স্টিকার', en: 'stickers', Icon: Sparkles, active: sheetOpen && activeTab === 'stickers', onClick: () => openSheetTool('stickers') },
+                  { id: 'products', bn: 'প্রোডাক্ট', en: 'products', Icon: ShoppingBag, active: productPickerOpen, onClick: () => setProductPickerOpen(true) },
                   { id: 'import', bn: 'ছবি আনুন', en: 'import', Icon: ImagePlus, active: false, onClick: () => fileInputRef.current?.click() },
                   {
-                    id: 'price',
-                    bn: 'প্রাইস ট্যাগ',
-                    en: 'price tag',
-                    Icon: Tag,
-                    active: sheetOpen && activeTab === 'badge',
+                    id: 'bg-remove',
+                    bn: 'BG রিমুভ',
+                    en: 'BG remove',
+                    Icon: Wand2,
+                    active: sheetOpen && activeTab === 'eraser',
                     onClick: () => {
-                      if (selectedLayer?.type === 'badge') setQuickEditBadgeId(selectedLayer.id);
-                      else openSheetTool('badge');
+                      if (selectedLayer?.type === 'image') {
+                        updateLayer<ImageLayer>(
+                          selectedLayer.id,
+                          {
+                            bgRemoveEnabled: true,
+                            bgDecontaminate: selectedLayer.bgDecontaminate ?? true,
+                          },
+                          true,
+                        );
+                        openSheetTool('eraser');
+                      } else {
+                        showToast(lang === 'bn' ? 'আগে একটি ছবি সিলেক্ট করুন' : 'Select a photo first');
+                      }
                     },
                   },
-                  { id: 'badge-styles', bn: 'ট্যাগ স্টাইল', en: 'tag style', Icon: LayoutGrid, active: false, onClick: () => openSheetTool('badge') },
-                  { id: 'shapes', bn: 'শেপ/লোগো', en: 'shapes', Icon: Shapes, active: sheetOpen && activeTab === 'add', onClick: () => openSheetTool('add') },
                   {
                     id: 'crop',
                     bn: 'ক্রপ',
@@ -4606,8 +4943,21 @@ export const PhotoStudioPage: React.FC = () => {
                       else showToast(lang === 'bn' ? 'আগে একটি ছবি সিলেক্ট করুন' : 'Select a photo first');
                     },
                   },
+                  {
+                    id: 'price',
+                    bn: 'প্রাইস ট্যাগ',
+                    en: 'price tag',
+                    Icon: Tag,
+                    active: sheetOpen && activeTab === 'badge',
+                    onClick: () => {
+                      if (selectedLayer?.type === 'badge') setQuickEditBadgeId(selectedLayer.id);
+                      else openSheetTool('badge');
+                    },
+                  },
+                  { id: 'stickers', bn: 'স্টিকার', en: 'stickers', Icon: Sparkles, active: sheetOpen && activeTab === 'stickers', onClick: () => openSheetTool('stickers') },
+                  { id: 'shapes', bn: 'শেপ/লোগো', en: 'shapes', Icon: Shapes, active: sheetOpen && activeTab === 'add', onClick: () => openSheetTool('add') },
                   { id: 'photo-edit', bn: 'এডিট/মাস্ক', en: 'mask', Icon: SlidersHorizontal, active: sheetOpen && activeTab === 'image', onClick: () => openSheetTool('image') },
-                  { id: 'eraser', bn: 'ইরেজার', en: 'eraser', Icon: Eraser, active: sheetOpen && activeTab === 'eraser', onClick: () => openSheetTool('eraser') },
+                  { id: 'badge-styles', bn: 'ট্যাগ স্টাইল', en: 'tag style', Icon: LayoutGrid, active: false, onClick: () => openSheetTool('badge') },
                   { id: 'loupe', bn: 'লুপ জুম', en: 'loupe', Icon: Search, active: sheetOpen && activeTab === 'magnifier', onClick: () => openSheetTool('magnifier') },
                 ].map(({ id, bn, en, Icon, active, onClick }) => (
                   <button
@@ -5054,6 +5404,16 @@ export const PhotoStudioPage: React.FC = () => {
           onCopyError={(msg) => showToast(msg, { variant: 'error' })}
         />
       )}
+
+      {/* ==================== LIVE PRODUCT CATALOG PICKER MODAL ==================== */}
+      <StudioProductPickerModal
+        open={productPickerOpen}
+        lang={lang}
+        products={liveProducts}
+        productSizesMap={settings?.company?.product_sizes}
+        onClose={() => setProductPickerOpen(false)}
+        onSelect={handleInsertProduct}
+      />
     </div>
   );
 };

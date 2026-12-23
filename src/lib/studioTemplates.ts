@@ -269,6 +269,8 @@ export interface ImageLayer extends BaseLayer {
   bgRemoveEnabled: boolean;
   bgTolerance: number;
   bgFeather: number;
+  bgRemoveHoles?: boolean;
+  bgDecontaminate?: boolean;
   shadowBlur: number;
   shadowOpacity: number;
   shadowColor?: string;

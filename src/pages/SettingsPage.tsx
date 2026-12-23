@@ -754,6 +754,51 @@ export const SettingsPage: React.FC<{ topSlot?: React.ReactNode }> = ({ topSlot 
     return false;
   };
 
+  const syncProductsEverywhere = async (nextProducts: Product[]) => {
+    qc.setQueryData<Product[]>(['products'], nextProducts);
+    writeLocalJson('products', nextProducts);
+
+    // Keep any legacy local catalog snapshot synchronized with live product updates
+    try {
+      const rawCat = localStorage.getItem('sheveils_catalog_table_v3');
+      if (rawCat) {
+        const parsed = JSON.parse(rawCat);
+        if (Array.isArray(parsed)) {
+          const byId = new Map(nextProducts.map((p) => [p.id, p]));
+          const byName = new Map(nextProducts.map((p) => [p.name.trim().toLowerCase(), p]));
+          const patched = parsed.map((row: Record<string, unknown>) => {
+            const linked =
+              (typeof row.product_id === 'string' && byId.get(row.product_id)) ||
+              byName.get(String(row.name || '').trim().toLowerCase());
+            if (!linked) return row;
+            const sizesArr =
+              settings?.company?.product_sizes?.[linked.id] || linked.sizes || [];
+            return {
+              ...row,
+              product_id: linked.id,
+              name: linked.name,
+              price: String(linked.price ?? 0),
+              variants: linked.variants || row.variants,
+              sizes: sizesArr.length > 0 ? sizesArr.join(', ') : row.sizes,
+              image_path: linked.image_path || row.image_path,
+            };
+          });
+          localStorage.setItem('sheveils_catalog_table_v3', JSON.stringify(patched));
+        }
+      }
+    } catch {
+      // ignore local catalog sync errors
+    }
+
+    await Promise.all([
+      qc.invalidateQueries({ queryKey: ['products'] }),
+      qc.invalidateQueries({ queryKey: ['product_costs'] }),
+      qc.invalidateQueries({ queryKey: ['sales_summary'] }),
+      qc.invalidateQueries({ queryKey: ['profit_summary'] }),
+      qc.invalidateQueries({ queryKey: ['settings'] }),
+    ]);
+  };
+
   const handleAddProduct = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!canManageProducts || !newProdName.trim() || !newProdShort.trim()) return;
@@ -763,12 +808,15 @@ export const SettingsPage: React.FC<{ topSlot?: React.ReactNode }> = ({ topSlot 
       const variants = parseCommaList(newProdVariants);
       const customSizes = parseCommaList(newProdSizes);
       const nextSort = products.length > 0 ? Math.max(...products.map((p) => p.sort)) + 1 : 0;
+      const cleanName = newProdName.trim();
+      const cleanShort = newProdShort.trim().toUpperCase();
+      const cleanPrice = Math.max(0, Number(newProdPrice) || 0);
       const { data, error } = await supabase
         .from('products')
         .insert({
-          name: newProdName.trim(),
-          short: newProdShort.trim().toUpperCase(),
-          price: Math.max(0, Number(newProdPrice) || 0),
+          name: cleanName,
+          short: cleanShort,
+          price: cleanPrice,
           variants,
           sort: nextSort,
           active: true,
@@ -776,6 +824,19 @@ export const SettingsPage: React.FC<{ topSlot?: React.ReactNode }> = ({ topSlot 
         .select('id')
         .single();
       if (error) throw error;
+
+      const addedProd: Product | null = data?.id
+        ? {
+            id: data.id,
+            name: cleanName,
+            short: cleanShort,
+            price: cleanPrice,
+            variants,
+            sizes: customSizes,
+            sort: nextSort,
+            active: true,
+          }
+        : null;
 
       if (data?.id) {
         await supabase.from('product_costs').upsert({
@@ -796,8 +857,7 @@ export const SettingsPage: React.FC<{ topSlot?: React.ReactNode }> = ({ topSlot 
       setNewProdCost('');
       setNewProdVariants('');
       setNewProdSizes('');
-      await qc.invalidateQueries({ queryKey: ['products'] });
-      await qc.invalidateQueries({ queryKey: ['product_costs'] });
+      await syncProductsEverywhere(addedProd ? [...products, addedProd] : products);
       showToast(t('added'));
     } catch (err) {
       showToast((err as Error).message, { variant: 'error' });
@@ -826,13 +886,17 @@ export const SettingsPage: React.FC<{ topSlot?: React.ReactNode }> = ({ topSlot 
     try {
       const variants = parseCommaList(editProdVariants);
       const customSizes = parseCommaList(editProdSizes);
+      const cleanName = editProdName.trim();
+      const cleanShort = editProdShort.trim().toUpperCase();
+      const cleanPrice = Math.max(0, Number(editProdPrice) || 0);
+      const cleanCost = Math.max(0, Number(editProdCost) || 0);
 
       const { error } = await supabase
         .from('products')
         .update({
-          name: editProdName.trim(),
-          short: editProdShort.trim().toUpperCase(),
-          price: Math.max(0, Number(editProdPrice) || 0),
+          name: cleanName,
+          short: cleanShort,
+          price: cleanPrice,
           variants,
         })
         .eq('id', editingProdId);
@@ -840,7 +904,7 @@ export const SettingsPage: React.FC<{ topSlot?: React.ReactNode }> = ({ topSlot 
 
       const { error: costErr } = await supabase.from('product_costs').upsert({
         product_id: editingProdId,
-        cost: Math.max(0, Number(editProdCost) || 0),
+        cost: cleanCost,
       });
       if (costErr) throw costErr;
 
@@ -852,11 +916,14 @@ export const SettingsPage: React.FC<{ topSlot?: React.ReactNode }> = ({ topSlot 
       }
       await saveProductSizesMap(nextSizeMap);
 
+      const nextProducts = products.map((p) =>
+        p.id === editingProdId
+          ? { ...p, name: cleanName, short: cleanShort, price: cleanPrice, variants, sizes: customSizes }
+          : p,
+      );
       setEditingProdId(null);
-      await qc.invalidateQueries({ queryKey: ['products'] });
-      await qc.invalidateQueries({ queryKey: ['product_costs'] });
-      await qc.invalidateQueries({ queryKey: ['profit_summary'] });
-      showToast(lang === 'bn' ? 'প্রোডাক্ট আপডেট হয়েছে' : 'Product updated');
+      await syncProductsEverywhere(nextProducts);
+      showToast(lang === 'bn' ? 'প্রোডাক্ট সব জায়গায় আপডেট হয়েছে' : 'Product updated everywhere');
     } catch (err) {
       showToast((err as Error).message, { variant: 'error' });
     } finally {
@@ -885,8 +952,7 @@ export const SettingsPage: React.FC<{ topSlot?: React.ReactNode }> = ({ topSlot 
 
       setConfirmDeleteProdId(null);
       if (editingProdId === prod.id) setEditingProdId(null);
-      await qc.invalidateQueries({ queryKey: ['products'] });
-      await qc.invalidateQueries({ queryKey: ['product_costs'] });
+      await syncProductsEverywhere(products.filter((p) => p.id !== prod.id));
       showToast(lang === 'bn' ? 'প্রোডাক্ট মুছে ফেলা হয়েছে' : 'Product deleted');
     } catch (err) {
       showToast((err as Error).message, { variant: 'error' });
@@ -908,7 +974,9 @@ export const SettingsPage: React.FC<{ topSlot?: React.ReactNode }> = ({ topSlot 
         .eq('id', prod.id);
       if (error) throw error;
       if (oldPath) await removeMediaPath(oldPath);
-      await qc.invalidateQueries({ queryKey: ['products'] });
+      await syncProductsEverywhere(
+        products.map((p) => (p.id === prod.id ? { ...p, image_path: newPath } : p)),
+      );
       showToast(lang === 'bn' ? 'HD ছবি আপলোড হয়েছে' : 'HD photo uploaded');
     } catch (err) {
       showToast((err as Error).message, { variant: 'error' });
@@ -921,12 +989,15 @@ export const SettingsPage: React.FC<{ topSlot?: React.ReactNode }> = ({ topSlot 
     if (!canManageProducts) return;
     if (!requireOnlineForCatalog()) return;
     try {
+      const nextActive = !prod.active;
       const { error } = await supabase
         .from('products')
-        .update({ active: !prod.active })
+        .update({ active: nextActive })
         .eq('id', prod.id);
       if (error) throw error;
-      await qc.invalidateQueries({ queryKey: ['products'] });
+      await syncProductsEverywhere(
+        products.map((p) => (p.id === prod.id ? { ...p, active: nextActive } : p)),
+      );
     } catch (err) {
       showToast((err as Error).message, { variant: 'error' });
     }

@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   ArrowDown,
   ArrowUp,
@@ -24,13 +24,13 @@ import { supabase } from '@/lib/supabase';
 import { copyTextNativeOrWeb } from '@/lib/native';
 import { triggerHaptic } from '@/lib/haptics';
 import { QuotationModal } from '@/components/QuotationModal';
-import { ProductCatalogTable } from '@/components/ProductCatalogTable';
 import { DailyNotepad } from '@/components/DailyNotepad';
 import { TeamChatPanel } from '@/components/TeamChatPanel';
 import { useTeamMessages } from '@/hooks/useTeamChat';
+import { setStudioLaunchPayload } from '@/lib/studioBridge';
 import type { SavedMessage } from '@/types';
 
-type WorkspaceSubTab = 'chat' | 'messages' | 'catalog' | 'notepad';
+type WorkspaceSubTab = 'chat' | 'messages' | 'notepad';
 
 export const MessagesPage: React.FC = () => {
   const { lang, t } = useI18n();
@@ -38,12 +38,13 @@ export const MessagesPage: React.FC = () => {
   const { perms } = usePermissions();
   const canManageMessages = perms.manage_messages;
   const qc = useQueryClient();
+  const navigate = useNavigate();
   const { data: messages = [], isLoading, isError, refetch } = useSavedMessages();
   const [searchParams, setSearchParams] = useSearchParams();
 
   const tabParam = searchParams.get('tab');
   const resolvedTab: WorkspaceSubTab =
-    tabParam === 'chat' || tabParam === 'catalog' || tabParam === 'notepad' || tabParam === 'messages'
+    tabParam === 'chat' || tabParam === 'notepad' || tabParam === 'messages'
       ? tabParam
       : 'chat';
 
@@ -51,8 +52,13 @@ export const MessagesPage: React.FC = () => {
   const [activeTab, setActiveTab] = useState<WorkspaceSubTab>(resolvedTab);
 
   useEffect(() => {
+    if (tabParam === 'catalog') {
+      setStudioLaunchPayload({ startBlank: true, openProducts: true, returnTo: '/messages' });
+      navigate('/studio', { replace: true });
+      return;
+    }
     setActiveTab(resolvedTab);
-  }, [resolvedTab]);
+  }, [navigate, resolvedTab, tabParam]);
 
   const selectSubTab = (tab: WorkspaceSubTab) => {
     setActiveTab(tab);
@@ -356,14 +362,13 @@ export const MessagesPage: React.FC = () => {
       {/* Sleek Workspace Switcher + Quick Quote */}
       <div className="glass-panel rounded-3xl p-2 flex items-center justify-between gap-2">
         <div
-          className="flex-1 min-w-0 grid grid-cols-4 gap-1 p-0.5 rounded-2xl bg-[var(--surface-2)] border border-[var(--border-subtle)]"
+          className="flex-1 min-w-0 grid grid-cols-3 gap-1 p-0.5 rounded-2xl bg-[var(--surface-2)] border border-[var(--border-subtle)]"
           role="tablist"
         >
           {(
             [
               { id: 'chat', bn: 'টিম চ্যাট', en: 'Team', badge: unreadCounts.total },
               { id: 'messages', bn: 'সেভ মেসেজ', en: 'Saved', badge: 0 },
-              { id: 'catalog', bn: 'ক্যাটালগ', en: 'Catalog', badge: 0 },
               { id: 'notepad', bn: 'নোটপ্যাড', en: 'Notes', badge: 0 },
             ] as const
           ).map((tab) => {
@@ -411,8 +416,6 @@ export const MessagesPage: React.FC = () => {
 
       {activeTab === 'chat' ? (
         <TeamChatPanel />
-      ) : activeTab === 'catalog' ? (
-        <ProductCatalogTable />
       ) : activeTab === 'notepad' ? (
         <DailyNotepad />
       ) : (

@@ -96,7 +96,7 @@ function getProcessedImageCanvas(
     layer.flipH ||
     layer.flipV;
 
-  const cacheKey = `${layer.id}|${qualityEdge}|${layer.src.slice(-32)}|${layer.bgRemoveEnabled ? `${layer.bgTolerance}:${layer.bgFeather}` : '0'}|${layer.brightness}:${layer.contrast}:${layer.saturation}:${layer.blacks}:${layer.warmth}:${layer.sharpness}|${layer.flipH ? 1 : 0}${layer.flipV ? 1 : 0}`;
+  const cacheKey = `${layer.id}|${qualityEdge}|${layer.src.slice(-32)}|${layer.bgRemoveEnabled ? `${layer.bgTolerance}:${layer.bgFeather}:${layer.bgRemoveHoles ? 1 : 0}:${layer.bgDecontaminate === false ? 0 : 1}` : '0'}|${layer.brightness}:${layer.contrast}:${layer.saturation}:${layer.blacks}:${layer.warmth}:${layer.sharpness}|${layer.flipH ? 1 : 0}${layer.flipV ? 1 : 0}`;
 
   let fxCanvas: HTMLCanvasElement;
   const hit = processedLayerCache.get(cacheKey);
@@ -134,6 +134,8 @@ function getProcessedImageCanvas(
           enabled: layer.bgRemoveEnabled,
           tolerance: layer.bgTolerance,
           feather: layer.bgFeather,
+          removeInnerHoles: Boolean(layer.bgRemoveHoles),
+          decontaminateEdge: layer.bgDecontaminate !== false,
           backdrop: 'transparent',
         },
         transform: {

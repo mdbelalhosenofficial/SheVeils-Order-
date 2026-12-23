@@ -18,6 +18,7 @@ export interface StudioLaunchPayload {
   initialPrice?: string;
   initialTab?: StudioLaunchTab;
   startBlank?: boolean;
+  openProducts?: boolean;
   onSaveToProduct?: (file: File) => Promise<void>;
   returnTo?: string;
 }

@@ -3,7 +3,7 @@ import type { Session, User } from '@supabase/supabase-js';
 import { isSupabaseConfigured, supabase } from '@/lib/supabase';
 import { clearAllLocalCaches } from '@/lib/localCache';
 import { clearOrdersMirror } from '@/lib/offlineOrdersStore';
-import { queryClient, resetPrefetchMarker } from '@/lib/queryClient';
+import { idbPersister, queryClient, resetPrefetchMarker } from '@/lib/queryClient';
 import type { StaffMember } from '@/types';
 
 interface CachedUserSnapshot {
@@ -176,7 +176,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           }
 
           if (!data) {
-            setAuthError('এই অ্যাকাউন্টটি staff টেবিলে যোগ করা হয়নি। Owner-কে add_staff.sql চালাতে বলুন।');
+            setAuthError('এই অ্যাকাউন্টটি স্টাফ তালিকায় যুক্ত নেই। অনুগ্রহ করে অ্যাডমিনের সাথে যোগাযোগ করে আপনার অ্যাকাউন্টটি যুক্ত করুন।');
             setStaff(null);
             clearAuthCache();
             return;
@@ -213,7 +213,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     let mounted = true;
     const safetyTimer = window.setTimeout(() => {
       if (mounted) setLoading(false);
-    }, 2500);
+    }, 6000);
 
     supabase.auth
       .getSession()
@@ -296,7 +296,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     try {
       clearOrdersMirror();
       clearAllLocalCaches();
+      localStorage.removeItem('sheveils_staff_profiles_v2');
+      localStorage.removeItem('daily_notes');
+      for (let i = localStorage.length - 1; i >= 0; i--) {
+        const k = localStorage.key(i);
+        if (k && (k.startsWith('sheveils_studio_draft') || k === 'sheveils_daily_notes')) {
+          localStorage.removeItem(k);
+        }
+      }
       queryClient.clear();
+      void idbPersister.removeClient();
       resetPrefetchMarker();
     } catch {
       // ignore

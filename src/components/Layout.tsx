@@ -785,7 +785,7 @@ export const Layout: React.FC = () => {
             {/* Slot 3: Center Raised Rounded-Square Meta Blue "+" Button */}
             <div className="h-full flex items-center justify-center">
               <NavLink
-                to={perms.create_orders ? '/new' : '/messages?tab=catalog'}
+                to={perms.create_orders ? '/new' : '/studio'}
                 onClick={() => triggerHaptic('medium')}
                 title={t('nav_new')}
                 aria-label={t('nav_new')}

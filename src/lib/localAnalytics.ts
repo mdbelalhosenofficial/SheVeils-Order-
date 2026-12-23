@@ -20,18 +20,29 @@ function toDhakaDateKey(iso: string): string {
   return new Date(dhakaMs).toISOString().slice(0, 10);
 }
 
+function getEffectiveOrderRevenue(o: Order): number {
+  const st = normalizeOrderStatus(o.status);
+  if (isExcludedFromRevenueStatus(st)) return 0;
+  const total = Math.max(0, Number(o.total) || 0);
+  if (st === 'partly_delivered') {
+    const paid = getPaymentBreakdown(o).totalPaid;
+    return Math.min(total, Math.max(0, paid));
+  }
+  return total;
+}
+
 export function mergeOrdersWithPendingQueue(
   cachedOrders: Order[],
   pendingOrders: PendingOrderPayload[],
   userId: string,
-  isOwner: boolean,
+  canViewAll: boolean,
 ): Order[] {
   const byId = new Map<string, Order>();
   const clientIds = new Set<string>();
 
   for (const o of cachedOrders) {
     if (!o || o.deleted_at) continue;
-    if (!isOwner && o.created_by !== userId) continue;
+    if (!canViewAll && o.created_by !== userId) continue;
     byId.set(o.id, o);
     if (o.client_id) clientIds.add(o.client_id);
   }
@@ -39,7 +50,7 @@ export function mergeOrdersWithPendingQueue(
   for (const p of pendingOrders) {
     if (p.client_id && clientIds.has(p.client_id)) continue;
     const opt = pendingPayloadToOptimisticOrder(p);
-    if (!isOwner && opt.created_by && opt.created_by !== userId) continue;
+    if (!canViewAll && opt.created_by && opt.created_by !== userId) continue;
     if (!byId.has(opt.id)) {
       byId.set(opt.id, opt);
     }
@@ -74,6 +85,7 @@ export function computeLocalSalesSummary(params: {
   isOwner: boolean;
   teamSalesVisible?: boolean;
   canViewTeamSales?: boolean;
+  canViewAllOrders?: boolean;
   staffList?: StaffMember[];
 }): SalesSummary {
   const {
@@ -85,6 +97,7 @@ export function computeLocalSalesSummary(params: {
     isOwner,
     teamSalesVisible = false,
     canViewTeamSales = false,
+    canViewAllOrders,
     staffList = [],
   } = params;
 
@@ -93,7 +106,12 @@ export function computeLocalSalesSummary(params: {
     if (s.id && s.name) staffMap.set(s.id, s.name);
   }
 
-  const combined = mergeOrdersWithPendingQueue(orders, pendingOrders, userId, isOwner);
+  const combined = mergeOrdersWithPendingQueue(
+    orders,
+    pendingOrders,
+    userId,
+    canViewAllOrders ?? isOwner,
+  );
   const ranged = filterOrdersByDateRange(combined, pFrom, pTo);
 
   let totalOrders = 0;
@@ -169,6 +187,7 @@ export function computeLocalSalesSummary(params: {
     const st = normalizeOrderStatus(o.status);
     const excluded = isExcludedFromRevenueStatus(st);
     const total = Number(o.total) || 0;
+    const effectiveRev = getEffectiveOrderRevenue(o);
     const payBd = getPaymentBreakdown(o);
 
     if (st === 'order_placed') placedOrders++;
@@ -189,9 +208,9 @@ export function computeLocalSalesSummary(params: {
 
     if (!excluded) {
       totalOrders++;
-      revenue += total;
+      revenue += effectiveRev;
       advanceCollected += payBd.totalPaid;
-      outstandingDue += payBd.dueAmount;
+      outstandingDue += st === 'partly_delivered' ? 0 : payBd.dueAmount;
       if (o.location === 'inside') insideCount++;
       else if (o.location === 'outside') outsideCount++;
     }
@@ -213,7 +232,7 @@ export function computeLocalSalesSummary(params: {
     };
     if (!excluded) {
       curStaff.total_orders++;
-      curStaff.revenue += total;
+      curStaff.revenue += effectiveRev;
     }
     if (
       st === 'order_confirmed' ||
@@ -284,7 +303,7 @@ export function computeLocalSalesSummary(params: {
     };
     if (!excluded) {
       curSrc.total_orders++;
-      curSrc.revenue += total;
+      curSrc.revenue += effectiveRev;
     } else {
       curSrc.cancelled_orders++;
       curSrc.cancelled_amount += total;
@@ -304,7 +323,7 @@ export function computeLocalSalesSummary(params: {
     };
     if (!excluded) {
       curDay.total_orders++;
-      curDay.revenue += total;
+      curDay.revenue += effectiveRev;
       if (o.location === 'inside') curDay.inside_count++;
       else if (o.location === 'outside') curDay.outside_count++;
     } else {
@@ -465,7 +484,7 @@ export function computeLocalProfitSummary(params: {
   if (startDate > endDate) startDate = endDate;
 
   const periodDays = diffDaysInclusive(startDate, endDate);
-  const expenseCfg = ownerSettings?.expense || { adDailyUsd: 10, usdRate: 150, wages: [] };
+  const expenseCfg = ownerSettings?.expense || { adDailyUsd: 10, usdRate: 150, wages: [], entries: [] };
   const adDaily =
     Math.max(0, Number(expenseCfg.adDailyUsd) || 0) *
     Math.max(0, Number(expenseCfg.usdRate) || 0);
@@ -473,7 +492,23 @@ export function computeLocalProfitSummary(params: {
 
   const wages = Array.isArray(expenseCfg.wages) ? expenseCfg.wages : [];
   const wageCost = computeProratedWages(wages, startDate, endDate);
-  const operatingCost = Math.round((adCost + wageCost) * 100) / 100;
+
+  // Include custom expense entries matching SQL profit_summary
+  const entries = Array.isArray(expenseCfg.entries) ? expenseCfg.entries : [];
+  const entryByDay = new Map<string, number>();
+  let entriesCostRaw = 0;
+  for (const entry of entries) {
+    const dt = typeof entry?.date === 'string' ? entry.date.slice(0, 10) : '';
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dt)) continue;
+    const amt = Math.max(0, Number(entry?.amount) || 0);
+    if (amt <= 0) continue;
+    entryByDay.set(dt, (entryByDay.get(dt) || 0) + amt);
+    if (dt >= startDate && dt <= endDate) {
+      entriesCostRaw += amt;
+    }
+  }
+  const entriesCost = Math.round(entriesCostRaw * 100) / 100;
+  const operatingCost = Math.round((adCost + wageCost + entriesCost) * 100) / 100;
 
   const costMap = new Map<string, number>();
   for (const pc of productCosts) {
@@ -500,15 +535,29 @@ export function computeLocalProfitSummary(params: {
   >();
 
   for (const o of ranged) {
-    if (isExcludedFromRevenueStatus(o.status)) continue;
-    const rev = Number(o.total) || 0;
+    const st = normalizeOrderStatus(o.status);
+    // Cancelled orders are excluded completely; returned orders still incur courier_cost (matching SQL)
+    if (st === 'order_cancelled') continue;
+
     const orderCourier = o.location === 'inside' ? insideCost : outsideCost;
-    let orderCogs = 0;
-    for (const it of o.items || []) {
-      if (it.kind === 'return') continue;
-      const unitCost = it.product_id ? costMap.get(it.product_id) || 0 : 0;
-      orderCogs += unitCost * Math.max(1, Number(it.qty) || 1);
+    const excludedFromSales = st === 'order_returned';
+    const fullTotal = Math.max(0, Number(o.total) || 0);
+    const rev = excludedFromSales ? 0 : getEffectiveOrderRevenue(o);
+
+    let fullCogs = 0;
+    if (!excludedFromSales) {
+      for (const it of o.items || []) {
+        if (it.kind === 'return') continue;
+        const unitCost = it.product_id ? costMap.get(it.product_id) || 0 : 0;
+        fullCogs += unitCost * Math.max(1, Number(it.qty) || 1);
+      }
     }
+    const orderCogs =
+      st === 'partly_delivered'
+        ? fullTotal > 0
+          ? fullCogs * (rev / fullTotal)
+          : 0
+        : fullCogs;
 
     revenue += rev;
     cogs += orderCogs;
@@ -535,7 +584,8 @@ export function computeLocalProfitSummary(params: {
     .sort((a, b) => a.day.localeCompare(b.day))
     .map((d) => {
       const dayWage = computeProratedWages(wages, d.day, d.day);
-      const dayOpCost = Math.round((adDaily + dayWage) * 100) / 100;
+      const dayEntries = entryByDay.get(d.day) || 0;
+      const dayOpCost = Math.round((adDaily + dayWage + dayEntries) * 100) / 100;
       return {
         day: d.day,
         revenue: Math.round(d.revenue * 100) / 100,

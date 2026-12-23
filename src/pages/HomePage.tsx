@@ -705,7 +705,8 @@ export const HomePage: React.FC = () => {
             type="button"
             onClick={() => {
               triggerHaptic('light');
-              navigate('/messages?tab=catalog');
+              setStudioLaunchPayload({ startBlank: true, openProducts: true, returnTo: '/' });
+              navigate('/studio');
             }}
             className="min-w-[76px] flex-1 rounded-xl py-2 px-2 flex flex-col items-center justify-center gap-1.5 text-center cursor-pointer hover:bg-[var(--surface-2)]"
           >
@@ -713,7 +714,7 @@ export const HomePage: React.FC = () => {
               <TableProperties className="w-4 h-4" />
             </span>
             <span className="text-[11px] font-bold text-[var(--text)] whitespace-nowrap">
-              {lang === 'bn' ? 'প্রোডাক্ট টেবিল' : 'Catalog'}
+              {lang === 'bn' ? 'প্রোডাক্ট কার্ড' : 'Product Cards'}
             </span>
           </button>
 
