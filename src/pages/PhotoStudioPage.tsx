@@ -136,7 +136,10 @@ import {
 import {
   blobToDataUrl,
   formatBytesCompact,
+  sanitizeCleanFilename,
+  stripAiMetadataDeep,
   stripAiMetadataLossless,
+  type StripMode,
   type StripResult,
 } from '@/lib/metadataStripper';
 import { saveOrShareDataUrl } from '@/lib/native';
@@ -398,7 +401,8 @@ export const PhotoStudioPage: React.FC = () => {
   const futureRef = useRef<StudioDocument[]>([]);
   const [, setHistoryTick] = useState(0);
 
-  // Eraser / Restore brush state
+  // Eraser / Restore brush state (explicitly armed so canvas never traps user in erase mode)
+  const [eraserBrushArmed, setEraserBrushArmed] = useState(false);
   const [brushMode, setBrushMode] = useState<'erase' | 'restore'>('erase');
   const [brushSize, setBrushSize] = useState(42);
   const [brushSoftness, setBrushSoftness] = useState(40);
@@ -408,7 +412,8 @@ export const PhotoStudioPage: React.FC = () => {
   const liveMaskLayerIdRef = useRef<string | null>(null);
   const isDrawingMaskRef = useRef(false);
 
-  // AI Label Lossless Stripper state
+  // AI Label Metadata Stripper state
+  const [aiMode, setAiMode] = useState<StripMode>('lossless');
   const [aiFile, setAiFile] = useState<File | null>(null);
   const [aiPreviewUrl, setAiPreviewUrl] = useState<string | null>(null);
   const [aiResult, setAiResult] = useState<StripResult | null>(null);
@@ -453,7 +458,11 @@ export const PhotoStudioPage: React.FC = () => {
   );
   const isMagnifierMode = activeTab === 'magnifier' && magnifier.enabled;
   const isEraserActive =
-    activeTab === 'eraser' && selectedLayer?.type === 'image' && !isMagnifierMode;
+    sheetOpen &&
+    activeTab === 'eraser' &&
+    eraserBrushArmed &&
+    selectedLayer?.type === 'image' &&
+    !isMagnifierMode;
   const croppingLayer = useMemo(
     () =>
       croppingLayerId
@@ -624,6 +633,19 @@ export const PhotoStudioPage: React.FC = () => {
       setCompareOriginal(false);
     }
   }, [compareOriginal, selectedLayer?.type]);
+
+  // Always disarm eraser brush when switching layers
+  useEffect(() => {
+    setEraserBrushArmed(false);
+  }, [selectedId]);
+
+  // Clear brush cursor / drawing state whenever eraser mode is disarmed
+  useEffect(() => {
+    if (!isEraserActive) {
+      setBrushCursor(null);
+      isDrawingMaskRef.current = false;
+    }
+  }, [isEraserActive]);
 
   // Live eraser mask initialization
   useEffect(() => {
@@ -1396,6 +1418,7 @@ export const PhotoStudioPage: React.FC = () => {
     liveMaskLayerIdRef.current = null;
     setDoc(createBlankDocument(doc.formatId, bgPreset));
     setSelectedId(null);
+    setEraserBrushArmed(false);
     setMagnifier((prev) => ({ ...prev, enabled: false }));
     setDraftId(`draft-${Date.now().toString(36)}`);
     setShowResetMenu(false);
@@ -1574,6 +1597,7 @@ export const PhotoStudioPage: React.FC = () => {
     setDoc(fresh);
     setProjectTitle(item.name);
     setSelectedId(priceBadge.id);
+    setEraserBrushArmed(false);
     setPixTab('objects');
     setSheetOpen(false);
     setProductPickerOpen(false);
@@ -1640,9 +1664,10 @@ export const PhotoStudioPage: React.FC = () => {
     }
   };
 
-  // Lossless AI metadata cleaner
-  const handleAiFilePick = async (file: File | undefined) => {
+  // AI metadata cleaner (Lossless binary strip + Deep pixel re-encode)
+  const handleAiFilePick = async (file: File | undefined, modeOverride?: StripMode) => {
     if (!file) return;
+    const mode = modeOverride ?? aiMode;
     setAiFile(file);
     setAiError(null);
     setAiResult(null);
@@ -1650,7 +1675,10 @@ export const PhotoStudioPage: React.FC = () => {
     try {
       const prev = await readFileAsDataUrl(file);
       setAiPreviewUrl(prev);
-      const result = await stripAiMetadataLossless(file);
+      const result =
+        mode === 'deep'
+          ? await stripAiMetadataDeep(file)
+          : await stripAiMetadataLossless(file);
       setAiResult(result);
       triggerHaptic('success');
     } catch (err) {
@@ -1660,12 +1688,27 @@ export const PhotoStudioPage: React.FC = () => {
     }
   };
 
+  const handleAiModeSwitch = (nextMode: StripMode) => {
+    if (nextMode === aiMode) return;
+    setAiMode(nextMode);
+    if (aiFile) {
+      void handleAiFilePick(aiFile, nextMode);
+    }
+  };
+
+  const handleClearAiCleaner = () => {
+    setAiFile(null);
+    setAiPreviewUrl(null);
+    setAiResult(null);
+    setAiError(null);
+  };
+
   const handleDownloadAiClean = async () => {
     if (!aiResult) return;
     try {
       const url = await blobToDataUrl(aiResult.cleanBlob);
       const ext = aiResult.format === 'jpeg' ? 'jpg' : aiResult.format;
-      const cleanName = `${(aiFile?.name || 'sheveils-clean').replace(/\.[^.]+$/, '')}-clean.${ext}`;
+      const cleanName = sanitizeCleanFilename(aiFile?.name, ext);
       const res = await saveOrShareDataUrl({
         dataUrl: url,
         fileName: cleanName,
@@ -1679,9 +1722,13 @@ export const PhotoStudioPage: React.FC = () => {
           ? lang === 'bn'
             ? 'ক্লিন ছবি শেয়ারের জন্য প্রস্তুত'
             : 'Clean image ready'
-          : lang === 'bn'
-            ? 'লসলেস ক্লিন ছবি সেভ হয়েছে'
-            : 'Clean image saved',
+          : aiResult.mode === 'deep'
+            ? lang === 'bn'
+              ? 'ডীপ ক্লিন ছবি সেভ হয়েছে'
+              : 'Deep cleaned image saved'
+            : lang === 'bn'
+              ? 'লসলেস ক্লিন ছবি সেভ হয়েছে'
+              : 'Clean image saved',
       );
     } catch (err) {
       showToast((err as Error).message || 'Download failed', { variant: 'error' });
@@ -1707,7 +1754,7 @@ export const PhotoStudioPage: React.FC = () => {
     { id: 'stickers', labelBn: 'স্টিকার', labelEn: 'Stickers', Icon: Sparkles },
     { id: 'badge', labelBn: 'প্রাইস', labelEn: 'Price', Icon: Tag },
     { id: 'add', labelBn: 'এলিমেন্ট', labelEn: 'Elements', Icon: Shapes },
-    { id: 'eraser', labelBn: 'ইরেজার', labelEn: 'Eraser', Icon: Eraser },
+    { id: 'eraser', labelBn: 'BG / ইরেজার', labelEn: 'BG / Eraser', Icon: Eraser },
     { id: 'magnifier', labelBn: 'লুপ', labelEn: 'Loupe', Icon: Search },
     { id: 'position', labelBn: 'অ্যালাইন', labelEn: 'Arrange', Icon: Move },
     { id: 'layers', labelBn: 'লেয়ার', labelEn: 'Layers', Icon: Layers },
@@ -1715,6 +1762,7 @@ export const PhotoStudioPage: React.FC = () => {
   ];
 
   const openSheetTool = (tool: StudioTab) => {
+    setEraserBrushArmed(false);
     setActiveTab(tool);
     if (tool === 'magnifier' && !magnifier.enabled) {
       setMagnifier((prev) => ({ ...prev, enabled: true }));
@@ -2183,6 +2231,7 @@ export const PhotoStudioPage: React.FC = () => {
                 type="button"
                 onClick={() => {
                   const nextOn = !magnifier.enabled;
+                  setEraserBrushArmed(false);
                   setMagnifier((prev) => ({ ...prev, enabled: nextOn }));
                   if (nextOn) {
                     setPixTab('objects');
@@ -2263,7 +2312,7 @@ export const PhotoStudioPage: React.FC = () => {
             </div>
           </div>
 
-          {/* Magnifier Active Mode Bar */}
+          {/* Active Mode Bar (Magnifier or Manual Eraser Brush) */}
           {isMagnifierMode ? (
             <div className="mt-1 px-3 py-1.5 rounded-lg bg-[var(--st-surface)]/95 border border-[#C8A355]/45 text-[11px] flex items-center gap-2.5 shadow-lg z-20">
               <Search className="w-3.5 h-3.5 text-[#C8A355] shrink-0" />
@@ -2288,6 +2337,30 @@ export const PhotoStudioPage: React.FC = () => {
                 {lang === 'bn' ? 'বন্ধ' : 'Off'}
               </button>
             </div>
+          ) : isEraserActive ? (
+            <div className="mt-1 px-3 py-1.5 rounded-lg bg-[var(--st-surface)]/95 border border-red-400/50 text-[11px] flex items-center gap-2.5 shadow-lg z-20">
+              {brushMode === 'erase' ? (
+                <Eraser className="w-3.5 h-3.5 text-red-400 shrink-0" />
+              ) : (
+                <Paintbrush className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+              )}
+              <span className="text-[var(--st-text)] whitespace-nowrap">
+                {brushMode === 'erase'
+                  ? lang === 'bn'
+                    ? "মুছার ব্রাশ চালু — শেষ করতে 'হয়েছে' চাপুন"
+                    : "Erase brush on — tap 'Done' to move"
+                  : lang === 'bn'
+                    ? "ফিরিয়ে আনার ব্রাশ চালু — শেষ করতে 'হয়েছে' চাপুন"
+                    : "Restore brush on — tap 'Done' to move"}
+              </span>
+              <button
+                type="button"
+                onClick={() => setEraserBrushArmed(false)}
+                className="h-6 px-2.5 rounded-md bg-[#166241] hover:bg-[#1C754E] text-white font-semibold cursor-pointer whitespace-nowrap"
+              >
+                {lang === 'bn' ? 'হয়েছে' : 'Done'}
+              </button>
+            </div>
           ) : (
             /* Contextual Floating Action Bar beneath canvas */
             <div className="mt-1 flex items-center gap-1 bg-[var(--st-surface)]/92 border border-[var(--st-border)] rounded-xl px-1.5 py-1 shadow-lg max-w-full overflow-x-auto no-scrollbar z-20">
@@ -2306,18 +2379,21 @@ export const PhotoStudioPage: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => {
-                          const nextOn = !selectedLayer.bgRemoveEnabled;
-                          updateLayer<ImageLayer>(
-                            selectedLayer.id,
-                            {
-                              bgRemoveEnabled: nextOn,
-                              bgDecontaminate:
-                                selectedLayer.bgDecontaminate === undefined
-                                  ? true
-                                  : selectedLayer.bgDecontaminate,
-                            },
-                            true,
-                          );
+                          if (!selectedLayer.bgRemoveEnabled) {
+                            updateLayer<ImageLayer>(
+                              selectedLayer.id,
+                              {
+                                bgRemoveEnabled: true,
+                                bgRemoveMode: selectedLayer.bgRemoveMode || 'auto',
+                                bgDecontaminate:
+                                  selectedLayer.bgDecontaminate === undefined
+                                    ? true
+                                    : selectedLayer.bgDecontaminate,
+                              },
+                              true,
+                            );
+                          }
+                          setEraserBrushArmed(false);
                           setPixTab('objects');
                           openSheetTool('eraser');
                         }}
@@ -2485,7 +2561,10 @@ export const PhotoStudioPage: React.FC = () => {
                 )}
                 <button
                   type="button"
-                  onClick={() => setSheetOpen(false)}
+                  onClick={() => {
+                    setEraserBrushArmed(false);
+                    setSheetOpen(false);
+                  }}
                   aria-label="Done"
                   className="h-6 px-2.5 rounded-md bg-[#2D70E8] hover:bg-[#1D57C2] text-white text-[10.5px] font-semibold flex items-center gap-1 cursor-pointer"
                 >
@@ -2919,14 +2998,18 @@ export const PhotoStudioPage: React.FC = () => {
                     <div className="pt-3 border-t border-[var(--st-border)] space-y-2.5">
                       <div className="flex items-center justify-between">
                         <span className="text-[11.5px] font-medium text-[var(--st-text)]">
-                          {lang === 'bn' ? 'অটো ব্যাকগ্রাউন্ড রিমুভ' : 'Smart BG Remove'}
+                          {lang === 'bn' ? 'স্মার্ট ব্যাকগ্রাউন্ড রিমুভ' : 'Smart BG Remove'}
                         </span>
                         <button
                           type="button"
                           onClick={() =>
                             updateLayer<ImageLayer>(
                               selectedLayer.id,
-                              { bgRemoveEnabled: !selectedLayer.bgRemoveEnabled },
+                              {
+                                bgRemoveEnabled: !selectedLayer.bgRemoveEnabled,
+                                bgRemoveMode: selectedLayer.bgRemoveMode || 'auto',
+                                bgDecontaminate: selectedLayer.bgDecontaminate ?? true,
+                              },
                               true,
                             )
                           }
@@ -2947,6 +3030,64 @@ export const PhotoStudioPage: React.FC = () => {
                       </div>
                       {selectedLayer.bgRemoveEnabled && (
                         <div className="space-y-2.5">
+                          <div className="grid grid-cols-4 gap-1">
+                            {(
+                              [
+                                { id: 'auto', bn: 'অটো', en: 'Auto' },
+                                { id: 'light', bn: 'সাদা ব্যাক', en: 'Light' },
+                                { id: 'dark', bn: 'কালো ব্যাক', en: 'Dark' },
+                                { id: 'custom', bn: 'রঙ বাছাই', en: 'Color' },
+                              ] as const
+                            ).map((m) => {
+                              const currentMode = selectedLayer.bgRemoveMode || 'auto';
+                              const active = currentMode === m.id;
+                              return (
+                                <button
+                                  key={m.id}
+                                  type="button"
+                                  onClick={() =>
+                                    updateLayer<ImageLayer>(
+                                      selectedLayer.id,
+                                      {
+                                        bgRemoveMode: m.id,
+                                        ...(m.id === 'custom'
+                                          ? { bgTargetColor: selectedLayer.bgTargetColor || '#ffffff' }
+                                          : {}),
+                                      },
+                                      true,
+                                    )
+                                  }
+                                  className={`h-7 px-1 rounded-md text-[10px] font-medium border cursor-pointer transition-colors truncate ${
+                                    active
+                                      ? 'bg-[#2D70E8] border-[#2D70E8] text-white'
+                                      : 'bg-[var(--st-elev)] border-[var(--st-border)] text-[var(--st-text-muted)]'
+                                  }`}
+                                >
+                                  {lang === 'bn' ? m.bn : m.en}
+                                </button>
+                              );
+                            })}
+                          </div>
+                          {(selectedLayer.bgRemoveMode || 'auto') === 'custom' && (
+                            <label className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-[var(--st-elev)] border border-[var(--st-border)] text-[10.5px] text-[var(--st-text-soft)]">
+                              <span>{lang === 'bn' ? 'ব্যাকগ্রাউন্ডের রঙ:' : 'Backdrop color:'}</span>
+                              <div className="flex items-center gap-2">
+                                <span className="font-mono text-[10px] uppercase text-[var(--st-text-muted)]">
+                                  {selectedLayer.bgTargetColor || '#ffffff'}
+                                </span>
+                                <input
+                                  type="color"
+                                  value={selectedLayer.bgTargetColor || '#ffffff'}
+                                  onChange={(e) =>
+                                    updateLayer<ImageLayer>(selectedLayer.id, {
+                                      bgTargetColor: e.target.value,
+                                    })
+                                  }
+                                  className="w-6 h-6 rounded border-0 bg-transparent cursor-pointer p-0"
+                                />
+                              </div>
+                            </label>
+                          )}
                           <StudioSlider
                             label={lang === 'bn' ? 'সেনসিটিভিটি' : 'Tolerance'}
                             value={selectedLayer.bgTolerance}
@@ -2998,7 +3139,7 @@ export const PhotoStudioPage: React.FC = () => {
                                   : 'bg-[var(--st-elev)] border-[var(--st-border)] text-[var(--st-text-muted)]'
                               }`}
                             >
-                              {lang === 'bn' ? 'এজ ক্লিন / হ্যালো' : 'Halo Clean'}
+                              {lang === 'bn' ? 'হ্যালো / এজ ক্লিন' : 'Halo Clean'}
                             </button>
                           </div>
                         </div>
@@ -4059,18 +4200,18 @@ export const PhotoStudioPage: React.FC = () => {
               </div>
             )}
 
-            {/* ==================== ERASER BRUSH ==================== */}
+            {/* ==================== BG REMOVE & MANUAL ERASER ==================== */}
             {activeTab === 'eraser' && (
               <div className="space-y-4">
                 {selectedLayer?.type !== 'image' ? (
                   <p className="text-center text-[var(--st-text-muted)] py-8">
                     {lang === 'bn'
-                      ? 'ইরেজার ব্যবহার করতে প্রথমে একটি ছবি লেয়ার সিলেক্ট করুন'
-                      : 'Select an image layer to use the eraser brush'}
+                      ? 'BG রিমুভ / ইরেজার ব্যবহার করতে প্রথমে একটি ছবি লেয়ার সিলেক্ট করুন'
+                      : 'Select an image layer to use BG Remove & Eraser'}
                   </p>
                 ) : (
                   <>
-                    {/* 1-Tap Smart BG Removal right at top of Eraser */}
+                    {/* 1-Tap Smart BG Removal right at top */}
                     <div className="p-2.5 rounded-xl bg-[var(--st-elev)] border border-[var(--st-border)] space-y-2.5">
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex items-center gap-1.5 min-w-0">
@@ -4086,6 +4227,7 @@ export const PhotoStudioPage: React.FC = () => {
                               selectedLayer.id,
                               {
                                 bgRemoveEnabled: !selectedLayer.bgRemoveEnabled,
+                                bgRemoveMode: selectedLayer.bgRemoveMode || 'auto',
                                 bgDecontaminate: selectedLayer.bgDecontaminate ?? true,
                               },
                               true,
@@ -4108,6 +4250,64 @@ export const PhotoStudioPage: React.FC = () => {
                       </div>
                       {selectedLayer.bgRemoveEnabled && (
                         <div className="space-y-2">
+                          <div className="grid grid-cols-4 gap-1">
+                            {(
+                              [
+                                { id: 'auto', bn: 'অটো', en: 'Auto' },
+                                { id: 'light', bn: 'সাদা ব্যাক', en: 'Light' },
+                                { id: 'dark', bn: 'কালো ব্যাক', en: 'Dark' },
+                                { id: 'custom', bn: 'রঙ বাছাই', en: 'Color' },
+                              ] as const
+                            ).map((m) => {
+                              const currentMode = selectedLayer.bgRemoveMode || 'auto';
+                              const active = currentMode === m.id;
+                              return (
+                                <button
+                                  key={m.id}
+                                  type="button"
+                                  onClick={() =>
+                                    updateLayer<ImageLayer>(
+                                      selectedLayer.id,
+                                      {
+                                        bgRemoveMode: m.id,
+                                        ...(m.id === 'custom'
+                                          ? { bgTargetColor: selectedLayer.bgTargetColor || '#ffffff' }
+                                          : {}),
+                                      },
+                                      true,
+                                    )
+                                  }
+                                  className={`h-7 px-1 rounded-md text-[10px] font-medium border cursor-pointer transition-colors truncate ${
+                                    active
+                                      ? 'bg-[#2D70E8] border-[#2D70E8] text-white'
+                                      : 'bg-[var(--st-surface)] border-[var(--st-border)] text-[var(--st-text-muted)]'
+                                  }`}
+                                >
+                                  {lang === 'bn' ? m.bn : m.en}
+                                </button>
+                              );
+                            })}
+                          </div>
+                          {(selectedLayer.bgRemoveMode || 'auto') === 'custom' && (
+                            <label className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-[var(--st-surface)] border border-[var(--st-border)] text-[10.5px] text-[var(--st-text-soft)]">
+                              <span>{lang === 'bn' ? 'ব্যাকগ্রাউন্ডের রঙ:' : 'Backdrop color:'}</span>
+                              <div className="flex items-center gap-2">
+                                <span className="font-mono text-[10px] uppercase text-[var(--st-text-muted)]">
+                                  {selectedLayer.bgTargetColor || '#ffffff'}
+                                </span>
+                                <input
+                                  type="color"
+                                  value={selectedLayer.bgTargetColor || '#ffffff'}
+                                  onChange={(e) =>
+                                    updateLayer<ImageLayer>(selectedLayer.id, {
+                                      bgTargetColor: e.target.value,
+                                    })
+                                  }
+                                  className="w-6 h-6 rounded border-0 bg-transparent cursor-pointer p-0"
+                                />
+                              </div>
+                            </label>
+                          )}
                           <StudioSlider
                             label={lang === 'bn' ? 'সেনসিটিভিটি' : 'Tolerance'}
                             value={selectedLayer.bgTolerance}
@@ -4159,79 +4359,109 @@ export const PhotoStudioPage: React.FC = () => {
                                   : 'bg-[var(--st-surface)] border-[var(--st-border)] text-[var(--st-text-muted)]'
                               }`}
                             >
-                              {lang === 'bn' ? 'এজ ক্লিন / হ্যালো' : 'Halo Clean'}
+                              {lang === 'bn' ? 'হ্যালো / এজ ক্লিন' : 'Halo Clean'}
                             </button>
                           </div>
                         </div>
                       )}
                     </div>
 
-                    <div className="text-[10.5px] font-medium text-[var(--st-text-muted)]">
-                      {lang === 'bn' ? 'সূক্ষ্ম ব্রাশ দিয়ে মুছুন / ফিরিয়ে আনুন' : 'Fine Manual Brush'}
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between text-[10.5px] font-medium text-[var(--st-text-muted)]">
+                        <span>{lang === 'bn' ? 'ম্যানুয়াল ব্রাশ (প্রয়োজনে চালু করুন)' : 'Manual Brush (Tap to activate)'}</span>
+                        <span className={eraserBrushArmed ? 'text-red-400 font-semibold' : 'text-emerald-500 font-semibold'}>
+                          {eraserBrushArmed
+                            ? lang === 'bn'
+                              ? 'ব্রাশ চালু'
+                              : 'Brush ON'
+                            : lang === 'bn'
+                              ? 'মুভ মোড (নিরাপদ)'
+                              : 'Move Mode'}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-3 gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setEraserBrushArmed(false)}
+                          className={`h-10 rounded-lg font-medium flex items-center justify-center gap-1 cursor-pointer border text-[11px] ${
+                            !eraserBrushArmed
+                              ? 'bg-[#2D70E8] border-[#2D70E8] text-white'
+                              : 'bg-[var(--st-elev)] border-[var(--st-border)] text-[var(--st-text-muted)]'
+                          }`}
+                        >
+                          <Move className="w-3.5 h-3.5" />
+                          <span>{lang === 'bn' ? 'মুভ (বন্ধ)' : 'Move'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMagnifier((prev) => ({ ...prev, enabled: false }));
+                            setBrushMode('erase');
+                            setEraserBrushArmed(true);
+                          }}
+                          className={`h-10 rounded-lg font-medium flex items-center justify-center gap-1 cursor-pointer border text-[11px] ${
+                            eraserBrushArmed && brushMode === 'erase'
+                              ? 'bg-[#B84242] border-[#B84242] text-white'
+                              : 'bg-[var(--st-elev)] border-[var(--st-border)] text-[var(--st-text-muted)]'
+                          }`}
+                        >
+                          <Eraser className="w-3.5 h-3.5" />
+                          <span>{lang === 'bn' ? 'মুছুন' : 'Erase'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMagnifier((prev) => ({ ...prev, enabled: false }));
+                            setBrushMode('restore');
+                            setEraserBrushArmed(true);
+                          }}
+                          className={`h-10 rounded-lg font-medium flex items-center justify-center gap-1 cursor-pointer border text-[11px] ${
+                            eraserBrushArmed && brushMode === 'restore'
+                              ? 'bg-[#166241] border-[#166241] text-white'
+                              : 'bg-[var(--st-elev)] border-[var(--st-border)] text-[var(--st-text-muted)]'
+                          }`}
+                        >
+                          <Paintbrush className="w-3.5 h-3.5" />
+                          <span>{lang === 'bn' ? 'ফিরিয়ে আনুন' : 'Restore'}</span>
+                        </button>
+                      </div>
                     </div>
-                    <div className="grid grid-cols-2 gap-2">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setMagnifier((prev) => ({ ...prev, enabled: false }));
-                          setBrushMode('erase');
-                        }}
-                        className={`h-10 rounded-lg font-medium flex items-center justify-center gap-1.5 cursor-pointer border ${
-                          brushMode === 'erase'
-                            ? 'bg-[#B84242] border-[#B84242] text-white'
-                            : 'bg-[var(--st-elev)] border-[var(--st-border)] text-[var(--st-text-muted)]'
-                        }`}
-                      >
-                        <Eraser className="w-4 h-4" />
-                        <span>{lang === 'bn' ? 'মুছুন' : 'Erase'}</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setMagnifier((prev) => ({ ...prev, enabled: false }));
-                          setBrushMode('restore');
-                        }}
-                        className={`h-10 rounded-lg font-medium flex items-center justify-center gap-1.5 cursor-pointer border ${
-                          brushMode === 'restore'
-                            ? 'bg-[#166241] border-[#166241] text-white'
-                            : 'bg-[var(--st-elev)] border-[var(--st-border)] text-[var(--st-text-muted)]'
-                        }`}
-                      >
-                        <Paintbrush className="w-4 h-4" />
-                        <span>{lang === 'bn' ? 'ফিরিয়ে আনুন' : 'Restore'}</span>
-                      </button>
-                    </div>
-                    <div className="space-y-3">
-                      <StudioSlider
-                        label={lang === 'bn' ? 'ব্রাশ সাইজ' : 'Brush Size'}
-                        value={brushSize}
-                        min={8}
-                        max={160}
-                        suffix="px"
-                        onChange={setBrushSize}
-                      />
-                      <StudioSlider
-                        label={lang === 'bn' ? 'সফটনেস' : 'Softness'}
-                        value={brushSoftness}
-                        min={0}
-                        max={95}
-                        suffix="%"
-                        onChange={setBrushSoftness}
-                      />
-                      <StudioSlider
-                        label={lang === 'bn' ? 'শক্তি (Opacity)' : 'Opacity'}
-                        value={brushOpacity}
-                        min={10}
-                        max={100}
-                        suffix="%"
-                        onChange={setBrushOpacity}
-                      />
-                    </div>
+
+                    {eraserBrushArmed && (
+                      <div className="space-y-3">
+                        <StudioSlider
+                          label={lang === 'bn' ? 'ব্রাশ সাইজ' : 'Brush Size'}
+                          value={brushSize}
+                          min={8}
+                          max={160}
+                          suffix="px"
+                          onChange={setBrushSize}
+                        />
+                        <StudioSlider
+                          label={lang === 'bn' ? 'সফটনেস' : 'Softness'}
+                          value={brushSoftness}
+                          min={0}
+                          max={95}
+                          suffix="%"
+                          onChange={setBrushSoftness}
+                        />
+                        <StudioSlider
+                          label={lang === 'bn' ? 'শক্তি (Opacity)' : 'Opacity'}
+                          value={brushOpacity}
+                          min={10}
+                          max={100}
+                          suffix="%"
+                          onChange={setBrushOpacity}
+                        />
+                      </div>
+                    )}
+
                     <button
                       type="button"
                       onClick={() => {
                         liveMaskCanvasRef.current = null;
                         liveMaskLayerIdRef.current = null;
+                        setEraserBrushArmed(false);
                         updateLayer<ImageLayer>(selectedLayer.id, { maskDataUrl: null }, true);
                         showToast(lang === 'bn' ? 'ইরেজার মাস্ক রিসেট হয়েছে' : 'Mask reset');
                       }}
@@ -4666,34 +4896,83 @@ export const PhotoStudioPage: React.FC = () => {
 
             {/* ==================== AI LABEL REMOVER ==================== */}
             {activeTab === 'ai-clean' && (
-              <div className="space-y-4">
-                <div className="p-3 rounded-xl bg-[var(--st-elev)] border border-[var(--st-border)] space-y-1.5">
+              <div className="space-y-3.5">
+                <div className="p-3 rounded-xl bg-[var(--st-elev)] border border-[var(--st-border)] space-y-2.5">
                   <div className="flex items-center gap-1.5 font-semibold text-[var(--st-gold)]">
                     <ShieldCheck className="w-4 h-4 text-[#C8A355]" />
-                    <span>{lang === 'bn' ? 'AI লেবেল সরান (লসলেস)' : 'Lossless Metadata Cleaner'}</span>
+                    <span>
+                      {lang === 'bn'
+                        ? 'AI ও লুকানো ডেটা ক্লিনার'
+                        : 'AI & Hidden Data Cleaner'}
+                    </span>
                   </div>
-                  <p className="text-[11px] text-[var(--st-text-muted)] leading-relaxed">
-                    {lang === 'bn'
-                      ? 'লুকানো C2PA, প্রম্পট, মডেলের নাম ও মেটাডেটা কোনো পিক্সেল পরিবর্তন ছাড়াই সরিয়ে নিন।'
-                      : 'Remove hidden C2PA credentials, prompts, and model tags without re-encoding pixels.'}
+
+                  {/* Lossless vs Deep Clean Mode Toggle */}
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => handleAiModeSwitch('lossless')}
+                      className={`h-8 rounded-lg text-[10.5px] font-semibold border cursor-pointer transition-colors ${
+                        aiMode === 'lossless'
+                          ? 'bg-[#2D70E8] border-[#2D70E8] text-white'
+                          : 'bg-[var(--st-surface)] border-[var(--st-border)] text-[var(--st-text-muted)]'
+                      }`}
+                    >
+                      {lang === 'bn' ? 'লসলেস (আসল কোয়ালিটি)' : 'Lossless Binary'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleAiModeSwitch('deep')}
+                      className={`h-8 rounded-lg text-[10.5px] font-semibold border cursor-pointer transition-colors ${
+                        aiMode === 'deep'
+                          ? 'bg-[#166241] border-[#166241] text-white'
+                          : 'bg-[var(--st-surface)] border-[var(--st-border)] text-[var(--st-text-muted)]'
+                      }`}
+                    >
+                      {lang === 'bn' ? 'ডীপ ক্লিন (রিসেভ)' : 'Deep Clean'}
+                    </button>
+                  </div>
+
+                  <p className="text-[10.5px] text-[var(--st-text-muted)] leading-relaxed">
+                    {aiMode === 'deep'
+                      ? lang === 'bn'
+                        ? 'ডীপ ক্লিন: নতুন ফ্রেশ ফাইল তৈরি করে সব C2PA, প্রম্পট, EXIF, XMP, WebP/PNG প্রাইভেট চাঙ্ক ও শেষের লুকানো বাইট সম্পূর্ণ মুছে ফেলে।'
+                        : 'Deep Clean: Re-encodes fresh pixels to wipe C2PA, prompts, EXIF, XMP, private chunks, and trailing hidden bytes completely.'
+                      : lang === 'bn'
+                        ? 'লসলেস: পিক্সেল পরিবর্তন ছাড়াই C2PA, প্রম্পট, EXIF, XMP, IPTC ও ছবির শেষে লুকানো ডেটা সরিয়ে দেয়।'
+                        : 'Lossless: Strips C2PA, prompts, EXIF, XMP, IPTC, and trailing hidden bytes without touching pixels.'}
                   </p>
                 </div>
 
                 <button
                   type="button"
                   onClick={() => aiInputRef.current?.click()}
-                  className="w-full h-18 rounded-xl border border-dashed border-white/20 hover:border-[#C8A355] bg-[var(--st-elev)]/60 flex flex-col items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                  className="w-full h-16 rounded-xl border border-dashed border-white/20 hover:border-[#C8A355] bg-[var(--st-elev)]/60 flex flex-col items-center justify-center gap-1 cursor-pointer transition-colors"
                 >
                   <Upload className="w-4 h-4 text-[#C8A355]" />
                   <span className="font-medium text-[var(--st-text-soft)] text-[11.5px]">
-                    {lang === 'bn' ? 'PNG · JPEG · WebP ছবি বেছে নিন' : 'Select PNG · JPEG · WebP'}
+                    {aiFile
+                      ? lang === 'bn'
+                        ? 'অন্য ছবি বেছে নিন'
+                        : 'Pick Another Image'
+                      : lang === 'bn'
+                        ? 'PNG · JPEG · WebP ছবি বেছে নিন'
+                        : 'Select PNG · JPEG · WebP'}
                   </span>
                 </button>
 
                 {aiBusy && (
                   <div className="py-3 flex items-center justify-center gap-2 text-[var(--st-text-muted)]">
                     <Loader2 className="w-4 h-4 animate-spin text-[#C8A355]" />
-                    <span>{lang === 'bn' ? 'স্ক্যান ও ক্লিন হচ্ছে...' : 'Scanning & cleaning...'}</span>
+                    <span>
+                      {aiMode === 'deep'
+                        ? lang === 'bn'
+                          ? 'ডীপ স্ক্যান ও রিসেভ হচ্ছে...'
+                          : 'Deep cleaning & verifying...'
+                        : lang === 'bn'
+                          ? 'স্ক্যান ও ক্লিন হচ্ছে...'
+                          : 'Scanning & cleaning...'}
+                    </span>
                   </div>
                 )}
 
@@ -4704,51 +4983,106 @@ export const PhotoStudioPage: React.FC = () => {
                 )}
 
                 {aiResult && (() => {
-                  const tagLabels = Array.from(
+                  const formattedTags = Array.from(
                     new Set([
                       ...aiResult.detectedTags.map((t) => t.label),
-                      ...aiResult.removedChunks,
+                      ...aiResult.removedChunks.map((c) =>
+                        c.startsWith('TRAILING(')
+                          ? lang === 'bn'
+                            ? 'লুকানো ট্রেইলিং বাইট'
+                            : 'Hidden Trailing Bytes'
+                          : c === 'FRESH_PIXELS'
+                            ? lang === 'bn'
+                              ? 'ফ্রেশ রিসেভ (জিরো হিস্ট্রি)'
+                              : 'Fresh Re-encoded Pixels'
+                            : c,
+                      ),
                     ]),
                   );
                   const totalRemoved = aiResult.removedChunks.length;
+                  const savedBytes = Math.max(0, aiResult.removedBytes);
                   return (
-                    <div className="p-3 rounded-xl bg-[var(--st-elev)] border border-[var(--st-border)] space-y-3">
+                    <div className="p-3 rounded-xl bg-[var(--st-elev)] border border-[var(--st-border)] space-y-2.5">
                       {aiPreviewUrl && (
                         <div className="flex items-center gap-2.5">
                           <img
                             src={aiPreviewUrl}
                             alt="Preview"
-                            className="w-12 h-12 rounded-lg object-cover bg-black/40"
+                            className="w-11 h-11 rounded-lg object-cover bg-black/40 shrink-0"
                           />
                           <div className="min-w-0 flex-1">
-                            <div className="font-medium text-[var(--st-text)] truncate">
+                            <div className="font-medium text-[var(--st-text)] truncate text-[11.5px]">
                               {aiFile?.name || 'image'}
                             </div>
-                            <div className="text-[11px] text-[var(--st-text-muted)] tabular-nums">
+                            <div className="text-[10.5px] text-[var(--st-text-muted)] tabular-nums">
                               {formatBytesCompact(aiResult.originalBytes)} →{' '}
                               {formatBytesCompact(aiResult.cleanBytes)}
+                              {savedBytes > 0 ? ` (−${formatBytesCompact(savedBytes)})` : ''}
                             </div>
                           </div>
+                          <button
+                            type="button"
+                            onClick={handleClearAiCleaner}
+                            title={lang === 'bn' ? 'মুছে ফেলুন' : 'Clear'}
+                            className="w-7 h-7 rounded-md bg-[var(--st-surface)] border border-[var(--st-border)] flex items-center justify-center text-[var(--st-text-muted)] hover:text-[var(--st-text)] cursor-pointer shrink-0"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
                         </div>
                       )}
 
-                      <div className="flex items-center gap-1.5 text-emerald-300 font-medium text-[11.5px]">
-                        <CheckCircle2 className="w-4 h-4 shrink-0" />
-                        <span>
-                          {totalRemoved > 0
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <div
+                          className={`flex items-center gap-1.5 font-medium text-[11px] ${
+                            aiResult.verifiedClean ? 'text-emerald-400' : 'text-amber-400'
+                          }`}
+                        >
+                          <CheckCircle2 className="w-4 h-4 shrink-0" />
+                          <span>
+                            {aiResult.verifiedClean
+                              ? lang === 'bn'
+                                ? '১০০% পরিষ্কার যাচাইকৃত'
+                                : '100% Verified Clean'
+                              : lang === 'bn'
+                                ? `${aiResult.remainingChunks}টি চাঙ্ক বাকি — ডীপ ক্লিন চালান`
+                                : `${aiResult.remainingChunks} left — try Deep Clean`}
+                          </span>
+                        </div>
+                        <span className="px-2 py-0.5 rounded bg-[var(--st-surface)] border border-[var(--st-border)] text-[9.5px] font-medium text-[var(--st-text-muted)] uppercase">
+                          {aiResult.mode === 'deep'
                             ? lang === 'bn'
-                              ? `${totalRemoved}টি মেটাডেটা/AI ট্যাগ সরানো হয়েছে`
-                              : `Removed ${totalRemoved} tag(s)`
+                              ? 'ডীপ ক্লিন'
+                              : 'Deep'
                             : lang === 'bn'
-                              ? 'কোনো লুকানো AI/মেটাডেটা ট্যাগ পাওয়া যায়নি'
-                              : 'No hidden AI/metadata tags found'}
+                              ? 'লসলেস'
+                              : 'Lossless'}
                         </span>
                       </div>
 
-                      {tagLabels.length > 0 && (
-                        <div className="text-[10.5px] text-[var(--st-text-muted)] max-h-20 overflow-y-auto leading-relaxed">
-                          {tagLabels.join(' · ')}
+                      <div className="text-[10.5px] text-[var(--st-text-soft)]">
+                        {totalRemoved > 0
+                          ? lang === 'bn'
+                            ? `${totalRemoved}টি মেটাডেটা/AI ট্যাগ সরানো হয়েছে`
+                            : `Removed ${totalRemoved} metadata/AI tag(s)`
+                          : lang === 'bn'
+                            ? 'কোনো লুকানো AI/মেটাডেটা ট্যাগ পাওয়া যায়নি'
+                            : 'No hidden AI/metadata tags found'}
+                      </div>
+
+                      {formattedTags.length > 0 && (
+                        <div className="text-[10px] text-[var(--st-text-muted)] max-h-20 overflow-y-auto leading-relaxed bg-[var(--st-surface)]/70 rounded-lg p-2 border border-[var(--st-border)]">
+                          {formattedTags.join(' · ')}
                         </div>
+                      )}
+
+                      {!aiResult.verifiedClean && aiMode === 'lossless' && (
+                        <button
+                          type="button"
+                          onClick={() => handleAiModeSwitch('deep')}
+                          className="w-full h-8 rounded-lg bg-amber-500/20 border border-amber-500/40 text-amber-300 font-semibold text-[10.5px] cursor-pointer"
+                        >
+                          {lang === 'bn' ? 'ডীপ ক্লিন চালিয়ে সম্পূর্ণ পরিষ্কার করুন' : 'Run Deep Clean Now'}
+                        </button>
                       )}
 
                       <div className="grid grid-cols-2 gap-1.5">
@@ -4758,12 +5092,12 @@ export const PhotoStudioPage: React.FC = () => {
                           className="h-9 rounded-lg bg-[#166241] hover:bg-[#1C754E] text-white font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer"
                         >
                           <Download className="w-3.5 h-3.5" />
-                          <span>{lang === 'bn' ? 'ডাউনলোড' : 'Download'}</span>
+                          <span>{lang === 'bn' ? 'ক্লিন সেভ' : 'Download'}</span>
                         </button>
                         <button
                           type="button"
                           onClick={() => void handleUseAiCleanInStudio()}
-                          className="h-9 rounded-lg bg-[var(--st-elev)] hover:bg-[var(--st-elev-hover)] text-[var(--st-text)] font-medium cursor-pointer"
+                          className="h-9 rounded-lg bg-[var(--st-surface)] hover:bg-[var(--st-elev-hover)] border border-[var(--st-border)] text-[var(--st-text)] font-medium cursor-pointer"
                         >
                           {lang === 'bn' ? 'স্টুডিওতে আনুন' : 'Add Layer'}
                         </button>
@@ -4918,14 +5252,18 @@ export const PhotoStudioPage: React.FC = () => {
                     active: sheetOpen && activeTab === 'eraser',
                     onClick: () => {
                       if (selectedLayer?.type === 'image') {
-                        updateLayer<ImageLayer>(
-                          selectedLayer.id,
-                          {
-                            bgRemoveEnabled: true,
-                            bgDecontaminate: selectedLayer.bgDecontaminate ?? true,
-                          },
-                          true,
-                        );
+                        if (!selectedLayer.bgRemoveEnabled) {
+                          updateLayer<ImageLayer>(
+                            selectedLayer.id,
+                            {
+                              bgRemoveEnabled: true,
+                              bgRemoveMode: selectedLayer.bgRemoveMode || 'auto',
+                              bgDecontaminate: selectedLayer.bgDecontaminate ?? true,
+                            },
+                            true,
+                          );
+                        }
+                        setEraserBrushArmed(false);
                         openSheetTool('eraser');
                       } else {
                         showToast(lang === 'bn' ? 'আগে একটি ছবি সিলেক্ট করুন' : 'Select a photo first');
@@ -5079,6 +5417,7 @@ export const PhotoStudioPage: React.FC = () => {
                   key={id}
                   type="button"
                   onClick={() => {
+                    setEraserBrushArmed(false);
                     setPixTab(id);
                     setSheetOpen(false);
                     triggerHaptic('light');

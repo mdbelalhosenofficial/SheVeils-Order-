@@ -267,6 +267,8 @@ export interface ImageLayer extends BaseLayer {
   warmth: number;
   sharpness: number;
   bgRemoveEnabled: boolean;
+  bgRemoveMode?: 'auto' | 'light' | 'dark' | 'custom';
+  bgTargetColor?: string;
   bgTolerance: number;
   bgFeather: number;
   bgRemoveHoles?: boolean;

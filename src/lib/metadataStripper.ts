@@ -12,8 +12,11 @@ export interface DetectedMetadataTag {
   detail?: string;
 }
 
+export type StripMode = 'lossless' | 'deep';
+
 export interface StripResult {
   format: StripImageFormat;
+  mode: StripMode;
   mimeType: string;
   extension: string;
   originalBytes: number;
@@ -22,6 +25,8 @@ export interface StripResult {
   removedChunks: string[];
   detectedTags: DetectedMetadataTag[];
   hasAiMarkers: boolean;
+  verifiedClean: boolean;
+  remainingChunks: number;
   cleanBuffer: Uint8Array;
   cleanBlob: Blob;
 }
@@ -29,17 +34,18 @@ export interface StripResult {
 const PNG_SIG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
 const AI_KEYWORDS: Array<{ pattern: RegExp; label: string }> = [
-  { pattern: /c2pa|content\s*credentials|urn:c2pa|jumb/i, label: 'C2PA / Content Credentials' },
-  { pattern: /trainedalgorithmicmedia|compositewithtrainedalgorithmicmedia/i, label: 'IPTC AI DigitalSourceType' },
+  { pattern: /c2pa|content\s*credentials|urn:c2pa|jumb|c2pa\.actions/i, label: 'C2PA / Content Credentials' },
+  { pattern: /trainedalgorithmicmedia|compositewithtrainedalgorithmicmedia|compositesynthetic|digitalsourcetype/i, label: 'IPTC AI DigitalSourceType' },
   { pattern: /algorithmicmedia|synthetic\s*media/i, label: 'Algorithmic / Synthetic Media' },
-  { pattern: /\b(gemini|imagen|synthid)\b/i, label: 'Google Gemini / Imagen' },
-  { pattern: /\b(dall-?e|openai|gpt-image)\b/i, label: 'OpenAI / DALL·E' },
+  { pattern: /\b(gemini|imagen|synthid|nano\s*banana|whisk)\b/i, label: 'Google Gemini / Imagen' },
+  { pattern: /\b(dall-?e|openai|gpt-image|gpt-4o|sora)\b/i, label: 'OpenAI / DALL·E' },
   { pattern: /\b(midjourney|mj\s*v\d)\b/i, label: 'Midjourney' },
   { pattern: /\b(firefly|adobe\s*firefly|generative\s*fill)\b/i, label: 'Adobe Firefly / Gen Fill' },
-  { pattern: /\b(stable\s*diffusion|sdxl|automatic1111|a1111)\b/i, label: 'Stable Diffusion' },
-  { pattern: /\b(comfyui|invokeai|fooocus|leonardo\.?ai|ideogram|flux\b|grok|aurora)\b/i, label: 'AI Generator Tag' },
+  { pattern: /\b(stable\s*diffusion|sdxl|automatic1111|a1111|stability\.ai)\b/i, label: 'Stable Diffusion' },
+  { pattern: /\b(comfyui|invokeai|fooocus|leonardo\.?ai|ideogram|recraft|kling|runway|flux\b|black\s*forest|grok|aurora|meta\s*ai|copilot|bing\s*image)\b/i, label: 'AI Generator Tag' },
   { pattern: /(negative\s*prompt|"prompt"\s*:|\bsteps:\s*\d+|\bsampler:|\bcfg\s*scale:)/i, label: 'AI Generation Prompt' },
   { pattern: /"workflow"\s*:|comfy_workflow/i, label: 'Workflow / Node Metadata' },
+  { pattern: /\b(adobe\s*photoshop|adobe\s*lightroom|canva)\b/i, label: 'Editor Software Tag' },
 ];
 
 const ASCII_DECODER = new TextDecoder('latin1');
@@ -155,11 +161,22 @@ const PNG_STRIP_CHUNKS = new Set([
   'zTXt',
   'iTXt',
   'eXIf',
-  'caBX', // C2PA JUMBF container inside PNG!
+  'caBX', // C2PA JUMBF container inside PNG
   'jumb',
   'c2pa',
   'tIME',
   'dSIG',
+  'iDOT', // Apple private chunk
+  'mkBF',
+  'mkBS',
+  'mkBT',
+  'mkTS',
+  'prVW',
+  'oFFs',
+  'vpAg',
+  'pCAL',
+  'sCAL',
+  'sTER',
 ]);
 
 function stripPng(bytes: Uint8Array): {
@@ -232,7 +249,19 @@ function stripPng(bytes: Uint8Array): {
     }
 
     offset = chunkEnd;
-    if (type === 'IEND') break;
+    if (type === 'IEND') {
+      if (offset < bytes.length) {
+        const tailLen = bytes.length - offset;
+        removedChunks.push(`TRAILING(${tailLen}B)`);
+        addUniqueTag(detectedTags, seen, {
+          category: 'c2pa',
+          label: 'Hidden Trailing Data',
+          detail: `After PNG IEND (${tailLen} B)`,
+        });
+        scanBytesForAiKeywords(bytes.subarray(offset), 'PNG Trailing Data', detectedTags, seen);
+      }
+      break;
+    }
   }
 
   return {
@@ -274,10 +303,42 @@ function stripJpeg(bytes: Uint8Array): {
     const marker = bytes[offset];
     offset++;
 
-    // Start of Scan (SOS) — copy header + ALL entropy-coded image bytes verbatim!
+    // Start of Scan (SOS) — copy scan data through true EOI (FF D9) and strip trailing hidden data!
     if (marker === 0xda) {
       kept.push(new Uint8Array([0xff, 0xda]));
-      kept.push(bytes.subarray(offset));
+      let scanEnd = bytes.length;
+      if (offset + 2 <= bytes.length) {
+        const sosHeaderLen = (bytes[offset] << 8) | bytes[offset + 1];
+        let pos = offset + Math.max(2, sosHeaderLen);
+        while (pos + 1 < bytes.length) {
+          if (bytes[pos] === 0xff) {
+            const next = bytes[pos + 1];
+            if (next === 0x00 || (next >= 0xd0 && next <= 0xd7) || next === 0xff) {
+              pos += next === 0xff ? 1 : 2;
+              continue;
+            }
+            if (next === 0xd9) {
+              scanEnd = pos + 2;
+              break;
+            }
+            // Another embedded marker (rare progressive multi-scan) — continue scanning until final EOI
+            pos += 2;
+            continue;
+          }
+          pos++;
+        }
+      }
+      kept.push(bytes.subarray(offset, scanEnd));
+      if (scanEnd < bytes.length) {
+        const tailLen = bytes.length - scanEnd;
+        removedChunks.push(`TRAILING(${tailLen}B)`);
+        addUniqueTag(detectedTags, seen, {
+          category: 'c2pa',
+          label: 'Hidden Trailing Data',
+          detail: `After JPEG EOI (${tailLen} B)`,
+        });
+        scanBytesForAiKeywords(bytes.subarray(scanEnd), 'JPEG Trailing Data', detectedTags, seen);
+      }
       break;
     }
 
@@ -474,6 +535,21 @@ function stripWebp(bytes: Uint8Array): {
         });
       }
       scanBytesForAiKeywords(payload, `WebP ${fourCC.trim()}`, detectedTags, seen);
+    } else if (fourCC === 'ICCP') {
+      const hasDanger = /c2pa|jumb|xmp|exif|trainedalgorithmic/i.test(
+        ASCII_DECODER.decode(payload.subarray(0, Math.min(4096, payload.length))),
+      );
+      if (hasDanger) {
+        removedChunks.push('ICCP(suspicious)');
+        addUniqueTag(detectedTags, seen, {
+          category: 'c2pa',
+          label: 'Embedded C2PA/XMP (ICCP)',
+          detail: `WebP ICCP (${chunkSize} B)`,
+        });
+        scanBytesForAiKeywords(payload, 'WebP ICCP', detectedTags, seen);
+      } else {
+        keptBody.push(bytes.subarray(offset, Math.min(chunkEnd, bytes.length)));
+      }
     } else if (fourCC === 'VP8X' && chunkSize >= 10) {
       // Clear EXIF (0x08) and XMP (0x04) bits in VP8X flags byte!
       const copy = new Uint8Array(bytes.subarray(offset, Math.min(chunkEnd, bytes.length)));
@@ -484,6 +560,18 @@ function stripWebp(bytes: Uint8Array): {
     }
 
     offset = chunkEnd;
+  }
+
+  const declaredRiffEnd = Math.min(bytes.length, 8 + readUint32LE(bytes, 4));
+  if (declaredRiffEnd < bytes.length) {
+    const tailLen = bytes.length - declaredRiffEnd;
+    removedChunks.push(`TRAILING(${tailLen}B)`);
+    addUniqueTag(detectedTags, seen, {
+      category: 'c2pa',
+      label: 'Hidden Trailing Data',
+      detail: `After WebP RIFF (${tailLen} B)`,
+    });
+    scanBytesForAiKeywords(bytes.subarray(declaredRiffEnd), 'WebP Trailing Data', detectedTags, seen);
   }
 
   const header = new Uint8Array(12);
@@ -529,8 +617,18 @@ export async function stripAiMetadataLossless(input: File | ArrayBuffer): Promis
   safeCopy.set(clean);
   const cleanBlob = new Blob([safeCopy], { type: mimeType });
 
+  // Post-strip verification pass to confirm zero metadata chunks or trailing bytes remain
+  const verifyPass =
+    format === 'png'
+      ? stripPng(clean)
+      : format === 'jpeg'
+        ? stripJpeg(clean)
+        : stripWebp(clean);
+  const remainingChunks = verifyPass.removedChunks.length;
+
   return {
     format,
+    mode: 'lossless',
     mimeType,
     extension,
     originalBytes: bytes.byteLength,
@@ -539,9 +637,99 @@ export async function stripAiMetadataLossless(input: File | ArrayBuffer): Promis
     removedChunks,
     detectedTags,
     hasAiMarkers,
+    verifiedClean: remainingChunks === 0,
+    remainingChunks,
     cleanBuffer: clean,
     cleanBlob,
   };
+}
+
+/**
+ * Deep clean mode: first scans/reports all binary metadata tags, then decodes the
+ * image onto a clean offscreen canvas and re-encodes fresh pixels with zero container
+ * history, zero private chunks, and zero trailing data.
+ */
+export async function stripAiMetadataDeep(file: File): Promise<StripResult> {
+  const initial = await stripAiMetadataLossless(file);
+  const bitmap = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+      resolve(img);
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      reject(new Error('Failed to decode image for deep clean'));
+    };
+    img.src = url;
+  });
+
+  const canvas = document.createElement('canvas');
+  canvas.width = bitmap.naturalWidth || bitmap.width;
+  canvas.height = bitmap.naturalHeight || bitmap.height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return initial;
+
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(bitmap, 0, 0);
+
+  const mimeType = initial.mimeType;
+  const quality = initial.format === 'png' ? undefined : 0.96;
+  const reencodedBlob = await new Promise<Blob>((resolve, reject) => {
+    canvas.toBlob(
+      (b) => (b ? resolve(b) : reject(new Error('Re-encode failed'))),
+      mimeType,
+      quality,
+    );
+  });
+
+  const reBytes = new Uint8Array(await reencodedBlob.arrayBuffer());
+  const verify =
+    initial.format === 'png'
+      ? stripPng(reBytes)
+      : initial.format === 'jpeg'
+        ? stripJpeg(reBytes)
+        : stripWebp(reBytes);
+  const finalBytes = verify.removedChunks.length > 0 ? verify.clean : reBytes;
+  const safeCopy = new Uint8Array(finalBytes.byteLength);
+  safeCopy.set(finalBytes);
+  const finalBlob = new Blob([safeCopy], { type: mimeType });
+
+  const postCheck =
+    initial.format === 'png'
+      ? stripPng(finalBytes)
+      : initial.format === 'jpeg'
+        ? stripJpeg(finalBytes)
+        : stripWebp(finalBytes);
+
+  return {
+    ...initial,
+    mode: 'deep',
+    cleanBytes: finalBytes.byteLength,
+    removedBytes: Math.max(0, initial.originalBytes - finalBytes.byteLength),
+    removedChunks: Array.from(new Set([...initial.removedChunks, 'FRESH_PIXELS'])),
+    verifiedClean: postCheck.removedChunks.length === 0,
+    remainingChunks: postCheck.removedChunks.length,
+    cleanBuffer: finalBytes,
+    cleanBlob: finalBlob,
+  };
+}
+
+/** Strips AI generator hints from downloaded filenames (e.g. Gemini_Generated_..., ChatGPT Image ..., file_0000...). */
+export function sanitizeCleanFilename(originalName: string | undefined, ext: string): string {
+  const base = (originalName || '').replace(/\.[^.]+$/, '');
+  const looksAiNamed =
+    /gemini|imagen|chatgpt|openai|dall-?e|midjourney|firefly|comfyui|stable.?diffusion|sdxl|file_[0-9a-f]{12,}/i.test(
+      base,
+    );
+  if (!base || looksAiNamed) {
+    const stamp = Date.now().toString(36).slice(-5).toUpperCase();
+    return `SheVeils-Clean-${stamp}.${ext}`;
+  }
+  const safe = base.replace(/[^\w\-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'photo';
+  return `${safe}-clean.${ext}`;
 }
 
 export function formatBytesCompact(bytes: number): string {

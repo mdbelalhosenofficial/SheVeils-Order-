@@ -76,8 +76,14 @@ export type BgBackdrop =
   | 'gray'
   | 'black';
 
+export type BgRemoveMode = 'auto' | 'light' | 'dark' | 'custom';
+
 export interface BgRemoveOptions {
   enabled: boolean;
+  /** 'auto' samples upper edges, 'light' targets white/cream walls, 'dark' targets dark walls, 'custom' uses targetColor */
+  mode?: BgRemoveMode;
+  /** Optional target hex color when mode === 'custom' */
+  targetColor?: string;
   /** 10 to 95 (color distance tolerance) */
   tolerance: number;
   /** 0 to 45 (soft edge feather width) */
@@ -94,6 +100,7 @@ export interface BgRemoveOptions {
 
 export const DEFAULT_BG_REMOVE: BgRemoveOptions = {
   enabled: false,
+  mode: 'auto',
   tolerance: 34,
   feather: 16,
   removeInnerHoles: false,
@@ -243,49 +250,99 @@ function sampleDominantBorderColor(
   return [rs[mid], gs[mid], bs[mid]];
 }
 
+function hexToRgb(hex?: string): [number, number, number] | null {
+  if (!hex) return null;
+  const clean = hex.trim().replace(/^#/, '');
+  if (!/^[0-9a-fA-F]{6}$/.test(clean)) return null;
+  return [
+    parseInt(clean.slice(0, 2), 16),
+    parseInt(clean.slice(2, 4), 16),
+    parseInt(clean.slice(4, 6), 16),
+  ];
+}
+
 /**
- * Collects up to 3 representative border backdrop tones (handles gradients & soft wall shadows)
- * while ignoring small dark corner logos.
+ * Collects up to 4 representative border backdrop tones while biasing away from
+ * the bottom edge (where full-length abayas/garments often touch the frame)
+ * and ignoring small dark corner logos.
  */
 function sampleBackdropClusters(
   data: Uint8ClampedArray,
   w: number,
   h: number,
+  mode: BgRemoveMode = 'auto',
+  targetColor?: string,
 ): Array<[number, number, number]> {
-  const stepX = Math.max(1, Math.floor(w / 32));
-  const stepY = Math.max(1, Math.floor(h / 32));
-  const samples: Array<{ r: number; g: number; b: number; lum: number }> = [];
+  if (mode === 'custom') {
+    const rgb = hexToRgb(targetColor);
+    if (rgb) return [rgb];
+  }
 
-  const pushPixel = (x: number, y: number) => {
+  const stepX = Math.max(1, Math.floor(w / 36));
+  const stepY = Math.max(1, Math.floor(h / 36));
+  const samples: Array<{ r: number; g: number; b: number; lum: number; sat: number; weight: number }> = [];
+
+  const pushPixel = (x: number, y: number, weight: number) => {
     const idx = (y * w + x) * 4;
     if (data[idx + 3] < 200) return;
     const r = data[idx];
     const g = data[idx + 1];
     const b = data[idx + 2];
     const lum = 0.299 * r + 0.587 * g + 0.114 * b;
-    samples.push({ r, g, b, lum });
+    const maxC = Math.max(r, g, b);
+    const minC = Math.min(r, g, b);
+    const sat = maxC > 0 ? (maxC - minC) / maxC : 0;
+    samples.push({ r, g, b, lum, sat, weight });
   };
 
-  const pad = Math.min(4, Math.max(1, Math.floor(Math.min(w, h) * 0.015)));
+  const pad = Math.min(5, Math.max(1, Math.floor(Math.min(w, h) * 0.015)));
+  const sideBottomLimit = Math.floor(h * 0.78);
+
+  // Top edge (strongest wall/backdrop signal)
   for (let x = pad; x < w - pad; x += stepX) {
-    pushPixel(x, pad);
-    pushPixel(x, h - 1 - pad);
+    pushPixel(x, pad, 2.0);
   }
-  for (let y = pad; y < h - pad; y += stepY) {
-    pushPixel(pad, y);
-    pushPixel(w - 1 - pad, y);
+  // Upper-to-mid left & right edges (avoids hem of full-length dresses)
+  for (let y = pad; y < sideBottomLimit; y += stepY) {
+    const wSide = y < h * 0.5 ? 1.5 : 1.0;
+    pushPixel(pad, y, wSide);
+    pushPixel(w - 1 - pad, y, wSide);
+  }
+  // Outer bottom corners only
+  const cornerSpan = Math.max(pad + 4, Math.floor(w * 0.14));
+  for (let x = pad; x < cornerSpan; x += Math.max(1, Math.floor(stepX / 2))) {
+    pushPixel(x, h - 1 - pad, 1.0);
+    pushPixel(w - 1 - x, h - 1 - pad, 1.0);
   }
 
   if (samples.length === 0) return [[250, 246, 238]];
 
-  const light = samples.filter((s) => s.lum >= 155);
-  const pool = light.length >= samples.length * 0.35 ? light : samples;
+  let pool = samples;
+  if (mode === 'light') {
+    const bright = samples.filter((s) => s.lum >= 145 && s.sat <= 0.35);
+    pool = bright.length >= 4 ? bright : samples.filter((s) => s.lum >= 125);
+    if (pool.length === 0) return [[248, 248, 248]];
+  } else if (mode === 'dark') {
+    const dark = samples.filter((s) => s.lum <= 95);
+    pool = dark.length >= 4 ? dark : samples.filter((s) => s.lum <= 125);
+    if (pool.length === 0) return [[18, 18, 22]];
+  } else {
+    // Auto: if upper/side border has strong bright/neutral presence, ignore dark corner logos & dark hems
+    const brightWeight = samples
+      .filter((s) => s.lum >= 152)
+      .reduce((acc, s) => acc + s.weight, 0);
+    const totalWeight = samples.reduce((acc, s) => acc + s.weight, 0);
+    if (brightWeight >= totalWeight * 0.35) {
+      const brightNeutral = samples.filter((s) => s.lum >= 152 && s.sat <= 0.42);
+      pool = brightNeutral.length >= 5 ? brightNeutral : samples.filter((s) => s.lum >= 152);
+    }
+  }
 
-  // Greedy clustering with perceptual merge radius
-  const clusters: Array<{ r: number; g: number; b: number; count: number }> = [];
+  // Weighted greedy clustering with perceptual merge radius
+  const clusters: Array<{ r: number; g: number; b: number; weight: number }> = [];
   for (const s of pool) {
-    let best: { r: number; g: number; b: number; count: number } | null = null;
-    let bestDist = 42;
+    let best: { r: number; g: number; b: number; weight: number } | null = null;
+    let bestDist = 38;
     for (const c of clusters) {
       const dr = s.r - c.r;
       const dg = s.g - c.g;
@@ -297,19 +354,20 @@ function sampleBackdropClusters(
       }
     }
     if (best) {
-      const n = best.count + 1;
-      best.r = (best.r * best.count + s.r) / n;
-      best.g = (best.g * best.count + s.g) / n;
-      best.b = (best.b * best.count + s.b) / n;
-      best.count = n;
+      const nw = best.weight + s.weight;
+      best.r = (best.r * best.weight + s.r * s.weight) / nw;
+      best.g = (best.g * best.weight + s.g * s.weight) / nw;
+      best.b = (best.b * best.weight + s.b * s.weight) / nw;
+      best.weight = nw;
     } else {
-      clusters.push({ r: s.r, g: s.g, b: s.b, count: 1 });
+      clusters.push({ r: s.r, g: s.g, b: s.b, weight: s.weight });
     }
   }
 
-  clusters.sort((a, b) => b.count - a.count);
-  const minCount = Math.max(2, Math.floor(pool.length * 0.08));
-  const top = clusters.filter((c) => c.count >= minCount).slice(0, 3);
+  clusters.sort((a, b) => b.weight - a.weight);
+  const sumW = pool.reduce((acc, s) => acc + s.weight, 0);
+  const minW = Math.max(2, sumW * 0.07);
+  const top = clusters.filter((c) => c.weight >= minW).slice(0, 4);
   if (top.length === 0) return [[pool[0].r, pool[0].g, pool[0].b]];
   return top.map((c) => [c.r, c.g, c.b] as [number, number, number]);
 }
@@ -326,19 +384,84 @@ function perceptualDist(
   const dr = r1 - r2;
   const dg = g1 - g2;
   const db = b1 - b2;
-  return Math.sqrt(
+  const redmean = Math.sqrt(
     (((512 + rMean) * dr * dr) >> 8) +
       4 * dg * dg +
       (((767 - rMean) * db * db) >> 8),
   ) * 0.42;
+
+  // Chroma penalty: protects colored garments, skin tones, and gold pendants on neutral walls
+  const c1r = r1 - g1;
+  const c1b = b1 - g1;
+  const c2r = r2 - g2;
+  const c2b = b2 - g2;
+  const chromaDiff = Math.sqrt((c1r - c2r) ** 2 + (c1b - c2b) ** 2) * 0.28;
+  return redmean + chromaDiff;
+}
+
+/**
+ * Removes tiny floating dust specks detached from the main subject so cutouts stay spotless.
+ */
+function removeStraySpeckles(alpha: Uint8Array, w: number, h: number): void {
+  const total = w * h;
+  const maxSpeckleArea = Math.min(180, Math.max(24, Math.floor(total * 0.00028)));
+  const seen = new Uint8Array(total);
+  const stack = new Int32Array(maxSpeckleArea + 8);
+  const component = new Int32Array(maxSpeckleArea + 8);
+
+  for (let p = 0; p < total; p++) {
+    if (seen[p] || alpha[p] < 24) continue;
+    let sp = 0;
+    let count = 0;
+    let overflow = false;
+    seen[p] = 1;
+    stack[sp++] = p;
+
+    while (sp > 0) {
+      const cur = stack[--sp];
+      if (count < maxSpeckleArea) {
+        component[count] = cur;
+      } else {
+        overflow = true;
+      }
+      count++;
+      if (overflow && sp > maxSpeckleArea) break;
+
+      const x = cur % w;
+      const y = (cur - x) / w;
+      if (x > 0 && !seen[cur - 1] && alpha[cur - 1] >= 24) {
+        seen[cur - 1] = 1;
+        if (sp < stack.length) stack[sp++] = cur - 1;
+      }
+      if (x < w - 1 && !seen[cur + 1] && alpha[cur + 1] >= 24) {
+        seen[cur + 1] = 1;
+        if (sp < stack.length) stack[sp++] = cur + 1;
+      }
+      if (y > 0 && !seen[cur - w] && alpha[cur - w] >= 24) {
+        seen[cur - w] = 1;
+        if (sp < stack.length) stack[sp++] = cur - w;
+      }
+      if (y < h - 1 && !seen[cur + w] && alpha[cur + w] >= 24) {
+        seen[cur + w] = 1;
+        if (sp < stack.length) stack[sp++] = cur + w;
+      }
+    }
+
+    if (!overflow && count <= maxSpeckleArea) {
+      for (let i = 0; i < count; i++) {
+        alpha[component[i]] = 0;
+      }
+    }
+  }
 }
 
 /**
  * Multi-stage studio background remover:
- * 1. Multi-zone border clustering (handles uneven wall lighting & soft shadows)
- * 2. Perceptual Redmean distance + edge-barrier flood fill (preserves fine garment edges)
- * 3. Optional trapped inner-pocket cleanup (between sleeves/loops/straps)
- * 4. Anti-aliased alpha feathering + halo fringe color decontamination (velvet-clean dark fabrics)
+ * 1. Upper-edge weighted multi-cluster backdrop modeling (supports auto/light/dark/custom)
+ * 2. Chroma-aware perceptual Redmean distance + image gradient edge-barrier BFS
+ * 3. Optional trapped inner-pocket cleanup (tighter threshold protects white logos/pearls)
+ * 4. 3x3 transition alpha smoothing + stray floating speckle cleanup
+ * 5. True interior-foreground RGB bleeding + background spill subtraction (kills light/dark halos)
  */
 function applySmartBackgroundRemoval(
   data: Uint8ClampedArray,
@@ -348,44 +471,32 @@ function applySmartBackgroundRemoval(
   feather: number,
   removeInnerHoles = false,
   decontaminateEdge = true,
+  mode: BgRemoveMode = 'auto',
+  targetColor?: string,
 ) {
-  const clusters = sampleBackdropClusters(data, w, h);
-  const primaryBg = clusters[0];
+  const clusters = sampleBackdropClusters(data, w, h, mode, targetColor);
   const thresh = Math.max(8, (tolerance / 100) * 145);
-  const soft = Math.max(6, (feather / 100) * 78);
+  const soft = Math.max(6, (feather / 100) * 76);
   const highThresh = thresh + soft;
   const total = w * h;
 
-  const nearestClusterInfo = (idx: number): { dist: number; bg: [number, number, number] } => {
-    const r = data[idx];
-    const g = data[idx + 1];
-    const b = data[idx + 2];
-    let bestDist = Infinity;
-    let bestBg = primaryBg;
-    for (let i = 0; i < clusters.length; i++) {
-      const c = clusters[i];
-      const d = perceptualDist(r, g, b, c[0], c[1], c[2]);
-      if (d < bestDist) {
-        bestDist = d;
-        bestBg = c;
-      }
-    }
-    return { dist: bestDist, bg: bestBg };
-  };
-
-  // Precompute local edge gradient strength to stop flood fill from bleeding across crisp contours
+  // 1. Distance map to nearest backdrop cluster + luminance map for edge barrier
   const distMap = new Float32Array(total);
+  const lumMap = new Float32Array(total);
   const nearestBgIdx = new Uint8Array(total);
+
   for (let p = 0; p < total; p++) {
     const idx = p * 4;
     if (data[idx + 3] < 8) {
       distMap[p] = 0;
+      lumMap[p] = 0;
       nearestBgIdx[p] = 0;
       continue;
     }
     const r = data[idx];
     const g = data[idx + 1];
     const b = data[idx + 2];
+    lumMap[p] = 0.299 * r + 0.587 * g + 0.114 * b;
     let bestD = Infinity;
     let bestI = 0;
     for (let i = 0; i < clusters.length; i++) {
@@ -400,21 +511,37 @@ function applySmartBackgroundRemoval(
     nearestBgIdx[p] = bestI;
   }
 
-  // Flood fill from all borders (plus gentle edge-barrier protection)
+  // 2. Fast local gradient barrier so low-contrast edges don't bleed into the subject
+  const edgeMap = new Float32Array(total);
+  for (let y = 1; y < h - 1; y++) {
+    for (let x = 1; x < w - 1; x++) {
+      const p = y * w + x;
+      const gx = Math.abs(lumMap[p + 1] - lumMap[p - 1]);
+      const gy = Math.abs(lumMap[p + w] - lumMap[p - w]);
+      edgeMap[p] = gx + gy;
+    }
+  }
+
+  // 3. Edge-barrier BFS flood fill from all border pixels
   const visited = new Uint8Array(total);
-  const bgStrength = new Float32Array(total); // 0 = foreground, 1 = fully removed background
+  const bgStrength = new Float32Array(total);
   const queue = new Int32Array(total);
   let head = 0;
   let tail = 0;
+  const edgeBarrier = Math.max(26, thresh * 1.15);
 
   const enqueueIfBg = (x: number, y: number, fromDist: number) => {
     if (x < 0 || x >= w || y < 0 || y >= h) return;
     const p = y * w + x;
     if (visited[p]) return;
     const d = distMap[p];
-    // Reject sharp jump across garment border when pixel is already near the soft edge
     const stepJump = d - fromDist;
-    if (d <= highThresh && (d <= thresh * 0.92 || stepJump < Math.max(24, soft * 0.72))) {
+    const crossedSharpEdge = edgeMap[p] > edgeBarrier && d > thresh * 0.65;
+    if (
+      !crossedSharpEdge &&
+      d <= highThresh &&
+      (d <= thresh * 0.88 || stepJump < Math.max(22, soft * 0.7))
+    ) {
       visited[p] = 1;
       queue[tail++] = p;
     }
@@ -439,7 +566,7 @@ function applySmartBackgroundRemoval(
       bgStrength[p] = 1 - keepFrac;
     }
 
-    if (d <= highThresh * 0.95) {
+    if (d <= highThresh * 0.96) {
       const x = p % w;
       const y = (p - x) / w;
       enqueueIfBg(x - 1, y, d);
@@ -449,10 +576,10 @@ function applySmartBackgroundRemoval(
     }
   }
 
-  // Optional inner trapped-pocket cleanup (strictly tighter threshold so white logos stay safe)
+  // 4. Optional inner trapped-pocket cleanup (tighter threshold protects logos/highlights)
   if (removeInnerHoles) {
-    const holeThresh = thresh * 0.72;
-    const holeSoft = Math.max(5, soft * 0.65);
+    const holeThresh = thresh * 0.7;
+    const holeSoft = Math.max(4, soft * 0.6);
     const holeHigh = holeThresh + holeSoft;
     for (let p = 0; p < total; p++) {
       if (visited[p] || data[p * 4 + 3] < 8) continue;
@@ -467,56 +594,119 @@ function applySmartBackgroundRemoval(
     }
   }
 
-  // Gentle 3x3 alpha smoothing pass on transition pixels only (removes jagged stair-stepping)
-  const finalAlpha = new Uint8Array(total);
+  // 5. Build initial alpha matte + feather 1px edge touching removed background
+  const rawAlpha = new Uint8Array(total);
   for (let y = 0; y < h; y++) {
     for (let x = 0; x < w; x++) {
       const p = y * w + x;
       const origA = data[p * 4 + 3];
       const keep = 1 - bgStrength[p];
       if (keep <= 0.02) {
-        finalAlpha[p] = 0;
+        rawAlpha[p] = 0;
         continue;
       }
       if (keep >= 0.98) {
-        // Also feather 1px immediately adjacent to removed background
-        if (x > 0 && x < w - 1 && y > 0 && y < h - 1 && soft >= 10) {
+        if (x > 0 && x < w - 1 && y > 0 && y < h - 1 && soft >= 8) {
           const nRemoved =
             (bgStrength[p - 1] > 0.85 ? 1 : 0) +
             (bgStrength[p + 1] > 0.85 ? 1 : 0) +
             (bgStrength[p - w] > 0.85 ? 1 : 0) +
             (bgStrength[p + w] > 0.85 ? 1 : 0);
-          if (nRemoved >= 3) {
-            finalAlpha[p] = Math.round(origA * 0.48);
-          } else if (nRemoved === 2) {
-            finalAlpha[p] = Math.round(origA * 0.78);
-          } else {
-            finalAlpha[p] = origA;
-          }
+          if (nRemoved >= 3) rawAlpha[p] = Math.round(origA * 0.35);
+          else if (nRemoved === 2) rawAlpha[p] = Math.round(origA * 0.72);
+          else rawAlpha[p] = origA;
         } else {
-          finalAlpha[p] = origA;
+          rawAlpha[p] = origA;
         }
         continue;
       }
-      finalAlpha[p] = Math.round(origA * keep);
+      rawAlpha[p] = Math.round(origA * keep);
     }
   }
 
-  // Apply final alpha + optional halo color decontamination on semi-transparent fringe pixels
+  // 6. Smooth transition pixels (3x3 weighted filter) to eliminate jagged stair-stepping
+  const finalAlpha = new Uint8Array(rawAlpha);
+  for (let y = 1; y < h - 1; y++) {
+    for (let x = 1; x < w - 1; x++) {
+      const p = y * w + x;
+      const a = rawAlpha[p];
+      if (a > 0 && a < 252) {
+        const avg =
+          (rawAlpha[p] * 4 +
+            rawAlpha[p - 1] * 2 +
+            rawAlpha[p + 1] * 2 +
+            rawAlpha[p - w] * 2 +
+            rawAlpha[p + w] * 2 +
+            rawAlpha[p - w - 1] +
+            rawAlpha[p - w + 1] +
+            rawAlpha[p + w - 1] +
+            rawAlpha[p + w + 1]) /
+          16;
+        finalAlpha[p] = Math.round(avg);
+      }
+    }
+  }
+
+  // 7. Remove tiny floating dust specks
+  removeStraySpeckles(finalAlpha, w, h);
+
+  // 8. Copy original RGB before decontamination so interior lookup always reads clean colors
+  const srcRgb = decontaminateEdge ? new Uint8ClampedArray(data) : null;
+
   for (let p = 0; p < total; p++) {
     const idx = p * 4;
     const newA = finalAlpha[p];
     data[idx + 3] = newA;
 
-    if (decontaminateEdge && newA > 4 && newA < 235) {
-      const bg = clusters[nearestBgIdx[p]] || nearestClusterInfo(idx).bg;
+    if (decontaminateEdge && srcRgb && newA > 4 && newA < 240) {
+      const x = p % w;
+      const y = (p - x) / w;
+      const bg = clusters[nearestBgIdx[p]] || clusters[0];
+
+      // Subtract background color spill
       const aNorm = newA / 255;
       const invBg = 1 - aNorm;
-      // Recover true foreground color by subtracting background spill
       const denom = Math.max(0.28, aNorm);
-      data[idx] = clamp255((data[idx] - bg[0] * invBg) / denom);
-      data[idx + 1] = clamp255((data[idx + 1] - bg[1] * invBg) / denom);
-      data[idx + 2] = clamp255((data[idx + 2] - bg[2] * invBg) / denom);
+      let unmixR = (srcRgb[idx] - bg[0] * invBg) / denom;
+      let unmixG = (srcRgb[idx + 1] - bg[1] * invBg) / denom;
+      let unmixB = (srcRgb[idx + 2] - bg[2] * invBg) / denom;
+
+      // Also sample nearby solidly opaque interior foreground pixel (radius 3)
+      // to pull true fabric color out onto anti-aliased edge pixels (kills white/gray halo!)
+      let sumR = 0;
+      let sumG = 0;
+      let sumB = 0;
+      let count = 0;
+      const y0 = Math.max(0, y - 3);
+      const y1 = Math.min(h - 1, y + 3);
+      const x0 = Math.max(0, x - 3);
+      const x1 = Math.min(w - 1, x + 3);
+      for (let ny = y0; ny <= y1; ny++) {
+        for (let nx = x0; nx <= x1; nx++) {
+          const np = ny * w + nx;
+          if (finalAlpha[np] >= 244) {
+            const ni = np * 4;
+            sumR += srcRgb[ni];
+            sumG += srcRgb[ni + 1];
+            sumB += srcRgb[ni + 2];
+            count++;
+          }
+        }
+      }
+
+      if (count > 0) {
+        const fgR = sumR / count;
+        const fgG = sumG / count;
+        const fgB = sumB / count;
+        const fgBlend = Math.min(0.78, Math.max(0.35, 1 - aNorm * 0.65));
+        unmixR = unmixR * (1 - fgBlend) + fgR * fgBlend;
+        unmixG = unmixG * (1 - fgBlend) + fgG * fgBlend;
+        unmixB = unmixB * (1 - fgBlend) + fgB * fgBlend;
+      }
+
+      data[idx] = clamp255(unmixR);
+      data[idx + 1] = clamp255(unmixG);
+      data[idx + 2] = clamp255(unmixB);
     }
   }
 }
@@ -708,6 +898,8 @@ export function buildProcessedPhotoCanvas(params: {
         bgRemove.feather,
         Boolean(bgRemove.removeInnerHoles),
         bgRemove.decontaminateEdge !== false,
+        bgRemove.mode || 'auto',
+        bgRemove.targetColor,
       );
     }
     if (hasNonDefaultAdjustments(adjustments)) {
