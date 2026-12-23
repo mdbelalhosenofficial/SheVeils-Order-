@@ -267,6 +267,12 @@ export interface ImageLayer extends BaseLayer {
   warmth: number;
   sharpness: number;
   bgRemoveEnabled: boolean;
+  /** 'ai' uses neural RMBG-1.4 matte, 'color' uses fast solid-backdrop chroma removal */
+  bgEngine?: 'ai' | 'color';
+  /** Neural grayscale foreground matte (white=subject, black=background) */
+  aiMaskDataUrl?: string | null;
+  /** -40 to +40 — tightens or expands AI cutout edge non-destructively */
+  bgMaskShift?: number;
   bgRemoveMode?: 'auto' | 'light' | 'dark' | 'custom';
   bgTargetColor?: string;
   bgTolerance: number;

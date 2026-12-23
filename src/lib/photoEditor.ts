@@ -80,6 +80,10 @@ export type BgRemoveMode = 'auto' | 'light' | 'dark' | 'custom';
 
 export interface BgRemoveOptions {
   enabled: boolean;
+  /** Optional precomputed neural alpha matte (e.g., RMBG-1.4 grayscale image) */
+  aiMaskImage?: HTMLImageElement | null;
+  /** -40 to +40 — tightens (-) or expands (+) neural matte edge non-destructively */
+  maskShift?: number;
   /** 'auto' samples upper edges, 'light' targets white/cream walls, 'dark' targets dark walls, 'custom' uses targetColor */
   mode?: BgRemoveMode;
   /** Optional target hex color when mode === 'custom' */
@@ -711,6 +715,208 @@ function applySmartBackgroundRemoval(
   }
 }
 
+/**
+ * Studio-grade refinement pipeline for neural alpha mattes (BRIA RMBG-1.4):
+ * 1. Bicubic resize to target canvas resolution
+ * 2. Smoothstep threshold curve with live edge choke/expand (maskShift) & feather
+ * 3. 3x3 weighted transition smoothing to kill stair-stepping
+ * 4. Floating dust speckle cleanup
+ * 5. Local background-aware spill subtraction + radius-4 opaque interior foreground RGB bleeding
+ *    (eliminates bright white/gray halos around dark abayas, niqabs, hair, and fine edges)
+ */
+function applyNeuralAlphaMatte(
+  data: Uint8ClampedArray,
+  w: number,
+  h: number,
+  aiMaskImg: HTMLImageElement,
+  maskShift = 0,
+  feather = 14,
+  decontaminateEdge = true,
+) {
+  const maskCanvas = document.createElement('canvas');
+  maskCanvas.width = w;
+  maskCanvas.height = h;
+  const mctx = maskCanvas.getContext('2d', { willReadFrequently: true });
+  if (!mctx) return;
+
+  mctx.imageSmoothingEnabled = true;
+  mctx.imageSmoothingQuality = 'high';
+  mctx.drawImage(aiMaskImg, 0, 0, w, h);
+  const mData = mctx.getImageData(0, 0, w, h).data;
+
+  const total = w * h;
+
+  // Fast joint-bilateral color-guided snap on uncertain boundary pixels (0.04 < p < 0.96):
+  // locks the 1024px neural matte razor-sharp onto the actual garment/hijab/product edge pixels!
+  const guidedProb = new Float32Array(total);
+  for (let p = 0; p < total; p++) {
+    guidedProb[p] = mData[p * 4] / 255;
+  }
+
+  const refinedProb = new Float32Array(guidedProb);
+  const sigmaColorSq = 2 * 26 * 26;
+  const gRad = 2;
+  for (let y = gRad; y < h - gRad; y++) {
+    for (let x = gRad; x < w - gRad; x++) {
+      const p = y * w + x;
+      const centerProb = guidedProb[p];
+      if (centerProb <= 0.04 || centerProb >= 0.96) continue;
+
+      const cIdx = p * 4;
+      const cr = data[cIdx];
+      const cg = data[cIdx + 1];
+      const cb = data[cIdx + 2];
+
+      let wSum = 0;
+      let pSum = 0;
+      for (let ny = y - gRad; ny <= y + gRad; ny++) {
+        for (let nx = x - gRad; nx <= x + gRad; nx++) {
+          const np = ny * w + nx;
+          const nIdx = np * 4;
+          const dr = data[nIdx] - cr;
+          const dg = data[nIdx + 1] - cg;
+          const db = data[nIdx + 2] - cb;
+          const colorDistSq = dr * dr * 0.3 + dg * dg * 0.59 + db * db * 0.11;
+          const wColor = Math.exp(-colorDistSq / sigmaColorSq);
+          wSum += wColor;
+          pSum += guidedProb[np] * wColor;
+        }
+      }
+      if (wSum > 0) {
+        refinedProb[p] = pSum / wSum;
+      }
+    }
+  }
+
+  // Positive maskShift expands subject (lower threshold); negative tightens edge (higher threshold)
+  const center = Math.max(0.18, Math.min(0.82, 0.52 - maskShift * 0.0085));
+  const soft = Math.max(0.055, Math.min(0.45, 0.075 + feather * 0.0095));
+  const lo = center - soft * 0.5;
+
+  const rawAlpha = new Uint8Array(total);
+  for (let p = 0; p < total; p++) {
+    const idx = p * 4;
+    const origA = data[idx + 3];
+    if (origA === 0) continue;
+
+    const prob = refinedProb[p];
+    let t = (prob - lo) / soft;
+    if (t <= 0) {
+      rawAlpha[p] = 0;
+    } else if (t >= 1) {
+      rawAlpha[p] = origA;
+    } else {
+      // Cubic smoothstep for crisp yet silky edges
+      const smooth = t * t * (3 - 2 * t);
+      rawAlpha[p] = Math.round(origA * smooth);
+    }
+  }
+
+  // Smooth only transition pixels (3x3 weighted filter)
+  const finalAlpha = new Uint8Array(rawAlpha);
+  for (let y = 1; y < h - 1; y++) {
+    for (let x = 1; x < w - 1; x++) {
+      const p = y * w + x;
+      const a = rawAlpha[p];
+      if (a > 0 && a < 252) {
+        const avg =
+          (a * 4 +
+            rawAlpha[p - 1] * 2 +
+            rawAlpha[p + 1] * 2 +
+            rawAlpha[p - w] * 2 +
+            rawAlpha[p + w] * 2 +
+            rawAlpha[p - w - 1] +
+            rawAlpha[p - w + 1] +
+            rawAlpha[p + w - 1] +
+            rawAlpha[p + w + 1]) /
+          16;
+        finalAlpha[p] = Math.round(avg);
+      }
+    }
+  }
+
+  // Clean tiny floating dust islands detached from the main subject
+  removeStraySpeckles(finalAlpha, w, h);
+
+  const srcRgb = decontaminateEdge ? new Uint8ClampedArray(data) : null;
+
+  for (let p = 0; p < total; p++) {
+    const idx = p * 4;
+    const newA = finalAlpha[p];
+    data[idx + 3] = newA;
+
+    if (decontaminateEdge && srcRgb && newA > 3 && newA < 246) {
+      const x = p % w;
+      const y = (p - x) / w;
+      const aNorm = newA / 255;
+
+      // Sample nearby solidly opaque interior foreground RGB AND local removed background RGB
+      let fgR = 0;
+      let fgG = 0;
+      let fgB = 0;
+      let fgCount = 0;
+      let bgR = 0;
+      let bgG = 0;
+      let bgB = 0;
+      let bgCount = 0;
+
+      const rad = 4;
+      const y0 = Math.max(0, y - rad);
+      const y1 = Math.min(h - 1, y + rad);
+      const x0 = Math.max(0, x - rad);
+      const x1 = Math.min(w - 1, x + rad);
+
+      for (let ny = y0; ny <= y1; ny++) {
+        for (let nx = x0; nx <= x1; nx++) {
+          const np = ny * w + nx;
+          const na = finalAlpha[np];
+          const ni = np * 4;
+          if (na >= 244) {
+            fgR += srcRgb[ni];
+            fgG += srcRgb[ni + 1];
+            fgB += srcRgb[ni + 2];
+            fgCount++;
+          } else if (na <= 16) {
+            bgR += srcRgb[ni];
+            bgG += srcRgb[ni + 1];
+            bgB += srcRgb[ni + 2];
+            bgCount++;
+          }
+        }
+      }
+
+      if (fgCount > 0) {
+        const meanFgR = fgR / fgCount;
+        const meanFgG = fgG / fgCount;
+        const meanFgB = fgB / fgCount;
+
+        let outR = meanFgR;
+        let outG = meanFgG;
+        let outB = meanFgB;
+
+        if (bgCount > 0) {
+          const meanBgR = bgR / bgCount;
+          const meanBgG = bgG / bgCount;
+          const meanBgB = bgB / bgCount;
+          const invBg = 1 - aNorm;
+          const denom = Math.max(0.28, aNorm);
+          const unmixR = (srcRgb[idx] - meanBgR * invBg) / denom;
+          const unmixG = (srcRgb[idx + 1] - meanBgG * invBg) / denom;
+          const unmixB = (srcRgb[idx + 2] - meanBgB * invBg) / denom;
+          const fgWeight = Math.min(0.84, Math.max(0.4, 1 - aNorm * 0.58));
+          outR = unmixR * (1 - fgWeight) + meanFgR * fgWeight;
+          outG = unmixG * (1 - fgWeight) + meanFgG * fgWeight;
+          outB = unmixB * (1 - fgWeight) + meanFgB * fgWeight;
+        }
+
+        data[idx] = clamp255(outR);
+        data[idx + 1] = clamp255(outG);
+        data[idx + 2] = clamp255(outB);
+      }
+    }
+  }
+}
+
 function applyToneAdjustments(
   data: Uint8ClampedArray,
   adj: PhotoAdjustments,
@@ -890,17 +1096,29 @@ export function buildProcessedPhotoCanvas(params: {
       sampledBorderHex = rgbToHex(br, bg, bb);
     }
     if (bgRemove.enabled) {
-      applySmartBackgroundRemoval(
-        data,
-        w,
-        h,
-        bgRemove.tolerance,
-        bgRemove.feather,
-        Boolean(bgRemove.removeInnerHoles),
-        bgRemove.decontaminateEdge !== false,
-        bgRemove.mode || 'auto',
-        bgRemove.targetColor,
-      );
+      if (bgRemove.aiMaskImage && bgRemove.aiMaskImage.naturalWidth > 0) {
+        applyNeuralAlphaMatte(
+          data,
+          w,
+          h,
+          bgRemove.aiMaskImage,
+          bgRemove.maskShift || 0,
+          bgRemove.feather,
+          bgRemove.decontaminateEdge !== false,
+        );
+      } else {
+        applySmartBackgroundRemoval(
+          data,
+          w,
+          h,
+          bgRemove.tolerance,
+          bgRemove.feather,
+          Boolean(bgRemove.removeInnerHoles),
+          bgRemove.decontaminateEdge !== false,
+          bgRemove.mode || 'auto',
+          bgRemove.targetColor,
+        );
+      }
     }
     if (hasNonDefaultAdjustments(adjustments)) {
       applyToneAdjustments(data, adjustments);

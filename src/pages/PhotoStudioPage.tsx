@@ -125,9 +125,14 @@ import {
   hitTestGizmo,
   hitTestLayers,
   hitTestMagnifier,
+  preloadImageSync,
   renderStudioDocument,
   type LayerBounds,
 } from '@/lib/studioRenderer';
+import {
+  runAiSubjectSegmentation,
+  type AiBgProgress,
+} from '@/lib/aiBgRemove';
 import {
   makeDraftThumbnail,
   saveStudioDraft,
@@ -411,6 +416,11 @@ export const PhotoStudioPage: React.FC = () => {
   const liveMaskCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const liveMaskLayerIdRef = useRef<string | null>(null);
   const isDrawingMaskRef = useRef(false);
+
+  // Real AI Neural Background Removal (RMBG-1.4) state
+  const [bgAiBusyLayerId, setBgAiBusyLayerId] = useState<string | null>(null);
+  const [bgAiProgress, setBgAiProgress] = useState<AiBgProgress | null>(null);
+  const [bgAiError, setBgAiError] = useState<string | null>(null);
 
   // AI Label Metadata Stripper state
   const [aiMode, setAiMode] = useState<StripMode>('lossless');
@@ -984,12 +994,514 @@ export const PhotoStudioPage: React.FC = () => {
       const aspect = img.naturalHeight > 0 ? img.naturalWidth / img.naturalHeight : 1;
       liveMaskCanvasRef.current = null;
       liveMaskLayerIdRef.current = null;
-      updateLayer<ImageLayer>(selectedLayer.id, { src: dataUrl, aspect, maskDataUrl: null }, true);
+      updateLayer<ImageLayer>(
+        selectedLayer.id,
+        {
+          src: dataUrl,
+          aspect,
+          maskDataUrl: null,
+          aiMaskDataUrl: null,
+          bgRemoveEnabled: false,
+          bgMaskShift: 0,
+        },
+        true,
+      );
       clearStudioCaches();
       triggerHaptic('success');
     } catch {
       showToast(lang === 'bn' ? 'ছবি পরিবর্তন করা যায়নি' : 'Failed to replace photo', { variant: 'error' });
     }
+  };
+
+  // Real AI Neural Background Removal (BRIA RMBG-1.4, runs locally in browser)
+  const handleRunAiBgRemove = async (layer: ImageLayer) => {
+    if (bgAiBusyLayerId) return;
+    setBgAiError(null);
+    setBgAiBusyLayerId(layer.id);
+    setBgAiProgress({
+      stage: 'initializing',
+      progress: 4,
+      statusBn: 'AI ইঞ্জিন প্রস্তুত হচ্ছে...',
+      statusEn: 'Preparing AI engine...',
+    });
+    setEraserBrushArmed(false);
+    try {
+      const result = await runAiSubjectSegmentation(layer.src, (p) => {
+        setBgAiProgress(p);
+      });
+      // Preload matte into renderer's sync image cache so it renders cleanly on frame 1 (zero flash)
+      await new Promise<void>((resolve) => {
+        const done = () => resolve();
+        const ready = preloadImageSync(result.maskDataUrl, done);
+        if (ready) {
+          resolve();
+        } else {
+          setTimeout(resolve, 250);
+        }
+      });
+      updateLayer<ImageLayer>(
+        layer.id,
+        {
+          bgRemoveEnabled: true,
+          bgEngine: 'ai',
+          aiMaskDataUrl: result.maskDataUrl,
+          bgMaskShift: layer.bgMaskShift ?? 0,
+          bgFeather: layer.bgFeather > 18 ? 8 : layer.bgFeather,
+          bgDecontaminate: true,
+        },
+        true,
+      );
+      requestRedraw();
+      triggerHaptic('success');
+      showToast(
+        lang === 'bn'
+          ? 'AI ব্যাকগ্রাউন্ড রিমুভ সম্পন্ন হয়েছে ✓'
+          : 'AI background removed ✓',
+      );
+    } catch (err) {
+      console.error('[PhotoStudio] AI background removal error:', err);
+      const msg =
+        lang === 'bn'
+          ? 'AI কাটআউট সম্পন্ন হয়নি। ইন্টারনেট চেক করে আবার চেষ্টা করুন অথবা কালার রিমুভ ব্যবহার করুন।'
+          : 'AI cutout could not complete on this device. Please retry or use Fast Color mode.';
+      setBgAiError(msg);
+      showToast(
+        lang === 'bn'
+          ? 'AI ব্যর্থ হয়েছে — আবার চেষ্টা করুন'
+          : 'AI cutout failed — please retry',
+        { variant: 'error' },
+      );
+    } finally {
+      setBgAiBusyLayerId(null);
+      setBgAiProgress(null);
+    }
+  };
+
+  const handleQuickCanvasBgCheck = (preset: 'transparent' | 'pure-white' | 'pure-black') => {
+    pushHistory();
+    setDoc((prev) => ({
+      ...prev,
+      bgMode: preset === 'transparent' ? 'transparent' : 'solid',
+      bgPresetId: preset,
+      customBgColor: preset === 'pure-black' ? '#000000' : '#FFFFFF',
+    }));
+    triggerHaptic('light');
+  };
+
+  const renderBgRemoveControls = (layer: ImageLayer) => {
+    const activeEngine: 'ai' | 'color' =
+      layer.bgEngine || (layer.aiMaskDataUrl ? 'ai' : 'ai');
+    const isRunningThis = bgAiBusyLayerId === layer.id;
+    const isAnyAiBusy = Boolean(bgAiBusyLayerId);
+    const hasAiMask = Boolean(layer.aiMaskDataUrl);
+
+    return (
+      <div className="p-2.5 rounded-xl bg-[var(--st-elev)] border border-[var(--st-border)] space-y-2.5">
+        {/* Header + Master ON/OFF */}
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <Sparkles className="w-3.5 h-3.5 text-[#C8A355] shrink-0" />
+            <span className="text-[11.5px] font-semibold text-[var(--st-text)] truncate">
+              {lang === 'bn' ? 'ব্যাকগ্রাউন্ড রিমুভ' : 'Background Remove'}
+            </span>
+          </div>
+          {layer.bgRemoveEnabled && (
+            <button
+              type="button"
+              onClick={() =>
+                updateLayer<ImageLayer>(layer.id, { bgRemoveEnabled: false }, true)
+              }
+              className="px-2.5 py-0.5 rounded-md text-[10px] font-semibold bg-[var(--st-surface)] border border-[var(--st-border)] text-[var(--st-text-muted)] hover:text-[var(--st-text)] cursor-pointer shrink-0"
+            >
+              {lang === 'bn' ? 'বন্ধ করুন' : 'Turn Off'}
+            </button>
+          )}
+        </div>
+
+        {/* Engine Switcher: Real AI vs Fast Color */}
+        <div className="grid grid-cols-2 gap-1.5">
+          <button
+            type="button"
+            disabled={isAnyAiBusy}
+            onClick={() => {
+              setBgAiError(null);
+              updateLayer<ImageLayer>(
+                layer.id,
+                {
+                  bgEngine: 'ai',
+                  ...(layer.aiMaskDataUrl ? { bgRemoveEnabled: true } : {}),
+                },
+                true,
+              );
+            }}
+            className={`h-8 px-2 rounded-lg text-[10.5px] font-semibold border cursor-pointer transition-colors flex items-center justify-center gap-1 ${
+              activeEngine === 'ai'
+                ? 'bg-[#166241] border-[#166241] text-white'
+                : 'bg-[var(--st-surface)] border-[var(--st-border)] text-[var(--st-text-muted)]'
+            } ${isAnyAiBusy ? 'opacity-70 cursor-not-allowed' : ''}`}
+          >
+            <Sparkles className="w-3 h-3 shrink-0" />
+            <span className="truncate">{lang === 'bn' ? 'AI কাটআউট' : 'AI Cutout'}</span>
+          </button>
+          <button
+            type="button"
+            disabled={isAnyAiBusy}
+            onClick={() => {
+              setBgAiError(null);
+              updateLayer<ImageLayer>(
+                layer.id,
+                {
+                  bgEngine: 'color',
+                  bgRemoveEnabled: true,
+                  bgRemoveMode: layer.bgRemoveMode || 'auto',
+                  bgDecontaminate: layer.bgDecontaminate ?? true,
+                },
+                true,
+              );
+            }}
+            className={`h-8 px-2 rounded-lg text-[10.5px] font-semibold border cursor-pointer transition-colors flex items-center justify-center gap-1 ${
+              activeEngine === 'color' && layer.bgRemoveEnabled
+                ? 'bg-[#2D70E8] border-[#2D70E8] text-white'
+                : 'bg-[var(--st-surface)] border-[var(--st-border)] text-[var(--st-text-muted)]'
+            } ${isAnyAiBusy ? 'opacity-70 cursor-not-allowed' : ''}`}
+          >
+            <Wand2 className="w-3 h-3 shrink-0" />
+            <span className="truncate">{lang === 'bn' ? 'কালার (ফাস্ট)' : 'Fast Color'}</span>
+          </button>
+        </div>
+
+        {/* AI Neural Cutout Controls */}
+        {activeEngine === 'ai' && (
+          <div className="space-y-2.5">
+            {isRunningThis && bgAiProgress ? (
+              <div className="p-2.5 rounded-lg bg-[var(--st-surface)] border border-[#166241]/40 space-y-2">
+                <div className="flex items-center gap-2 text-[11px] font-medium text-[var(--st-text)]">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-[#C8A355] shrink-0" />
+                  <span className="truncate">
+                    {lang === 'bn' ? bgAiProgress.statusBn : bgAiProgress.statusEn}
+                  </span>
+                </div>
+                <div className="w-full h-1.5 rounded-full bg-black/25 overflow-hidden">
+                  <div
+                    className="h-full rounded-full bg-gradient-to-r from-[#166241] to-[#C8A355] transition-all duration-300"
+                    style={{ width: `${Math.max(4, bgAiProgress.progress)}%` }}
+                  />
+                </div>
+                {bgAiProgress.stage === 'downloading' && (
+                  <p className="text-[10px] text-[var(--st-text-muted)] leading-snug">
+                    {lang === 'bn'
+                      ? 'প্রথমবার AI মডেল (~44MB) সেভ হচ্ছে — এরপর দ্রুত ও অফলাইনে কাজ করবে।'
+                      : 'First-time download (~44MB), cached for fast offline reuse.'}
+                  </p>
+                )}
+              </div>
+            ) : !hasAiMask ? (
+              <div className="space-y-2">
+                <button
+                  type="button"
+                  disabled={isAnyAiBusy}
+                  onClick={() => void handleRunAiBgRemove(layer)}
+                  className="w-full h-10 rounded-lg bg-gradient-to-r from-[#166241] to-[#1D7B52] hover:from-[#1B754E] hover:to-[#228D5F] text-white font-semibold text-[11.5px] flex items-center justify-center gap-1.5 cursor-pointer shadow-sm disabled:opacity-60"
+                >
+                  <Sparkles className="w-4 h-4 text-[#F3D58D]" />
+                  <span>
+                    {lang === 'bn'
+                      ? 'AI দিয়ে ব্যাকগ্রাউন্ড সরান'
+                      : 'Remove Background with AI'}
+                  </span>
+                </button>
+                <p className="text-[10px] text-[var(--st-text-muted)] leading-relaxed">
+                  {lang === 'bn'
+                    ? 'ছবি বিশ্লেষণ করে আবায়া, নিকাব, হিজাব ও যেকোনো প্রোডাক্টকে জটিল ব্যাকগ্রাউন্ড থেকে নিখুঁতভাবে আলাদা করবে।'
+                    : 'Neural subject detection isolates garments & products cleanly from complex backgrounds.'}
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1 text-[10.5px] font-semibold text-emerald-400">
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    {layer.bgRemoveEnabled
+                      ? lang === 'bn'
+                        ? 'AI কাটআউট সক্রিয়'
+                        : 'AI Cutout Active'
+                      : lang === 'bn'
+                        ? 'AI মাস্ক প্রস্তুত (বন্ধ)'
+                        : 'AI Mask Ready (Off)'}
+                  </span>
+                  <div className="flex items-center gap-1">
+                    {!layer.bgRemoveEnabled && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          updateLayer<ImageLayer>(
+                            layer.id,
+                            { bgRemoveEnabled: true, bgEngine: 'ai' },
+                            true,
+                          )
+                        }
+                        className="h-6 px-2 rounded bg-[#166241] text-white text-[10px] font-semibold cursor-pointer"
+                      >
+                        {lang === 'bn' ? 'চালু' : 'On'}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={isAnyAiBusy}
+                      onClick={() => void handleRunAiBgRemove(layer)}
+                      className="h-6 px-2 rounded bg-[var(--st-surface)] border border-[var(--st-border)] text-[var(--st-text-soft)] text-[10px] font-medium cursor-pointer"
+                    >
+                      {lang === 'bn' ? 'আবার AI' : 'Re-run'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateLayer<ImageLayer>(
+                          layer.id,
+                          {
+                            aiMaskDataUrl: null,
+                            bgRemoveEnabled: false,
+                            bgMaskShift: 0,
+                          },
+                          true,
+                        )
+                      }
+                      className="h-6 px-2 rounded bg-[var(--st-surface)] border border-[var(--st-border)] text-[var(--st-text-muted)] hover:text-red-400 text-[10px] font-medium cursor-pointer"
+                    >
+                      {lang === 'bn' ? 'রিসেট' : 'Clear'}
+                    </button>
+                  </div>
+                </div>
+
+                {layer.bgRemoveEnabled && (
+                  <>
+                    <StudioSlider
+                      label={lang === 'bn' ? 'ধার টাইট (−) / ঢিলে (+)' : 'Edge Tight / Expand'}
+                      value={layer.bgMaskShift || 0}
+                      min={-35}
+                      max={35}
+                      onChange={(v) =>
+                        updateLayer<ImageLayer>(layer.id, { bgMaskShift: v })
+                      }
+                    />
+                    <StudioSlider
+                      label={lang === 'bn' ? 'এজ সফটনেস' : 'Feather'}
+                      value={layer.bgFeather}
+                      min={0}
+                      max={40}
+                      onChange={(v) =>
+                        updateLayer<ImageLayer>(layer.id, { bgFeather: v })
+                      }
+                    />
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateLayer<ImageLayer>(
+                          layer.id,
+                          { bgDecontaminate: !(layer.bgDecontaminate ?? true) },
+                          true,
+                        )
+                      }
+                      className={`w-full h-8 px-2 rounded-lg text-[10.5px] font-medium border cursor-pointer transition-colors ${
+                        (layer.bgDecontaminate ?? true)
+                          ? 'bg-[#166241]/20 border-[#166241] text-emerald-400'
+                          : 'bg-[var(--st-surface)] border-[var(--st-border)] text-[var(--st-text-muted)]'
+                      }`}
+                    >
+                      {lang === 'bn'
+                        ? (layer.bgDecontaminate ?? true)
+                          ? 'হ্যালো / এজ ক্লিন চালু ✓'
+                          : 'হ্যালো / এজ ক্লিন বন্ধ'
+                        : 'Halo / Fringe Decontamination'}
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
+
+            {bgAiError && (
+              <div className="p-2.5 rounded-lg bg-[#B84242]/18 border border-[#B84242]/40 space-y-2">
+                <p className="text-[10.5px] text-[var(--st-danger)] leading-snug">{bgAiError}</p>
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <button
+                    type="button"
+                    disabled={isAnyAiBusy}
+                    onClick={() => void handleRunAiBgRemove(layer)}
+                    className="h-7 px-2.5 rounded bg-[#166241] hover:bg-[#1C754E] text-white text-[10px] font-semibold cursor-pointer disabled:opacity-60"
+                  >
+                    {lang === 'bn' ? 'আবার চেষ্টা করুন' : 'Retry AI'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBgAiError(null);
+                      updateLayer<ImageLayer>(
+                        layer.id,
+                        {
+                          bgEngine: 'color',
+                          bgRemoveEnabled: true,
+                          bgRemoveMode: layer.bgRemoveMode || 'auto',
+                          bgDecontaminate: true,
+                        },
+                        true,
+                      );
+                    }}
+                    className="h-7 px-2.5 rounded bg-[#2D70E8] hover:bg-[#1D57C2] text-white text-[10px] font-semibold cursor-pointer"
+                  >
+                    {lang === 'bn' ? 'কালার রিমুভ চালু করুন' : 'Use Fast Color Mode'}
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Fast Color / Solid-Backdrop Removal Controls */}
+        {activeEngine === 'color' && layer.bgRemoveEnabled && (
+          <div className="space-y-2">
+            <div className="grid grid-cols-4 gap-1">
+              {(
+                [
+                  { id: 'auto', bn: 'অটো', en: 'Auto' },
+                  { id: 'light', bn: 'সাদা ব্যাক', en: 'Light' },
+                  { id: 'dark', bn: 'কালো ব্যাক', en: 'Dark' },
+                  { id: 'custom', bn: 'রঙ বাছাই', en: 'Color' },
+                ] as const
+              ).map((m) => {
+                const currentMode = layer.bgRemoveMode || 'auto';
+                const active = currentMode === m.id;
+                return (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() =>
+                      updateLayer<ImageLayer>(
+                        layer.id,
+                        {
+                          bgRemoveMode: m.id,
+                          ...(m.id === 'custom'
+                            ? { bgTargetColor: layer.bgTargetColor || '#ffffff' }
+                            : {}),
+                        },
+                        true,
+                      )
+                    }
+                    className={`h-7 px-1 rounded-md text-[10px] font-medium border cursor-pointer transition-colors truncate ${
+                      active
+                        ? 'bg-[#2D70E8] border-[#2D70E8] text-white'
+                        : 'bg-[var(--st-surface)] border-[var(--st-border)] text-[var(--st-text-muted)]'
+                    }`}
+                  >
+                    {lang === 'bn' ? m.bn : m.en}
+                  </button>
+                );
+              })}
+            </div>
+            {(layer.bgRemoveMode || 'auto') === 'custom' && (
+              <label className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-[var(--st-surface)] border border-[var(--st-border)] text-[10.5px] text-[var(--st-text-soft)]">
+                <span>{lang === 'bn' ? 'ব্যাকগ্রাউন্ডের রঙ:' : 'Backdrop color:'}</span>
+                <div className="flex items-center gap-2">
+                  <span className="font-mono text-[10px] uppercase text-[var(--st-text-muted)]">
+                    {layer.bgTargetColor || '#ffffff'}
+                  </span>
+                  <input
+                    type="color"
+                    value={layer.bgTargetColor || '#ffffff'}
+                    onChange={(e) =>
+                      updateLayer<ImageLayer>(layer.id, {
+                        bgTargetColor: e.target.value,
+                      })
+                    }
+                    className="w-6 h-6 rounded border-0 bg-transparent cursor-pointer p-0"
+                  />
+                </div>
+              </label>
+            )}
+            <StudioSlider
+              label={lang === 'bn' ? 'সেনসিটিভিটি' : 'Tolerance'}
+              value={layer.bgTolerance}
+              min={10}
+              max={95}
+              onChange={(v) => updateLayer<ImageLayer>(layer.id, { bgTolerance: v })}
+            />
+            <StudioSlider
+              label={lang === 'bn' ? 'এজ সফটনেস' : 'Feather'}
+              value={layer.bgFeather}
+              min={0}
+              max={45}
+              onChange={(v) => updateLayer<ImageLayer>(layer.id, { bgFeather: v })}
+            />
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                onClick={() =>
+                  updateLayer<ImageLayer>(
+                    layer.id,
+                    { bgRemoveHoles: !layer.bgRemoveHoles },
+                    true,
+                  )
+                }
+                className={`h-8 px-2 rounded-lg text-[10.5px] font-medium border cursor-pointer transition-colors ${
+                  layer.bgRemoveHoles
+                    ? 'bg-[#166241]/20 border-[#166241] text-emerald-400'
+                    : 'bg-[var(--st-surface)] border-[var(--st-border)] text-[var(--st-text-muted)]'
+                }`}
+              >
+                {lang === 'bn' ? 'ভিতরের ফাঁকা মুছুন' : 'Inner Holes'}
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  updateLayer<ImageLayer>(
+                    layer.id,
+                    { bgDecontaminate: !(layer.bgDecontaminate ?? true) },
+                    true,
+                  )
+                }
+                className={`h-8 px-2 rounded-lg text-[10.5px] font-medium border cursor-pointer transition-colors ${
+                  (layer.bgDecontaminate ?? true)
+                    ? 'bg-[#166241]/20 border-[#166241] text-emerald-400'
+                    : 'bg-[var(--st-surface)] border-[var(--st-border)] text-[var(--st-text-muted)]'
+                }`}
+              >
+                {lang === 'bn' ? 'হ্যালো / এজ ক্লিন' : 'Halo Clean'}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Quick Cutout Edge Inspection Strip */}
+        {layer.bgRemoveEnabled && (
+          <div className="pt-2 border-t border-[var(--st-border)] flex items-center justify-between gap-2">
+            <span className="text-[10px] text-[var(--st-text-muted)] whitespace-nowrap">
+              {lang === 'bn' ? 'কাটআউট যাচাই:' : 'Check edge:'}
+            </span>
+            <div className="flex items-center gap-1">
+              {(
+                [
+                  { id: 'transparent', bn: 'স্বচ্ছ', en: 'PNG' },
+                  { id: 'pure-white', bn: 'সাদা', en: 'White' },
+                  { id: 'pure-black', bn: 'কালো', en: 'Black' },
+                ] as const
+              ).map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() => handleQuickCanvasBgCheck(p.id)}
+                  className={`h-6 px-2 rounded text-[9.5px] font-medium border cursor-pointer ${
+                    doc.bgPresetId === p.id
+                      ? 'bg-[#C8A355] border-[#C8A355] text-[#141619]'
+                      : 'bg-[var(--st-surface)] border-[var(--st-border)] text-[var(--st-text-muted)]'
+                  }`}
+                >
+                  {lang === 'bn' ? p.bn : p.en}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+    );
   };
 
   const handleCustomLogoFile = async (file: File | undefined) => {
@@ -2379,20 +2891,6 @@ export const PhotoStudioPage: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => {
-                          if (!selectedLayer.bgRemoveEnabled) {
-                            updateLayer<ImageLayer>(
-                              selectedLayer.id,
-                              {
-                                bgRemoveEnabled: true,
-                                bgRemoveMode: selectedLayer.bgRemoveMode || 'auto',
-                                bgDecontaminate:
-                                  selectedLayer.bgDecontaminate === undefined
-                                    ? true
-                                    : selectedLayer.bgDecontaminate,
-                              },
-                              true,
-                            );
-                          }
                           setEraserBrushArmed(false);
                           setPixTab('objects');
                           openSheetTool('eraser');
@@ -2400,11 +2898,11 @@ export const PhotoStudioPage: React.FC = () => {
                         className={`h-7 px-2.5 rounded-lg text-[11px] font-medium flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
                           selectedLayer.bgRemoveEnabled
                             ? 'bg-[#C8A355] text-[#141619]'
-                            : 'bg-[#2D70E8] hover:bg-[#1D57C2] text-white'
+                            : 'bg-[#166241] hover:bg-[#1C754E] text-white'
                         }`}
                       >
-                        <Wand2 className="w-3.5 h-3.5" />
-                        <span>{lang === 'bn' ? 'BG রিমুভ' : 'BG Remove'}</span>
+                        <Sparkles className="w-3.5 h-3.5" />
+                        <span>{lang === 'bn' ? 'AI BG রিমুভ' : 'AI BG Remove'}</span>
                       </button>
                     </>
                   )}
@@ -2994,156 +3492,9 @@ export const PhotoStudioPage: React.FC = () => {
                       </div>
                     </div>
 
-                    {/* Smart BG Remove */}
-                    <div className="pt-3 border-t border-[var(--st-border)] space-y-2.5">
-                      <div className="flex items-center justify-between">
-                        <span className="text-[11.5px] font-medium text-[var(--st-text)]">
-                          {lang === 'bn' ? 'স্মার্ট ব্যাকগ্রাউন্ড রিমুভ' : 'Smart BG Remove'}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            updateLayer<ImageLayer>(
-                              selectedLayer.id,
-                              {
-                                bgRemoveEnabled: !selectedLayer.bgRemoveEnabled,
-                                bgRemoveMode: selectedLayer.bgRemoveMode || 'auto',
-                                bgDecontaminate: selectedLayer.bgDecontaminate ?? true,
-                              },
-                              true,
-                            )
-                          }
-                          className={`px-3 py-1 rounded-md text-[10.5px] font-semibold cursor-pointer transition-colors ${
-                            selectedLayer.bgRemoveEnabled
-                              ? 'bg-[#166241] text-white'
-                              : 'bg-[var(--st-elev)] text-[var(--st-text-muted)] border border-[var(--st-border)]'
-                          }`}
-                        >
-                          {selectedLayer.bgRemoveEnabled
-                            ? lang === 'bn'
-                              ? 'চালু'
-                              : 'ON'
-                            : lang === 'bn'
-                              ? 'বন্ধ'
-                              : 'OFF'}
-                        </button>
-                      </div>
-                      {selectedLayer.bgRemoveEnabled && (
-                        <div className="space-y-2.5">
-                          <div className="grid grid-cols-4 gap-1">
-                            {(
-                              [
-                                { id: 'auto', bn: 'অটো', en: 'Auto' },
-                                { id: 'light', bn: 'সাদা ব্যাক', en: 'Light' },
-                                { id: 'dark', bn: 'কালো ব্যাক', en: 'Dark' },
-                                { id: 'custom', bn: 'রঙ বাছাই', en: 'Color' },
-                              ] as const
-                            ).map((m) => {
-                              const currentMode = selectedLayer.bgRemoveMode || 'auto';
-                              const active = currentMode === m.id;
-                              return (
-                                <button
-                                  key={m.id}
-                                  type="button"
-                                  onClick={() =>
-                                    updateLayer<ImageLayer>(
-                                      selectedLayer.id,
-                                      {
-                                        bgRemoveMode: m.id,
-                                        ...(m.id === 'custom'
-                                          ? { bgTargetColor: selectedLayer.bgTargetColor || '#ffffff' }
-                                          : {}),
-                                      },
-                                      true,
-                                    )
-                                  }
-                                  className={`h-7 px-1 rounded-md text-[10px] font-medium border cursor-pointer transition-colors truncate ${
-                                    active
-                                      ? 'bg-[#2D70E8] border-[#2D70E8] text-white'
-                                      : 'bg-[var(--st-elev)] border-[var(--st-border)] text-[var(--st-text-muted)]'
-                                  }`}
-                                >
-                                  {lang === 'bn' ? m.bn : m.en}
-                                </button>
-                              );
-                            })}
-                          </div>
-                          {(selectedLayer.bgRemoveMode || 'auto') === 'custom' && (
-                            <label className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-[var(--st-elev)] border border-[var(--st-border)] text-[10.5px] text-[var(--st-text-soft)]">
-                              <span>{lang === 'bn' ? 'ব্যাকগ্রাউন্ডের রঙ:' : 'Backdrop color:'}</span>
-                              <div className="flex items-center gap-2">
-                                <span className="font-mono text-[10px] uppercase text-[var(--st-text-muted)]">
-                                  {selectedLayer.bgTargetColor || '#ffffff'}
-                                </span>
-                                <input
-                                  type="color"
-                                  value={selectedLayer.bgTargetColor || '#ffffff'}
-                                  onChange={(e) =>
-                                    updateLayer<ImageLayer>(selectedLayer.id, {
-                                      bgTargetColor: e.target.value,
-                                    })
-                                  }
-                                  className="w-6 h-6 rounded border-0 bg-transparent cursor-pointer p-0"
-                                />
-                              </div>
-                            </label>
-                          )}
-                          <StudioSlider
-                            label={lang === 'bn' ? 'সেনসিটিভিটি' : 'Tolerance'}
-                            value={selectedLayer.bgTolerance}
-                            min={10}
-                            max={95}
-                            onChange={(v) =>
-                              updateLayer<ImageLayer>(selectedLayer.id, { bgTolerance: v })
-                            }
-                          />
-                          <StudioSlider
-                            label={lang === 'bn' ? 'এজ সফটনেস' : 'Feather'}
-                            value={selectedLayer.bgFeather}
-                            min={0}
-                            max={45}
-                            onChange={(v) =>
-                              updateLayer<ImageLayer>(selectedLayer.id, { bgFeather: v })
-                            }
-                          />
-                          <div className="grid grid-cols-2 gap-1.5 pt-0.5">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                updateLayer<ImageLayer>(
-                                  selectedLayer.id,
-                                  { bgRemoveHoles: !selectedLayer.bgRemoveHoles },
-                                  true,
-                                )
-                              }
-                              className={`h-8 px-2 rounded-lg text-[10.5px] font-medium border cursor-pointer transition-colors ${
-                                selectedLayer.bgRemoveHoles
-                                  ? 'bg-[#166241]/20 border-[#166241] text-emerald-500'
-                                  : 'bg-[var(--st-elev)] border-[var(--st-border)] text-[var(--st-text-muted)]'
-                              }`}
-                            >
-                              {lang === 'bn' ? 'ভিতরের ফাঁকা মুছুন' : 'Inner Holes'}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                updateLayer<ImageLayer>(
-                                  selectedLayer.id,
-                                  { bgDecontaminate: !(selectedLayer.bgDecontaminate ?? true) },
-                                  true,
-                                )
-                              }
-                              className={`h-8 px-2 rounded-lg text-[10.5px] font-medium border cursor-pointer transition-colors ${
-                                (selectedLayer.bgDecontaminate ?? true)
-                                  ? 'bg-[#166241]/20 border-[#166241] text-emerald-500'
-                                  : 'bg-[var(--st-elev)] border-[var(--st-border)] text-[var(--st-text-muted)]'
-                              }`}
-                            >
-                              {lang === 'bn' ? 'হ্যালো / এজ ক্লিন' : 'Halo Clean'}
-                            </button>
-                          </div>
-                        </div>
-                      )}
+                    {/* AI & Smart BG Remove */}
+                    <div className="pt-3 border-t border-[var(--st-border)]">
+                      {renderBgRemoveControls(selectedLayer)}
                     </div>
 
                     {/* Tone Adjustments */}
@@ -4211,160 +4562,8 @@ export const PhotoStudioPage: React.FC = () => {
                   </p>
                 ) : (
                   <>
-                    {/* 1-Tap Smart BG Removal right at top */}
-                    <div className="p-2.5 rounded-xl bg-[var(--st-elev)] border border-[var(--st-border)] space-y-2.5">
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-1.5 min-w-0">
-                          <Wand2 className="w-3.5 h-3.5 text-[#C8A355] shrink-0" />
-                          <span className="text-[11.5px] font-semibold text-[var(--st-text)] truncate">
-                            {lang === 'bn' ? 'অটো BG রিমুভ (স্মার্ট)' : 'Smart Auto BG Remove'}
-                          </span>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            updateLayer<ImageLayer>(
-                              selectedLayer.id,
-                              {
-                                bgRemoveEnabled: !selectedLayer.bgRemoveEnabled,
-                                bgRemoveMode: selectedLayer.bgRemoveMode || 'auto',
-                                bgDecontaminate: selectedLayer.bgDecontaminate ?? true,
-                              },
-                              true,
-                            )
-                          }
-                          className={`px-3 py-1 rounded-md text-[10.5px] font-semibold cursor-pointer transition-colors shrink-0 ${
-                            selectedLayer.bgRemoveEnabled
-                              ? 'bg-[#166241] text-white'
-                              : 'bg-[#2D70E8] text-white hover:bg-[#1D57C2]'
-                          }`}
-                        >
-                          {selectedLayer.bgRemoveEnabled
-                            ? lang === 'bn'
-                              ? 'চালু ✓'
-                              : 'ON ✓'
-                            : lang === 'bn'
-                              ? 'চালু করুন'
-                              : 'Remove BG'}
-                        </button>
-                      </div>
-                      {selectedLayer.bgRemoveEnabled && (
-                        <div className="space-y-2">
-                          <div className="grid grid-cols-4 gap-1">
-                            {(
-                              [
-                                { id: 'auto', bn: 'অটো', en: 'Auto' },
-                                { id: 'light', bn: 'সাদা ব্যাক', en: 'Light' },
-                                { id: 'dark', bn: 'কালো ব্যাক', en: 'Dark' },
-                                { id: 'custom', bn: 'রঙ বাছাই', en: 'Color' },
-                              ] as const
-                            ).map((m) => {
-                              const currentMode = selectedLayer.bgRemoveMode || 'auto';
-                              const active = currentMode === m.id;
-                              return (
-                                <button
-                                  key={m.id}
-                                  type="button"
-                                  onClick={() =>
-                                    updateLayer<ImageLayer>(
-                                      selectedLayer.id,
-                                      {
-                                        bgRemoveMode: m.id,
-                                        ...(m.id === 'custom'
-                                          ? { bgTargetColor: selectedLayer.bgTargetColor || '#ffffff' }
-                                          : {}),
-                                      },
-                                      true,
-                                    )
-                                  }
-                                  className={`h-7 px-1 rounded-md text-[10px] font-medium border cursor-pointer transition-colors truncate ${
-                                    active
-                                      ? 'bg-[#2D70E8] border-[#2D70E8] text-white'
-                                      : 'bg-[var(--st-surface)] border-[var(--st-border)] text-[var(--st-text-muted)]'
-                                  }`}
-                                >
-                                  {lang === 'bn' ? m.bn : m.en}
-                                </button>
-                              );
-                            })}
-                          </div>
-                          {(selectedLayer.bgRemoveMode || 'auto') === 'custom' && (
-                            <label className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-[var(--st-surface)] border border-[var(--st-border)] text-[10.5px] text-[var(--st-text-soft)]">
-                              <span>{lang === 'bn' ? 'ব্যাকগ্রাউন্ডের রঙ:' : 'Backdrop color:'}</span>
-                              <div className="flex items-center gap-2">
-                                <span className="font-mono text-[10px] uppercase text-[var(--st-text-muted)]">
-                                  {selectedLayer.bgTargetColor || '#ffffff'}
-                                </span>
-                                <input
-                                  type="color"
-                                  value={selectedLayer.bgTargetColor || '#ffffff'}
-                                  onChange={(e) =>
-                                    updateLayer<ImageLayer>(selectedLayer.id, {
-                                      bgTargetColor: e.target.value,
-                                    })
-                                  }
-                                  className="w-6 h-6 rounded border-0 bg-transparent cursor-pointer p-0"
-                                />
-                              </div>
-                            </label>
-                          )}
-                          <StudioSlider
-                            label={lang === 'bn' ? 'সেনসিটিভিটি' : 'Tolerance'}
-                            value={selectedLayer.bgTolerance}
-                            min={10}
-                            max={95}
-                            onChange={(v) =>
-                              updateLayer<ImageLayer>(selectedLayer.id, { bgTolerance: v })
-                            }
-                          />
-                          <StudioSlider
-                            label={lang === 'bn' ? 'এজ সফটনেস' : 'Feather'}
-                            value={selectedLayer.bgFeather}
-                            min={0}
-                            max={45}
-                            onChange={(v) =>
-                              updateLayer<ImageLayer>(selectedLayer.id, { bgFeather: v })
-                            }
-                          />
-                          <div className="grid grid-cols-2 gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                updateLayer<ImageLayer>(
-                                  selectedLayer.id,
-                                  { bgRemoveHoles: !selectedLayer.bgRemoveHoles },
-                                  true,
-                                )
-                              }
-                              className={`h-8 px-2 rounded-lg text-[10.5px] font-medium border cursor-pointer transition-colors ${
-                                selectedLayer.bgRemoveHoles
-                                  ? 'bg-[#166241]/20 border-[#166241] text-emerald-500'
-                                  : 'bg-[var(--st-surface)] border-[var(--st-border)] text-[var(--st-text-muted)]'
-                              }`}
-                            >
-                              {lang === 'bn' ? 'ভিতরের ফাঁকা মুছুন' : 'Inner Holes'}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                updateLayer<ImageLayer>(
-                                  selectedLayer.id,
-                                  { bgDecontaminate: !(selectedLayer.bgDecontaminate ?? true) },
-                                  true,
-                                )
-                              }
-                              className={`h-8 px-2 rounded-lg text-[10.5px] font-medium border cursor-pointer transition-colors ${
-                                (selectedLayer.bgDecontaminate ?? true)
-                                  ? 'bg-[#166241]/20 border-[#166241] text-emerald-500'
-                                  : 'bg-[var(--st-surface)] border-[var(--st-border)] text-[var(--st-text-muted)]'
-                              }`}
-                            >
-                              {lang === 'bn' ? 'হ্যালো / এজ ক্লিন' : 'Halo Clean'}
-                            </button>
-                          </div>
-                        </div>
-                      )}
-                    </div>
+                    {/* AI & Smart BG Removal */}
+                    {renderBgRemoveControls(selectedLayer)}
 
                     <div className="space-y-1.5">
                       <div className="flex items-center justify-between text-[10.5px] font-medium text-[var(--st-text-muted)]">
@@ -5246,23 +5445,12 @@ export const PhotoStudioPage: React.FC = () => {
                   { id: 'import', bn: 'ছবি আনুন', en: 'import', Icon: ImagePlus, active: false, onClick: () => fileInputRef.current?.click() },
                   {
                     id: 'bg-remove',
-                    bn: 'BG রিমুভ',
-                    en: 'BG remove',
-                    Icon: Wand2,
+                    bn: 'AI BG',
+                    en: 'AI BG',
+                    Icon: Sparkles,
                     active: sheetOpen && activeTab === 'eraser',
                     onClick: () => {
                       if (selectedLayer?.type === 'image') {
-                        if (!selectedLayer.bgRemoveEnabled) {
-                          updateLayer<ImageLayer>(
-                            selectedLayer.id,
-                            {
-                              bgRemoveEnabled: true,
-                              bgRemoveMode: selectedLayer.bgRemoveMode || 'auto',
-                              bgDecontaminate: selectedLayer.bgDecontaminate ?? true,
-                            },
-                            true,
-                          );
-                        }
                         setEraserBrushArmed(false);
                         openSheetTool('eraser');
                       } else {
@@ -5693,6 +5881,9 @@ export const PhotoStudioPage: React.FC = () => {
                 src: dataUrl,
                 aspect,
                 maskDataUrl: null,
+                aiMaskDataUrl: null,
+                bgRemoveEnabled: false,
+                bgMaskShift: 0,
               },
               true,
             );

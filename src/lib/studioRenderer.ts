@@ -96,7 +96,14 @@ function getProcessedImageCanvas(
     layer.flipH ||
     layer.flipV;
 
-  const cacheKey = `${layer.id}|${qualityEdge}|${layer.src.slice(-32)}|${layer.bgRemoveEnabled ? `${layer.bgRemoveMode || 'auto'}:${layer.bgTargetColor || ''}:${layer.bgTolerance}:${layer.bgFeather}:${layer.bgRemoveHoles ? 1 : 0}:${layer.bgDecontaminate === false ? 0 : 1}` : '0'}|${layer.brightness}:${layer.contrast}:${layer.saturation}:${layer.blacks}:${layer.warmth}:${layer.sharpness}|${layer.flipH ? 1 : 0}${layer.flipV ? 1 : 0}`;
+  const useAiMatte =
+    layer.bgRemoveEnabled &&
+    (layer.bgEngine === 'ai' || (!layer.bgEngine && Boolean(layer.aiMaskDataUrl))) &&
+    Boolean(layer.aiMaskDataUrl);
+  const aiMaskImg = useAiMatte && layer.aiMaskDataUrl ? getImageElSync(layer.aiMaskDataUrl) : null;
+  const aiMaskTag = aiMaskImg && layer.aiMaskDataUrl ? `${layer.aiMaskDataUrl.slice(-24)}:${layer.aiMaskDataUrl.length}:${layer.bgMaskShift || 0}` : 'noai';
+
+  const cacheKey = `${layer.id}|${qualityEdge}|${layer.src.slice(-32)}|${layer.bgRemoveEnabled ? `${useAiMatte ? 'ai' : 'col'}:${aiMaskTag}:${layer.bgRemoveMode || 'auto'}:${layer.bgTargetColor || ''}:${layer.bgTolerance}:${layer.bgFeather}:${layer.bgRemoveHoles ? 1 : 0}:${layer.bgDecontaminate === false ? 0 : 1}` : '0'}|${layer.brightness}:${layer.contrast}:${layer.saturation}:${layer.blacks}:${layer.warmth}:${layer.sharpness}|${layer.flipH ? 1 : 0}${layer.flipV ? 1 : 0}`;
 
   let fxCanvas: HTMLCanvasElement;
   const hit = processedLayerCache.get(cacheKey);
@@ -132,6 +139,8 @@ function getProcessedImageCanvas(
         bgRemove: {
           ...DEFAULT_BG_REMOVE,
           enabled: layer.bgRemoveEnabled,
+          aiMaskImage: aiMaskImg,
+          maskShift: layer.bgMaskShift || 0,
           mode: layer.bgRemoveMode || 'auto',
           targetColor: layer.bgTargetColor,
           tolerance: layer.bgTolerance,
@@ -1744,6 +1753,7 @@ function drawImageLayer(
   compareOriginal = false,
 ): LayerBounds {
   const img = preloadImageSync(layer.src, onImageLoaded);
+  if (layer.aiMaskDataUrl) preloadImageSync(layer.aiMaskDataUrl, onImageLoaded);
   if (layer.maskDataUrl) preloadImageSync(layer.maskDataUrl, onImageLoaded);
 
   const imgAspect =

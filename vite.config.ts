@@ -58,7 +58,11 @@ export default defineConfig(() => {
             'apple-touch-icon.png',
             'assets/catalog/sheveils-logo-*.png',
           ],
-          globIgnores: ['**/assets/aistudio/**'],
+          globIgnores: [
+            '**/assets/aistudio/**',
+            '**/assets/transformers.web-*.js',
+            '**/*.wasm',
+          ],
           maximumFileSizeToCacheInBytes: 1.5 * 1024 * 1024,
           navigateFallback: '/index.html',
           navigateFallbackDenylist: [/^\/api\//],
@@ -106,6 +110,15 @@ export default defineConfig(() => {
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, { recursive: true, force: true });
           }
+          // Prune unused 26MB bundled ORT WASM binary (@huggingface/transformers loads WASM from jsDelivr CDN on demand)
+          const assetsDir = path.join(distDir, 'assets');
+          if (fs.existsSync(assetsDir)) {
+            for (const entry of fs.readdirSync(assetsDir)) {
+              if (/^ort-wasm.*\.wasm$/i.test(entry)) {
+                fs.rmSync(path.join(assetsDir, entry), { force: true });
+              }
+            }
+          }
         },
       },
     ],
@@ -116,6 +129,7 @@ export default defineConfig(() => {
       },
     },
     optimizeDeps: {
+      exclude: ['@huggingface/transformers'],
       include: [
         'react',
         'react-dom',
@@ -127,6 +141,7 @@ export default defineConfig(() => {
       ],
     },
     build: {
+      target: 'es2022',
       rollupOptions: {
         output: {
           manualChunks(id: string) {
