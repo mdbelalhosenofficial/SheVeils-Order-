@@ -213,7 +213,7 @@ create policy app_feedback_delete on public.app_feedback
   using (public.is_feedback_admin() or staff_id = auth.uid());
 
 -- 5. Unified profit_summary RPC:
---    - `partly_delivered` counts ONLY collected amount (advance + cod_collected, clamped 0..total)
+--    - `partly_delivered` counts ONLY collected amount (full total when paid, else advance_amount clamped 0..total)
 --      and scales COGS proportionally to collected/total so P&L reflects actual delivered value!
 --    - `order_returned` excludes revenue & COGS, STILL includes courier_cost
 --    - `order_cancelled` excluded completely
@@ -332,10 +332,10 @@ begin
       case
         when public.normalize_order_status_slug(o.status) in ('order_cancelled', 'order_returned') then 0
         when public.normalize_order_status_slug(o.status) = 'partly_delivered' then
-          least(
-            greatest(0, coalesce(o.total, 0)),
-            greatest(0, coalesce(o.advance_amount, 0) + coalesce(o.cod_collected, 0))
-          )
+          case
+            when o.payment_status = 'paid' then greatest(0, coalesce(o.total, 0))
+            else least(greatest(0, coalesce(o.total, 0)), greatest(0, coalesce(o.advance_amount, 0)))
+          end
         else coalesce(o.total, 0)
       end
     ), 0),
@@ -346,10 +346,10 @@ begin
           case
             when coalesce(o.total, 0) > 0 then
               coalesce(f.cogs, 0) * (
-                least(
-                  greatest(0, coalesce(o.total, 0)),
-                  greatest(0, coalesce(o.advance_amount, 0) + coalesce(o.cod_collected, 0))
-                ) / o.total
+                case
+                  when o.payment_status = 'paid' then 1
+                  else least(greatest(0, coalesce(o.total, 0)), greatest(0, coalesce(o.advance_amount, 0))) / o.total
+                end
               )
             else 0
           end
@@ -405,10 +405,10 @@ begin
           case
             when public.normalize_order_status_slug(o.status) in ('order_cancelled', 'order_returned') then 0
             when public.normalize_order_status_slug(o.status) = 'partly_delivered' then
-              least(
-                greatest(0, coalesce(o.total, 0)),
-                greatest(0, coalesce(o.advance_amount, 0) + coalesce(o.cod_collected, 0))
-              )
+              case
+                when o.payment_status = 'paid' then greatest(0, coalesce(o.total, 0))
+                else least(greatest(0, coalesce(o.total, 0)), greatest(0, coalesce(o.advance_amount, 0)))
+              end
             else coalesce(o.total, 0)
           end
         ), 0) as revenue,
@@ -419,10 +419,10 @@ begin
               case
                 when coalesce(o.total, 0) > 0 then
                   coalesce(f.cogs, 0) * (
-                    least(
-                      greatest(0, coalesce(o.total, 0)),
-                      greatest(0, coalesce(o.advance_amount, 0) + coalesce(o.cod_collected, 0))
-                    ) / o.total
+                    case
+                      when o.payment_status = 'paid' then 1
+                      else least(greatest(0, coalesce(o.total, 0)), greatest(0, coalesce(o.advance_amount, 0))) / o.total
+                    end
                   )
                 else 0
               end
@@ -447,7 +447,7 @@ begin
         (entry->>'date')::date as day,
         sum(greatest(0, coalesce((entry->>'amount')::numeric, 0))) as day_entries
       from jsonb_array_elements(coalesce(v_expense->'entries', '[]'::jsonb)) as entry
-      where entry->>'date' ~ '^\d{4}-\d{2}-\d{2}$'
+      where entry->>'date' ~ '^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$'
       group by (entry->>'date')::date
     ) e on e.day = d.day
   ) d_out;

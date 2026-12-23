@@ -3,12 +3,12 @@
 -- and targets ONLY constraints on the `status` column (never `payment_status`).
 
 -- 1. Create / update normalize_order_status_slug FIRST so existing rows can be migrated cleanly
-create or replace function public.normalize_order_status_slug(raw_status text)
+create or replace function public.normalize_order_status_slug(p_raw text)
 returns text
 language sql
 immutable
 as $$
-  select case lower(trim(coalesce(raw_status, '')))
+  select case lower(trim(coalesce(p_raw, '')))
     when 'pending' then 'order_placed'
     when 'order_placed' then 'order_placed'
     when 'order placed' then 'order_placed'
