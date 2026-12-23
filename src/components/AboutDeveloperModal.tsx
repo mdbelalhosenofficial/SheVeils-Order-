@@ -26,7 +26,7 @@ interface AboutDeveloperModalProps {
   appVersion: string;
 }
 
-export const DEFAULT_DEVELOPER_PHOTO = '/assets/aistudio/FB_IMG_1795019834565_d362cabf.jpg';
+export const DEFAULT_DEVELOPER_PHOTO = '/assets/developer-avatar.jpg';
 const DEVELOPER_NAME = 'Md Belal Hosen';
 const DEVELOPER_PHONE = '+8801518951512';
 const DEVELOPER_EMAIL = 'mdbelalhosen5432@gmail.com';

@@ -1,9 +1,10 @@
 import React from 'react';
 import HomePage from '@/pages/HomePage';
-import OrdersPage from '@/pages/OrdersPage';
-import AnalyticsPage from '@/pages/AnalyticsPage';
-import MessagesPage from '@/pages/MessagesPage';
-import MorePage from '@/pages/MorePage';
+
+const OrdersPage = React.lazy(() => import('@/pages/OrdersPage'));
+const AnalyticsPage = React.lazy(() => import('@/pages/AnalyticsPage'));
+const MessagesPage = React.lazy(() => import('@/pages/MessagesPage'));
+const MorePage = React.lazy(() => import('@/pages/MorePage'));
 
 export { HomePage, OrdersPage, AnalyticsPage, MessagesPage, MorePage };
 

@@ -4,7 +4,7 @@ export const DEFAULT_PRODUCT_CATALOG: ProductCatalogSpec[] = [
   {
     id: 'cat-saudi-niqab',
     sku: 'SV-NIQ-01',
-    image_path: '/assets/catalog/sv-niq-01.png',
+    image_path: '/assets/catalog/sv-niq-01.webp',
     name: 'Premium Saudi Niqab',
     price: '২৫০',
     sizes: '৫, ৬, ৭, ৮, ১০, ১২',
@@ -16,7 +16,7 @@ export const DEFAULT_PRODUCT_CATALOG: ProductCatalogSpec[] = [
   {
     id: 'cat-saudi-niqab-pendant',
     sku: 'SV-NIQ-02',
-    image_path: '/assets/catalog/sv-niq-02.png',
+    image_path: '/assets/catalog/sv-niq-02.webp',
     name: 'Premium Saudi Niqab with Pendant',
     price: '৩০০',
     sizes: '৫, ৬, ৭, ৮, ১০, ১২',
@@ -28,7 +28,7 @@ export const DEFAULT_PRODUCT_CATALOG: ProductCatalogSpec[] = [
   {
     id: 'cat-saudi-niqab-beads',
     sku: 'SV-NIQ-03',
-    image_path: '/assets/catalog/sv-niq-03.png',
+    image_path: '/assets/catalog/sv-niq-03.webp',
     name: 'Premium Saudi Niqab with Black Beads',
     price: '৩৫০',
     sizes: '৫, ৬, ৭, ৮',
@@ -40,7 +40,7 @@ export const DEFAULT_PRODUCT_CATALOG: ProductCatalogSpec[] = [
   {
     id: 'cat-dubai-cherry-hijab',
     sku: 'SV-HIJ-01',
-    image_path: '/assets/catalog/sv-hij-01.png',
+    image_path: '/assets/catalog/sv-hij-01.webp',
     name: 'Premium Dubai Cherry Hijab',
     price: '৩৫০',
     sizes: '৮০ × ৩০ ইঞ্চি',
@@ -51,7 +51,7 @@ export const DEFAULT_PRODUCT_CATALOG: ProductCatalogSpec[] = [
   {
     id: 'cat-gulnaar-floral-abaya',
     sku: 'SV-ABA-01',
-    image_path: '/assets/catalog/sv-aba-01.png',
+    image_path: '/assets/catalog/sv-aba-01.webp',
     name: 'Gulnaar Floral Abaya',
     price: '১৪০০',
     sizes: '৫০, ৫২, ৫৪, ৫৬',

@@ -62,8 +62,10 @@ export const OrderCard = React.memo<OrderCardProps>(({
   const sendItems = (order.items || []).filter((i) => i.kind !== 'return');
   const displayItems = sendItems.length > 0 ? sendItems : order.items || [];
 
-  const { dueAmount: due } = getPaymentBreakdown(order);
+  const { totalPaid: paid, dueAmount: due } = getPaymentBreakdown(order);
   const statusMeta = getOrderStatusMeta(order.status);
+  const isPartlyDelivered = statusMeta.value === 'partly_delivered';
+  const showPaymentBreakdown = isPartlyDelivered || (order.payment_status === 'partial' && (paid > 0 || due > 0));
   const statusPill = {
     cls: statusMeta.pillClass,
     label: getOrderStatusLabel(order.status, lang),
@@ -76,7 +78,7 @@ export const OrderCard = React.memo<OrderCardProps>(({
     },
     partial: {
       cls: 'bg-amber-500/14 border-amber-500/30 text-amber-700 dark:text-amber-300',
-      label: due > 0 ? `${t('pay_partial')} (${fmtBDT(due)})` : t('pay_partial'),
+      label: t('pay_partial'),
     },
     paid: {
       cls: 'bg-emerald-500/14 border-emerald-500/30 text-emerald-700 dark:text-emerald-300',
@@ -227,6 +229,20 @@ export const OrderCard = React.memo<OrderCardProps>(({
           </span>
         </div>
       </div>
+
+      {/* Compact Collected / Due breakdown for Partial Payment & Partly Delivered */}
+      {showPaymentBreakdown && (
+        <div className="flex items-center flex-wrap gap-x-2.5 gap-y-0.5 text-[10.5px] sm:text-[11px] font-bold tabular-nums leading-tight">
+          <span className="text-emerald-700 dark:text-emerald-400">
+            {lang === 'bn' ? 'আদায়:' : 'Paid:'} {fmtBDT(paid)}
+          </span>
+          {due > 0 && (
+            <span className="text-amber-700 dark:text-amber-400">
+              {lang === 'bn' ? 'বাকি:' : 'Due:'} {fmtBDT(due)}
+            </span>
+          )}
+        </div>
+      )}
 
       {/* Offline / Retry Warning Bar */}
       {order._offlinePending && (

@@ -3,7 +3,6 @@ import { Navigate, Route, Routes } from 'react-router-dom';
 import { useAuth } from '@/hooks/useAuth';
 import { Layout } from '@/components/Layout';
 import LoginPage from '@/pages/LoginPage';
-import NewOrderPage from '@/pages/NewOrderPage';
 import {
   AnalyticsPage,
   HomePage,
@@ -12,14 +11,24 @@ import {
   OrdersPage,
 } from '@/components/MainTabViews';
 
+const NewOrderPage = React.lazy(() => import('@/pages/NewOrderPage'));
 const PhotoStudioPage = React.lazy(() => import('@/pages/PhotoStudioPage'));
 
-export function preloadRouteModule(_path: string): void {
-  // All primary route modules are eagerly bundled for instant 0ms navigation.
+export function preloadRouteModule(path: string): void {
+  if (path === '/new') void import('@/pages/NewOrderPage');
+  else if (path === '/orders') void import('@/pages/OrdersPage');
+  else if (path === '/analytics') void import('@/pages/AnalyticsPage');
+  else if (path === '/messages') void import('@/pages/MessagesPage');
+  else if (path === '/more') void import('@/pages/MorePage');
+  else if (path === '/studio') void import('@/pages/PhotoStudioPage');
 }
 
 export function preloadAllRouteModules(): void {
-  // All primary route modules are eagerly bundled for instant 0ms navigation.
+  void import('@/pages/NewOrderPage');
+  void import('@/pages/OrdersPage');
+  void import('@/pages/AnalyticsPage');
+  void import('@/pages/MessagesPage');
+  void import('@/pages/MorePage');
 }
 
 const PageSkeleton: React.FC = () => (

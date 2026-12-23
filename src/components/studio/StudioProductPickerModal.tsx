@@ -25,11 +25,11 @@ interface StudioProductPickerModalProps {
 }
 
 const CATALOG_IMAGE_BY_NAME: Array<{ match: RegExp; img: string; fabric: string; features: string; sizes: string }> = [
-  { match: /pendant/i, img: '/assets/catalog/sv-niq-02.png', fabric: 'Original BMW Fabric (Saudi Imported)', features: 'Elegant Pendant · Two-Part', sizes: '5, 6, 7, 8, 10, 12' },
-  { match: /bead/i, img: '/assets/catalog/sv-niq-03.png', fabric: 'Original Saudi BMW Fabric', features: 'Black Beads Lace · Lightweight', sizes: '5, 6, 7, 8' },
-  { match: /niqab/i, img: '/assets/catalog/sv-niq-01.png', fabric: 'Original BMW Fabric (Saudi Imported)', features: 'Breathable · Two-Part · Premium Finish', sizes: '5, 6, 7, 8, 10, 12' },
-  { match: /hijab|cherry/i, img: '/assets/catalog/sv-hij-01.png', fabric: 'Dubai Cherry Fabric', features: 'Soft & Comfortable · Graceful Drape', sizes: '80 × 30 in' },
-  { match: /abaya|gulnaar/i, img: '/assets/catalog/sv-aba-01.png', fabric: 'Premium Dubai Cherry Fabric', features: 'Floral & Sequence Embroidery', sizes: '50, 52, 54, 56' },
+  { match: /pendant/i, img: '/assets/catalog/sv-niq-02.webp', fabric: 'Original BMW Fabric (Saudi Imported)', features: 'Elegant Pendant · Two-Part', sizes: '5, 6, 7, 8, 10, 12' },
+  { match: /bead/i, img: '/assets/catalog/sv-niq-03.webp', fabric: 'Original Saudi BMW Fabric', features: 'Black Beads Lace · Lightweight', sizes: '5, 6, 7, 8' },
+  { match: /niqab/i, img: '/assets/catalog/sv-niq-01.webp', fabric: 'Original BMW Fabric (Saudi Imported)', features: 'Breathable · Two-Part · Premium Finish', sizes: '5, 6, 7, 8, 10, 12' },
+  { match: /hijab|cherry/i, img: '/assets/catalog/sv-hij-01.webp', fabric: 'Dubai Cherry Fabric', features: 'Soft & Comfortable · Graceful Drape', sizes: '80 × 30 in' },
+  { match: /abaya|gulnaar/i, img: '/assets/catalog/sv-aba-01.webp', fabric: 'Premium Dubai Cherry Fabric', features: 'Floral & Sequence Embroidery', sizes: '50, 52, 54, 56' },
 ];
 
 function resolveFallbackCatalogMeta(name: string) {
