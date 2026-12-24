@@ -466,7 +466,7 @@ export const PhotoStudioPage: React.FC = () => {
   const [imglyProgress, setImglyProgress] = useState<ImglyBgProgress | null>(null);
   const [imglyError, setImglyError] = useState<string | null>(null);
   const [cleaningEdges, setCleaningEdges] = useState(false);
-  const [showColorFallback, setShowColorFallback] = useState(false);
+  const [imageSubTab, setImageSubTab] = useState<'adjust' | 'mask' | 'style'>('adjust');
 
   // Native Android ML Kit Subject Segmentation state (optional secondary engine inside APK)
   const [mlkitBusyLayerId, setMlkitBusyLayerId] = useState<string | null>(null);
@@ -1350,7 +1350,7 @@ export const PhotoStudioPage: React.FC = () => {
     const isRunningImgly = imglyBusyLayerId === layer.id;
     const isRunningMlkit = mlkitBusyLayerId === layer.id;
     const isAnyBusy = Boolean(imglyBusyLayerId || mlkitBusyLayerId);
-    const hasCutout = Boolean(layer.maskDataUrl || layer.bgRemoveEnabled);
+    const hasCutout = Boolean(layer.maskDataUrl);
 
     return (
       <div className="p-2.5 rounded-xl bg-[var(--st-elev)] border border-[var(--st-border)] space-y-2.5">
@@ -1523,202 +1523,6 @@ export const PhotoStudioPage: React.FC = () => {
             </div>
           )}
         </div>
-
-        {/* Optional Offline Fast Color Mode toggle */}
-        <div className="pt-1 border-t border-[var(--st-border)]/70">
-          <button
-            type="button"
-            onClick={() => setShowColorFallback((v) => !v)}
-            className="w-full flex items-center justify-between text-[10.5px] font-medium text-[var(--st-text-muted)] hover:text-[var(--st-text)] cursor-pointer py-0.5"
-          >
-            <span>
-              {lang === 'bn'
-                ? 'অফলাইন কালার মোড (দ্রুত)'
-                : 'Offline Color Mode (Fast)'}
-            </span>
-            {showColorFallback ? (
-              <ChevronUp className="w-3.5 h-3.5" />
-            ) : (
-              <ChevronDown className="w-3.5 h-3.5" />
-            )}
-          </button>
-        </div>
-
-        {showColorFallback && !layer.bgRemoveEnabled ? (
-          <button
-            type="button"
-            onClick={() => {
-              setEraserBrushArmed(false);
-              updateLayer<ImageLayer>(
-                layer.id,
-                {
-                  bgRemoveEnabled: true,
-                  bgRemoveMode: layer.bgRemoveMode || 'auto',
-                  bgTolerance: layer.bgTolerance || 34,
-                  bgFeather: layer.bgFeather || 14,
-                  bgEdgeShrink: layer.bgEdgeShrink || 0,
-                  bgRemoveHoles: false,
-                  bgDecontaminate: true,
-                },
-                true,
-              );
-              triggerHaptic('success');
-            }}
-            className="w-full h-8 rounded-lg bg-[var(--st-surface)] hover:bg-[var(--st-elev-hover)] border border-[var(--st-border)] text-[var(--st-text)] text-[10.5px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
-          >
-            <Wand2 className="w-3 h-3 text-[#C8A355]" />
-            <span>
-              {lang === 'bn' ? 'কালার মোড চালু করুন' : 'Enable Color Mode'}
-            </span>
-          </button>
-        ) : showColorFallback && layer.bgRemoveEnabled ? (
-          <div className="space-y-2.5">
-            <div className="grid grid-cols-4 gap-1">
-              {(
-                [
-                  { id: 'auto', bn: 'অটো', en: 'Auto' },
-                  { id: 'light', bn: 'সাদা ব্যাক', en: 'Light' },
-                  { id: 'dark', bn: 'কালো ব্যাক', en: 'Dark' },
-                  { id: 'custom', bn: 'রঙ বাছাই', en: 'Color' },
-                ] as const
-              ).map((m) => {
-                const currentMode = layer.bgRemoveMode || 'auto';
-                const active = currentMode === m.id;
-                return (
-                  <button
-                    key={m.id}
-                    type="button"
-                    onClick={() =>
-                      updateLayer<ImageLayer>(
-                        layer.id,
-                        {
-                          bgRemoveMode: m.id,
-                          ...(m.id === 'custom'
-                            ? { bgTargetColor: layer.bgTargetColor || '#ffffff' }
-                            : {}),
-                        },
-                        true,
-                      )
-                    }
-                    className={`h-7 px-1 rounded-md text-[10px] font-medium border cursor-pointer transition-colors truncate ${
-                      active
-                        ? 'bg-[#2D70E8] border-[#2D70E8] text-white'
-                        : 'bg-[var(--st-surface)] border-[var(--st-border)] text-[var(--st-text-muted)]'
-                    }`}
-                  >
-                    {lang === 'bn' ? m.bn : m.en}
-                  </button>
-                );
-              })}
-            </div>
-
-            {(layer.bgRemoveMode || 'auto') === 'custom' && (
-              <div className="space-y-1.5 px-2 py-2 rounded-lg bg-[var(--st-surface)] border border-[var(--st-border)]">
-                <div className="flex items-center justify-between gap-2 text-[10.5px] text-[var(--st-text-soft)]">
-                  <span>{lang === 'bn' ? 'ব্যাকগ্রাউন্ডের রঙ:' : 'Backdrop color:'}</span>
-                  <div className="flex items-center gap-1.5">
-                    {['#FFFFFF', '#F5EFE0', '#E5E7EB', '#111214'].map((hex) => (
-                      <button
-                        key={hex}
-                        type="button"
-                        title={hex}
-                        onClick={() =>
-                          updateLayer<ImageLayer>(
-                            layer.id,
-                            { bgTargetColor: hex },
-                            true,
-                          )
-                        }
-                        style={{ backgroundColor: hex }}
-                        className={`w-5 h-5 rounded border cursor-pointer ${
-                          (layer.bgTargetColor || '#ffffff').toLowerCase() === hex.toLowerCase()
-                            ? 'border-[#C8A355] ring-1 ring-[#C8A355]'
-                            : 'border-white/25'
-                        }`}
-                      />
-                    ))}
-                    <input
-                      type="color"
-                      value={layer.bgTargetColor || '#ffffff'}
-                      onChange={(e) =>
-                        updateLayer<ImageLayer>(layer.id, {
-                          bgTargetColor: e.target.value,
-                        })
-                      }
-                      className="w-6 h-5 rounded border-0 bg-transparent cursor-pointer p-0"
-                    />
-                  </div>
-                </div>
-              </div>
-            )}
-
-            <StudioSlider
-              label={lang === 'bn' ? 'সেনসিটিভিটি' : 'Tolerance'}
-              value={layer.bgTolerance}
-              min={8}
-              max={95}
-              onChange={(v) => updateLayer<ImageLayer>(layer.id, { bgTolerance: v })}
-            />
-            <StudioSlider
-              label={lang === 'bn' ? 'এজ সফটনেস' : 'Feather'}
-              value={layer.bgFeather}
-              min={0}
-              max={45}
-              onChange={(v) => updateLayer<ImageLayer>(layer.id, { bgFeather: v })}
-            />
-            <StudioSlider
-              label={lang === 'bn' ? 'ধার ছাঁটাই (হ্যালো দূর)' : 'Edge Trim'}
-              value={layer.bgEdgeShrink || 0}
-              min={0}
-              max={4}
-              suffix="px"
-              onChange={(v) => updateLayer<ImageLayer>(layer.id, { bgEdgeShrink: v })}
-            />
-
-            <div className="grid grid-cols-2 gap-1.5">
-              <button
-                type="button"
-                onClick={() =>
-                  updateLayer<ImageLayer>(
-                    layer.id,
-                    { bgRemoveHoles: !layer.bgRemoveHoles },
-                    true,
-                  )
-                }
-                className={`h-8 px-2 rounded-lg text-[10.5px] font-medium border cursor-pointer transition-colors ${
-                  layer.bgRemoveHoles
-                    ? 'bg-[#C8A355]/20 border-[#C8A355] text-[#F3D58D]'
-                    : 'bg-[#166241]/20 border-[#166241] text-emerald-400'
-                }`}
-              >
-                {lang === 'bn'
-                  ? layer.bgRemoveHoles
-                    ? 'ফাঁকা অংশ কাটছে'
-                    : 'ভিতর সুরক্ষিত ✓'
-                  : layer.bgRemoveHoles
-                    ? 'Inner Holes On'
-                    : 'Interior Safe ✓'}
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  updateLayer<ImageLayer>(
-                    layer.id,
-                    { bgDecontaminate: !(layer.bgDecontaminate ?? true) },
-                    true,
-                  )
-                }
-                className={`h-8 px-2 rounded-lg text-[10.5px] font-medium border cursor-pointer transition-colors ${
-                  (layer.bgDecontaminate ?? true)
-                    ? 'bg-[#166241]/20 border-[#166241] text-emerald-400'
-                    : 'bg-[var(--st-surface)] border-[var(--st-border)] text-[var(--st-text-muted)]'
-                }`}
-              >
-                {lang === 'bn' ? 'হ্যালো / এজ ক্লিন' : 'Halo Clean'}
-              </button>
-            </div>
-          </div>
-        ) : null}
 
         {/* Clean Edges (3 levels) + Hold-to-Compare + Cutout Edge Inspection Strip + Transparent PNG Save */}
         {hasCutout && (
@@ -3599,13 +3403,48 @@ export const PhotoStudioPage: React.FC = () => {
                           openSheetTool('eraser');
                         }}
                         className={`h-7 px-2.5 rounded-lg text-[11px] font-medium flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
-                          selectedLayer.bgRemoveEnabled
+                          selectedLayer.maskDataUrl
                             ? 'bg-[#C8A355] text-[#141619]'
                             : 'bg-[#166241] hover:bg-[#1C754E] text-white'
                         }`}
                       >
                         <Wand2 className="w-3.5 h-3.5" />
                         <span>{lang === 'bn' ? 'BG রিমুভ' : 'BG Remove'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setImageSubTab('adjust');
+                          setMobileInspectorCollapsed(false);
+                          openSheetTool('image');
+                        }}
+                        className="h-7 px-2.5 rounded-lg bg-[var(--st-elev)] hover:bg-[var(--st-elev-hover)] border border-[var(--st-border)] text-[var(--st-text-soft)] text-[11px] font-medium flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+                      >
+                        <SlidersHorizontal className="w-3 h-3 text-[#C8A355]" />
+                        <span>{lang === 'bn' ? 'ফিল্টার' : 'Adjust'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        title={lang === 'bn' ? 'উল্টে দিন (Flip)' : 'Flip Horizontal'}
+                        onClick={() => {
+                          updateLayer<ImageLayer>(selectedLayer.id, { flipH: !selectedLayer.flipH }, true);
+                          triggerHaptic('light');
+                        }}
+                        className="w-7 h-7 rounded-lg hover:bg-[var(--st-elev-hover)] text-[var(--st-text-soft)] flex items-center justify-center cursor-pointer shrink-0"
+                      >
+                        <FlipHorizontal2 className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        title={lang === 'bn' ? '৯০° ঘোরান' : 'Rotate 90°'}
+                        onClick={() => {
+                          const next = ((selectedLayer.rotation || 0) + 90) % 360;
+                          updateLayer<ImageLayer>(selectedLayer.id, { rotation: next > 180 ? next - 360 : next }, true);
+                          triggerHaptic('light');
+                        }}
+                        className="h-7 px-1.5 rounded-lg hover:bg-[var(--st-elev-hover)] text-[var(--st-text-soft)] text-[10.5px] font-medium cursor-pointer whitespace-nowrap shrink-0"
+                      >
+                        90°
                       </button>
                     </>
                   )}
@@ -4039,17 +3878,18 @@ export const PhotoStudioPage: React.FC = () => {
               />
             )}
 
-            {/* ==================== PHOTO EDIT / FILTERS / MASK / BG REMOVE ==================== */}
+            {/* ==================== PHOTO EDIT / FILTERS / MASK / STYLE ==================== */}
             {activeTab === 'image' && (
-              <div className="space-y-4">
-                <div className="grid grid-cols-3 gap-1.5">
+              <div className="space-y-3">
+                {/* Always-reachable quick action strip */}
+                <div className="grid grid-cols-5 gap-1">
                   <button
                     type="button"
                     onClick={() => fileInputRef.current?.click()}
-                    className="h-9 rounded-lg bg-[#166241] hover:bg-[#1C754E] text-white font-medium flex items-center justify-center gap-1 cursor-pointer text-[11px]"
+                    className="h-9 rounded-lg bg-[#166241] hover:bg-[#1C754E] text-white font-medium flex flex-col items-center justify-center gap-0.5 cursor-pointer text-[9.5px]"
                   >
                     <ImagePlus className="w-3.5 h-3.5" />
-                    <span>{lang === 'bn' ? 'নতুন ছবি' : 'Add'}</span>
+                    <span>{lang === 'bn' ? 'যোগ' : 'Add'}</span>
                   </button>
                   <button
                     type="button"
@@ -4057,7 +3897,7 @@ export const PhotoStudioPage: React.FC = () => {
                     onClick={() => {
                       if (selectedLayer?.type === 'image') setCroppingLayerId(selectedLayer.id);
                     }}
-                    className="h-9 rounded-lg bg-[var(--st-gold-soft)] hover:bg-[#C8A355]/25 border border-[#C8A355]/50 text-[var(--st-gold)] font-medium flex items-center justify-center gap-1 disabled:opacity-30 cursor-pointer text-[11px]"
+                    className="h-9 rounded-lg bg-[var(--st-gold-soft)] hover:bg-[#C8A355]/25 border border-[#C8A355]/45 text-[var(--st-gold)] font-medium flex flex-col items-center justify-center gap-0.5 disabled:opacity-30 cursor-pointer text-[9.5px]"
                   >
                     <Crop className="w-3.5 h-3.5" />
                     <span>{lang === 'bn' ? 'ক্রপ' : 'Crop'}</span>
@@ -4066,18 +3906,106 @@ export const PhotoStudioPage: React.FC = () => {
                     type="button"
                     disabled={selectedLayer?.type !== 'image'}
                     onClick={() => replaceImgInputRef.current?.click()}
-                    className="h-9 rounded-lg bg-[var(--st-elev)] hover:bg-[var(--st-elev-hover)] border border-[var(--st-border)] text-[var(--st-text)] font-medium disabled:opacity-30 cursor-pointer text-[11px]"
+                    className="h-9 rounded-lg bg-[var(--st-elev)] hover:bg-[var(--st-elev-hover)] border border-[var(--st-border)] text-[var(--st-text)] font-medium flex flex-col items-center justify-center gap-0.5 disabled:opacity-30 cursor-pointer text-[9.5px]"
                   >
-                    {lang === 'bn' ? 'বদলান' : 'Replace'}
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>{lang === 'bn' ? 'বদলান' : 'Replace'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={selectedLayer?.type !== 'image'}
+                    onClick={() => {
+                      if (selectedLayer?.type === 'image') {
+                        updateLayer<ImageLayer>(selectedLayer.id, { flipH: !selectedLayer.flipH }, true);
+                        triggerHaptic('light');
+                      }
+                    }}
+                    className="h-9 rounded-lg bg-[var(--st-elev)] hover:bg-[var(--st-elev-hover)] border border-[var(--st-border)] text-[var(--st-text)] font-medium flex flex-col items-center justify-center gap-0.5 disabled:opacity-30 cursor-pointer text-[9.5px]"
+                  >
+                    <FlipHorizontal2 className="w-3.5 h-3.5" />
+                    <span>{lang === 'bn' ? 'ফ্লিপ' : 'Flip'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={selectedLayer?.type !== 'image'}
+                    onClick={() => {
+                      if (selectedLayer?.type === 'image') {
+                        const next = ((selectedLayer.rotation || 0) + 90) % 360;
+                        updateLayer<ImageLayer>(
+                          selectedLayer.id,
+                          { rotation: next > 180 ? next - 360 : next },
+                          true,
+                        );
+                        triggerHaptic('light');
+                      }
+                    }}
+                    className="h-9 rounded-lg bg-[var(--st-elev)] hover:bg-[var(--st-elev-hover)] border border-[var(--st-border)] text-[var(--st-text)] font-medium flex flex-col items-center justify-center gap-0.5 disabled:opacity-30 cursor-pointer text-[9.5px]"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5 scale-x-[-1]" />
+                    <span>90°</span>
                   </button>
                 </div>
 
                 {selectedLayer?.type === 'image' ? (
                   <>
-                    {/* One-Tap Look Presets */}
-                    <div>
-                      <SectionLabel
-                        action={
+                    {/* Clean 3-tab segmented switch for zero-scroll elegance */}
+                    <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-[var(--st-elev)] border border-[var(--st-border)]">
+                      {(
+                        [
+                          { id: 'adjust', bn: 'ফিল্টার ও আলো', en: 'Adjust' },
+                          { id: 'mask', bn: 'BG ও মাস্ক', en: 'BG & Mask' },
+                          { id: 'style', bn: 'শ্যাডো ও রূপ', en: 'Style' },
+                        ] as const
+                      ).map((t) => {
+                        const active = imageSubTab === t.id;
+                        return (
+                          <button
+                            key={t.id}
+                            type="button"
+                            onClick={() => setImageSubTab(t.id)}
+                            className={`h-8 rounded-lg text-[10.5px] font-semibold transition-all cursor-pointer ${
+                              active
+                                ? 'bg-[#166241] text-white shadow-sm'
+                                : 'text-[var(--st-text-muted)] hover:text-[var(--st-text)]'
+                            }`}
+                          >
+                            {lang === 'bn' ? t.bn : t.en}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {imageSubTab === 'adjust' && (
+                      <div className="space-y-3">
+                        {/* One-Tap Auto Enhance + Reset */}
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              updateLayer<ImageLayer>(
+                                selectedLayer.id,
+                                {
+                                  brightness: 6,
+                                  contrast: 16,
+                                  saturation: 8,
+                                  blacks: 22,
+                                  warmth: 4,
+                                  sharpness: 24,
+                                },
+                                true,
+                              );
+                              triggerHaptic('success');
+                              showToast(
+                                lang === 'bn'
+                                  ? 'অটো সুন্দর প্রয়োগ হয়েছে ✨'
+                                  : 'Auto enhance applied ✨',
+                              );
+                            }}
+                            className="h-9 rounded-lg bg-[#C8A355] hover:bg-[#D4B166] text-[#141619] font-semibold text-[11px] flex items-center justify-center gap-1.5 cursor-pointer shadow-sm"
+                          >
+                            <Sparkles className="w-3.5 h-3.5" />
+                            <span>{lang === 'bn' ? 'অটো সুন্দর' : 'Auto Enhance'}</span>
+                          </button>
                           <button
                             type="button"
                             onClick={() =>
@@ -4090,308 +4018,393 @@ export const PhotoStudioPage: React.FC = () => {
                                   blacks: 0,
                                   warmth: 0,
                                   sharpness: 0,
+                                  opacity: 1,
                                 },
                                 true,
                               )
                             }
-                            className="text-[10.5px] text-[#C8A355] hover:underline cursor-pointer"
+                            className="h-9 rounded-lg bg-[var(--st-elev)] hover:bg-[var(--st-elev-hover)] border border-[var(--st-border)] text-[var(--st-text-soft)] font-medium text-[11px] flex items-center justify-center gap-1.5 cursor-pointer"
                           >
-                            {lang === 'bn' ? 'রিসেট' : 'Reset'}
+                            <RotateCcw className="w-3.5 h-3.5" />
+                            <span>{lang === 'bn' ? 'রিসেট' : 'Reset'}</span>
                           </button>
-                        }
-                      >
-                        {lang === 'bn' ? 'ওয়ান-ট্যাপ লুক / ফিল্টার' : 'Look Presets'}
-                      </SectionLabel>
-                      <div className="grid grid-cols-4 gap-1.5">
-                        {IMAGE_LOOK_PRESETS.map((preset) => (
-                          <button
-                            key={preset.id}
-                            type="button"
-                            onClick={() =>
-                              updateLayer<ImageLayer>(selectedLayer.id, { ...preset.values }, true)
-                            }
-                            className="p-1 rounded-lg bg-[var(--st-elev)] border border-[var(--st-border)] hover:border-[#C8A355]/60 flex flex-col items-center gap-1 cursor-pointer transition-colors"
-                          >
-                            <span
-                              className="w-full h-6 rounded-sm"
-                              style={{ background: preset.swatch }}
-                            />
-                            <span className="text-[9.5px] text-[var(--st-text-soft)] truncate w-full text-center">
-                              {lang === 'bn' ? preset.labelBn : preset.labelEn}
-                            </span>
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-
-                    {/* PixelLab-style Shape Mask + Zoom/Pan inside Shape */}
-                    <div className="pt-3 border-t border-[var(--st-border)] space-y-3">
-                      <SectionLabel
-                        action={
-                          (selectedLayer.maskShape || 'none') !== 'none' ? (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                updateLayer<ImageLayer>(
-                                  selectedLayer.id,
-                                  { maskZoom: 1, maskPanX: 0, maskPanY: 0 },
-                                  true,
-                                )
-                              }
-                              className="text-[10.5px] text-[#C8A355] hover:underline cursor-pointer"
-                            >
-                              {lang === 'bn' ? 'পজিশন রিসেট' : 'Center Photo'}
-                            </button>
-                          ) : undefined
-                        }
-                      >
-                        {lang === 'bn' ? 'শেপ মাস্কিং (PixelLab স্টাইল)' : 'Shape Masking'}
-                      </SectionLabel>
-                      <div className="grid grid-cols-5 gap-1.5">
-                        {MASK_SHAPE_OPTIONS.map((m) => {
-                          const active = (selectedLayer.maskShape || 'none') === m.id;
-                          return (
-                            <button
-                              key={m.id}
-                              type="button"
-                              title={lang === 'bn' ? m.bn : m.en}
-                              onClick={() =>
-                                updateLayer<ImageLayer>(selectedLayer.id, { maskShape: m.id }, true)
-                              }
-                              className={`py-1.5 px-1 rounded-lg flex flex-col items-center justify-center gap-1 cursor-pointer border transition-colors ${
-                                active
-                                  ? 'bg-[#C8A355] border-[#C8A355] text-[#141619]'
-                                  : 'bg-[var(--st-elev)] border-[var(--st-border)] text-[var(--st-text-soft)] hover:border-[var(--st-border-strong)]'
-                              }`}
-                            >
-                              <MaskShapeGlyph shape={m.id} className="w-4 h-4" />
-                              <span className="text-[8.5px] font-medium truncate w-full text-center leading-none">
-                                {lang === 'bn' ? m.bn : m.en}
-                              </span>
-                            </button>
-                          );
-                        })}
-                      </div>
-
-                      {/* Zoom & Position photo INSIDE the shape mask */}
-                      <div className="p-2.5 rounded-lg bg-[var(--st-elev)] border border-[var(--st-border)] space-y-2.5">
-                        <div className="text-[10.5px] font-medium text-[var(--st-text-muted)]">
-                          {lang === 'bn' ? 'শেপের ভিতরে ছবি জুম ও পজিশন' : 'Zoom & Pan Inside Shape'}
                         </div>
-                        <StudioSlider
-                          label={lang === 'bn' ? 'জুম' : 'Mask Zoom'}
-                          value={Number((selectedLayer.maskZoom ?? 1).toFixed(2))}
-                          min={1}
-                          max={3}
-                          step={0.05}
-                          suffix="×"
-                          onChange={(v) =>
-                            updateLayer<ImageLayer>(selectedLayer.id, { maskZoom: v })
-                          }
-                        />
-                        <div className="grid grid-cols-2 gap-2.5">
+
+                        {/* One-Tap Look Presets */}
+                        <div>
+                          <SectionLabel>
+                            {lang === 'bn' ? 'ওয়ান-ট্যাপ ফিল্টার' : 'Look Presets'}
+                          </SectionLabel>
+                          <div className="grid grid-cols-4 gap-1.5">
+                            {IMAGE_LOOK_PRESETS.map((preset) => (
+                              <button
+                                key={preset.id}
+                                type="button"
+                                onClick={() =>
+                                  updateLayer<ImageLayer>(
+                                    selectedLayer.id,
+                                    { ...preset.values },
+                                    true,
+                                  )
+                                }
+                                className="p-1 rounded-lg bg-[var(--st-elev)] border border-[var(--st-border)] hover:border-[#C8A355]/60 flex flex-col items-center gap-1 cursor-pointer transition-colors"
+                              >
+                                <span
+                                  className="w-full h-6 rounded-sm"
+                                  style={{ background: preset.swatch }}
+                                />
+                                <span className="text-[9.5px] text-[var(--st-text-soft)] truncate w-full text-center">
+                                  {lang === 'bn' ? preset.labelBn : preset.labelEn}
+                                </span>
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+
+                        {/* Tone Sliders */}
+                        <div className="p-2.5 rounded-xl bg-[var(--st-elev)] border border-[var(--st-border)] space-y-2.5">
                           <StudioSlider
-                            label={lang === 'bn' ? 'ডানে-বামে' : 'Pan X'}
-                            value={Math.round((selectedLayer.maskPanX ?? 0) * 100)}
-                            min={-50}
-                            max={50}
+                            label={lang === 'bn' ? 'ব্রাইটনেস' : 'Brightness'}
+                            value={selectedLayer.brightness}
+                            min={-60}
+                            max={60}
                             onChange={(v) =>
-                              updateLayer<ImageLayer>(selectedLayer.id, { maskPanX: v / 100 })
+                              updateLayer<ImageLayer>(selectedLayer.id, { brightness: v })
                             }
                           />
                           <StudioSlider
-                            label={lang === 'bn' ? 'উপরে-নিচে' : 'Pan Y'}
-                            value={Math.round((selectedLayer.maskPanY ?? 0) * 100)}
+                            label={lang === 'bn' ? 'কনট্রাস্ট' : 'Contrast'}
+                            value={selectedLayer.contrast}
+                            min={-50}
+                            max={70}
+                            onChange={(v) =>
+                              updateLayer<ImageLayer>(selectedLayer.id, { contrast: v })
+                            }
+                          />
+                          <StudioSlider
+                            label={lang === 'bn' ? 'ডিপ ব্ল্যাক (Velvet)' : 'Deep Blacks'}
+                            value={selectedLayer.blacks}
+                            min={-60}
+                            max={80}
+                            onChange={(v) =>
+                              updateLayer<ImageLayer>(selectedLayer.id, { blacks: v })
+                            }
+                          />
+                          <StudioSlider
+                            label={lang === 'bn' ? 'স্যাচুরেশন' : 'Saturation'}
+                            value={selectedLayer.saturation}
+                            min={-80}
+                            max={80}
+                            onChange={(v) =>
+                              updateLayer<ImageLayer>(selectedLayer.id, { saturation: v })
+                            }
+                          />
+                          <StudioSlider
+                            label={lang === 'bn' ? 'ওয়ার্মথ' : 'Warmth'}
+                            value={selectedLayer.warmth}
                             min={-50}
                             max={50}
                             onChange={(v) =>
-                              updateLayer<ImageLayer>(selectedLayer.id, { maskPanY: v / 100 })
+                              updateLayer<ImageLayer>(selectedLayer.id, { warmth: v })
                             }
                           />
-                        </div>
-                      </div>
-
-                      {/* Stroke / Border around exact mask path */}
-                      <div className="flex items-center gap-2.5">
-                        <div className="flex-1">
                           <StudioSlider
-                            label={lang === 'bn' ? 'স্ট্রোক / বর্ডার' : 'Stroke'}
-                            value={selectedLayer.borderWidth || 0}
+                            label={lang === 'bn' ? 'শার্পনেস' : 'Sharpness'}
+                            value={selectedLayer.sharpness}
                             min={0}
-                            max={24}
+                            max={80}
+                            onChange={(v) =>
+                              updateLayer<ImageLayer>(selectedLayer.id, { sharpness: v })
+                            }
+                          />
+                          <StudioSlider
+                            label={lang === 'bn' ? 'অপাসিটি' : 'Opacity'}
+                            value={Math.round(selectedLayer.opacity * 100)}
+                            min={10}
+                            max={100}
+                            suffix="%"
+                            onChange={(v) =>
+                              updateLayer<ImageLayer>(selectedLayer.id, { opacity: v / 100 })
+                            }
+                          />
+                        </div>
+                      </div>
+                    )}
+
+                    {imageSubTab === 'mask' && (
+                      <div className="space-y-3">
+                        {/* Working BG Remove engines (ISNet AI + optional Android ML Kit) */}
+                        {renderBgRemoveControls(selectedLayer)}
+
+                        {/* Shape Masking + Zoom/Pan inside Shape */}
+                        <div className="pt-2 border-t border-[var(--st-border)] space-y-2.5">
+                          <SectionLabel
+                            action={
+                              (selectedLayer.maskShape || 'none') !== 'none' ? (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    updateLayer<ImageLayer>(
+                                      selectedLayer.id,
+                                      { maskZoom: 1, maskPanX: 0, maskPanY: 0 },
+                                      true,
+                                    )
+                                  }
+                                  className="text-[10.5px] text-[#C8A355] hover:underline cursor-pointer"
+                                >
+                                  {lang === 'bn' ? 'পজিশন রিসেট' : 'Center Photo'}
+                                </button>
+                              ) : undefined
+                            }
+                          >
+                            {lang === 'bn' ? 'শেপ মাস্কিং' : 'Shape Masking'}
+                          </SectionLabel>
+                          <div className="grid grid-cols-5 gap-1.5">
+                            {MASK_SHAPE_OPTIONS.map((m) => {
+                              const active = (selectedLayer.maskShape || 'none') === m.id;
+                              return (
+                                <button
+                                  key={m.id}
+                                  type="button"
+                                  title={lang === 'bn' ? m.bn : m.en}
+                                  onClick={() =>
+                                    updateLayer<ImageLayer>(
+                                      selectedLayer.id,
+                                      { maskShape: m.id },
+                                      true,
+                                    )
+                                  }
+                                  className={`py-1.5 px-1 rounded-lg flex flex-col items-center justify-center gap-1 cursor-pointer border transition-colors ${
+                                    active
+                                      ? 'bg-[#C8A355] border-[#C8A355] text-[#141619]'
+                                      : 'bg-[var(--st-elev)] border-[var(--st-border)] text-[var(--st-text-soft)] hover:border-[var(--st-border-strong)]'
+                                  }`}
+                                >
+                                  <MaskShapeGlyph shape={m.id} className="w-4 h-4" />
+                                  <span className="text-[8.5px] font-medium truncate w-full text-center leading-none">
+                                    {lang === 'bn' ? m.bn : m.en}
+                                  </span>
+                                </button>
+                              );
+                            })}
+                          </div>
+
+                          {(selectedLayer.maskShape || 'none') !== 'none' && (
+                            <div className="p-2.5 rounded-lg bg-[var(--st-elev)] border border-[var(--st-border)] space-y-2.5">
+                              <StudioSlider
+                                label={lang === 'bn' ? 'শেপের ভিতরে জুম' : 'Mask Zoom'}
+                                value={Number((selectedLayer.maskZoom ?? 1).toFixed(2))}
+                                min={1}
+                                max={3}
+                                step={0.05}
+                                suffix="×"
+                                onChange={(v) =>
+                                  updateLayer<ImageLayer>(selectedLayer.id, { maskZoom: v })
+                                }
+                              />
+                              <div className="grid grid-cols-2 gap-2.5">
+                                <StudioSlider
+                                  label={lang === 'bn' ? 'ডানে-বামে' : 'Pan X'}
+                                  value={Math.round((selectedLayer.maskPanX ?? 0) * 100)}
+                                  min={-50}
+                                  max={50}
+                                  onChange={(v) =>
+                                    updateLayer<ImageLayer>(selectedLayer.id, { maskPanX: v / 100 })
+                                  }
+                                />
+                                <StudioSlider
+                                  label={lang === 'bn' ? 'উপরে-নিচে' : 'Pan Y'}
+                                  value={Math.round((selectedLayer.maskPanY ?? 0) * 100)}
+                                  min={-50}
+                                  max={50}
+                                  onChange={(v) =>
+                                    updateLayer<ImageLayer>(selectedLayer.id, { maskPanY: v / 100 })
+                                  }
+                                />
+                              </div>
+                            </div>
+                          )}
+
+                          <StudioSlider
+                            label={lang === 'bn' ? 'কর্নার রাউন্ড' : 'Corner Radius'}
+                            value={selectedLayer.cornerRadius}
+                            min={0}
+                            max={120}
                             suffix="px"
                             onChange={(v) =>
-                              updateLayer<ImageLayer>(selectedLayer.id, { borderWidth: v })
+                              updateLayer<ImageLayer>(selectedLayer.id, { cornerRadius: v })
                             }
                           />
-                        </div>
-                        <input
-                          type="color"
-                          value={selectedLayer.borderColor || '#C8A355'}
-                          onChange={(e) =>
-                            updateLayer<ImageLayer>(selectedLayer.id, { borderColor: e.target.value })
-                          }
-                          title="Stroke color"
-                          className="w-8 h-8 rounded-md bg-transparent border border-[var(--st-border-strong)] cursor-pointer mt-3 shrink-0"
-                        />
-                      </div>
-                    </div>
 
-                    {/* AI & Smart BG Remove */}
-                    <div className="pt-3 border-t border-[var(--st-border)]">
-                      {renderBgRemoveControls(selectedLayer)}
-                    </div>
-
-                    {/* Tone Adjustments */}
-                    <div className="pt-3 border-t border-[var(--st-border)] space-y-2.5">
-                      <SectionLabel>{lang === 'bn' ? 'কালার ও লাইটিং' : 'Color & Lighting'}</SectionLabel>
-                      <StudioSlider
-                        label={lang === 'bn' ? 'ডিপ ব্ল্যাক (Velvet Black)' : 'Deep Blacks'}
-                        value={selectedLayer.blacks}
-                        min={-60}
-                        max={80}
-                        onChange={(v) => updateLayer<ImageLayer>(selectedLayer.id, { blacks: v })}
-                      />
-                      <StudioSlider
-                        label={lang === 'bn' ? 'ব্রাইটনেস' : 'Brightness'}
-                        value={selectedLayer.brightness}
-                        min={-60}
-                        max={60}
-                        onChange={(v) => updateLayer<ImageLayer>(selectedLayer.id, { brightness: v })}
-                      />
-                      <StudioSlider
-                        label={lang === 'bn' ? 'কনট্রাস্ট' : 'Contrast'}
-                        value={selectedLayer.contrast}
-                        min={-50}
-                        max={70}
-                        onChange={(v) => updateLayer<ImageLayer>(selectedLayer.id, { contrast: v })}
-                      />
-                      <StudioSlider
-                        label={lang === 'bn' ? 'স্যাচুরেশন' : 'Saturation'}
-                        value={selectedLayer.saturation}
-                        min={-80}
-                        max={80}
-                        onChange={(v) => updateLayer<ImageLayer>(selectedLayer.id, { saturation: v })}
-                      />
-                      <StudioSlider
-                        label={lang === 'bn' ? 'ওয়ার্মথ' : 'Warmth'}
-                        value={selectedLayer.warmth}
-                        min={-50}
-                        max={50}
-                        onChange={(v) => updateLayer<ImageLayer>(selectedLayer.id, { warmth: v })}
-                      />
-                      <StudioSlider
-                        label={lang === 'bn' ? 'শার্পনেস' : 'Sharpness'}
-                        value={selectedLayer.sharpness}
-                        min={0}
-                        max={80}
-                        onChange={(v) => updateLayer<ImageLayer>(selectedLayer.id, { sharpness: v })}
-                      />
-                      <StudioSlider
-                        label={lang === 'bn' ? 'কর্নার রাউন্ড' : 'Corner Radius'}
-                        value={selectedLayer.cornerRadius}
-                        min={0}
-                        max={120}
-                        suffix="px"
-                        onChange={(v) =>
-                          updateLayer<ImageLayer>(selectedLayer.id, { cornerRadius: v })
-                        }
-                      />
-                    </div>
-
-                    {/* Shadow Presets + Custom Color / Blur / Offset */}
-                    <div className="pt-3 border-t border-[var(--st-border)] space-y-2.5">
-                      <SectionLabel>{lang === 'bn' ? 'শ্যাডো কন্ট্রোল' : 'Drop Shadow'}</SectionLabel>
-                      <div className="grid grid-cols-4 gap-1.5">
-                        {SHADOW_PRESETS.map((sh) => {
-                          const active = selectedLayer.shadowBlur === sh.blur;
-                          return (
-                            <button
-                              key={sh.id}
-                              type="button"
-                              onClick={() =>
-                                updateLayer<ImageLayer>(
-                                  selectedLayer.id,
-                                  { shadowBlur: sh.blur, shadowOpacity: sh.opacity },
-                                  true,
-                                )
-                              }
-                              className={`h-8 rounded-lg text-[10.5px] font-medium cursor-pointer border ${
-                                active
-                                  ? 'bg-[#166241] border-[#166241] text-white'
-                                  : 'bg-[var(--st-elev)] border-[var(--st-border)] text-[var(--st-text-soft)]'
-                              }`}
-                            >
-                              {lang === 'bn' ? sh.bn : sh.en}
-                            </button>
-                          );
-                        })}
-                      </div>
-                      {selectedLayer.shadowBlur > 0 && (
-                        <div className="p-2.5 rounded-lg bg-[var(--st-elev)] border border-[var(--st-border)] space-y-2">
-                          <div className="flex items-center justify-between text-[11px]">
-                            <span className="text-[var(--st-text-muted)]">{lang === 'bn' ? 'শ্যাডোর রং' : 'Shadow Color'}</span>
+                          <div className="flex items-center gap-2.5">
+                            <div className="flex-1">
+                              <StudioSlider
+                                label={lang === 'bn' ? 'বর্ডার / স্ট্রোক' : 'Stroke'}
+                                value={selectedLayer.borderWidth || 0}
+                                min={0}
+                                max={24}
+                                suffix="px"
+                                onChange={(v) =>
+                                  updateLayer<ImageLayer>(selectedLayer.id, { borderWidth: v })
+                                }
+                              />
+                            </div>
                             <input
                               type="color"
-                              value={selectedLayer.shadowColor || '#000000'}
+                              value={toSafeHexColor(selectedLayer.borderColor, '#C8A355')}
                               onChange={(e) =>
-                                updateLayer<ImageLayer>(selectedLayer.id, { shadowColor: e.target.value })
+                                updateLayer<ImageLayer>(selectedLayer.id, {
+                                  borderColor: e.target.value,
+                                })
                               }
-                              className="w-7 h-5 bg-transparent cursor-pointer"
+                              title="Stroke color"
+                              className="w-8 h-8 rounded-md bg-transparent border border-[var(--st-border-strong)] cursor-pointer mt-3 shrink-0 p-0"
                             />
                           </div>
-                          <StudioSlider
-                            label={lang === 'bn' ? 'ব্লার' : 'Blur'}
-                            value={selectedLayer.shadowBlur}
-                            min={0}
-                            max={64}
-                            suffix="px"
-                            onChange={(v) =>
-                              updateLayer<ImageLayer>(selectedLayer.id, { shadowBlur: v })
-                            }
-                          />
-                          <StudioSlider
-                            label={lang === 'bn' ? 'অফসেট Y' : 'Offset Y'}
-                            value={selectedLayer.shadowOffsetY ?? 10}
-                            min={-20}
-                            max={40}
-                            suffix="px"
-                            onChange={(v) =>
-                              updateLayer<ImageLayer>(selectedLayer.id, { shadowOffsetY: v })
-                            }
-                          />
                         </div>
-                      )}
-                    </div>
+                      </div>
+                    )}
 
-                    {/* Flip */}
-                    <div className="grid grid-cols-2 gap-1.5 pt-1">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          updateLayer<ImageLayer>(selectedLayer.id, { flipH: !selectedLayer.flipH }, true)
-                        }
-                        className="h-9 rounded-lg bg-[var(--st-elev)] hover:bg-[var(--st-elev-hover)] border border-[var(--st-border)] flex items-center justify-center gap-1.5 cursor-pointer text-[11px]"
-                      >
-                        <FlipHorizontal2 className="w-3.5 h-3.5" />
-                        <span>Flip H</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          updateLayer<ImageLayer>(selectedLayer.id, { flipV: !selectedLayer.flipV }, true)
-                        }
-                        className="h-9 rounded-lg bg-[var(--st-elev)] hover:bg-[var(--st-elev-hover)] border border-[var(--st-border)] flex items-center justify-center gap-1.5 cursor-pointer text-[11px]"
-                      >
-                        <FlipVertical2 className="w-3.5 h-3.5" />
-                        <span>Flip V</span>
-                      </button>
-                    </div>
+                    {imageSubTab === 'style' && (
+                      <div className="space-y-3">
+                        {/* Shadow Presets */}
+                        <div className="space-y-2.5">
+                          <SectionLabel>{lang === 'bn' ? 'ড্রপ শ্যাডো' : 'Drop Shadow'}</SectionLabel>
+                          <div className="grid grid-cols-4 gap-1.5">
+                            {SHADOW_PRESETS.map((sh) => {
+                              const active = selectedLayer.shadowBlur === sh.blur;
+                              return (
+                                <button
+                                  key={sh.id}
+                                  type="button"
+                                  onClick={() =>
+                                    updateLayer<ImageLayer>(
+                                      selectedLayer.id,
+                                      { shadowBlur: sh.blur, shadowOpacity: sh.opacity },
+                                      true,
+                                    )
+                                  }
+                                  className={`h-8 rounded-lg text-[10.5px] font-medium cursor-pointer border ${
+                                    active
+                                      ? 'bg-[#166241] border-[#166241] text-white'
+                                      : 'bg-[var(--st-elev)] border-[var(--st-border)] text-[var(--st-text-soft)]'
+                                  }`}
+                                >
+                                  {lang === 'bn' ? sh.bn : sh.en}
+                                </button>
+                              );
+                            })}
+                          </div>
+                          {selectedLayer.shadowBlur > 0 && (
+                            <div className="p-2.5 rounded-xl bg-[var(--st-elev)] border border-[var(--st-border)] space-y-2">
+                              <div className="flex items-center justify-between text-[11px]">
+                                <span className="text-[var(--st-text-muted)]">
+                                  {lang === 'bn' ? 'শ্যাডোর রং' : 'Shadow Color'}
+                                </span>
+                                <input
+                                  type="color"
+                                  value={toSafeHexColor(selectedLayer.shadowColor, '#000000')}
+                                  onChange={(e) =>
+                                    updateLayer<ImageLayer>(selectedLayer.id, {
+                                      shadowColor: e.target.value,
+                                    })
+                                  }
+                                  className="w-7 h-5 bg-transparent cursor-pointer border-0 p-0"
+                                />
+                              </div>
+                              <StudioSlider
+                                label={lang === 'bn' ? 'ব্লার' : 'Blur'}
+                                value={selectedLayer.shadowBlur}
+                                min={0}
+                                max={64}
+                                suffix="px"
+                                onChange={(v) =>
+                                  updateLayer<ImageLayer>(selectedLayer.id, { shadowBlur: v })
+                                }
+                              />
+                              <StudioSlider
+                                label={lang === 'bn' ? 'অফসেট Y' : 'Offset Y'}
+                                value={selectedLayer.shadowOffsetY ?? 10}
+                                min={-20}
+                                max={40}
+                                suffix="px"
+                                onChange={(v) =>
+                                  updateLayer<ImageLayer>(selectedLayer.id, { shadowOffsetY: v })
+                                }
+                              />
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Transform & Quick Fit */}
+                        <div className="pt-2 border-t border-[var(--st-border)] space-y-2">
+                          <SectionLabel>{lang === 'bn' ? 'ঘোরানো ও ফিট' : 'Transform & Fit'}</SectionLabel>
+                          <div className="grid grid-cols-2 gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                updateLayer<ImageLayer>(
+                                  selectedLayer.id,
+                                  { flipH: !selectedLayer.flipH },
+                                  true,
+                                )
+                              }
+                              className="h-9 rounded-lg bg-[var(--st-elev)] hover:bg-[var(--st-elev-hover)] border border-[var(--st-border)] flex items-center justify-center gap-1.5 cursor-pointer text-[11px]"
+                            >
+                              <FlipHorizontal2 className="w-3.5 h-3.5" />
+                              <span>{lang === 'bn' ? 'ফ্লিপ (আড়াআড়ি)' : 'Flip H'}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                updateLayer<ImageLayer>(
+                                  selectedLayer.id,
+                                  { flipV: !selectedLayer.flipV },
+                                  true,
+                                )
+                              }
+                              className="h-9 rounded-lg bg-[var(--st-elev)] hover:bg-[var(--st-elev-hover)] border border-[var(--st-border)] flex items-center justify-center gap-1.5 cursor-pointer text-[11px]"
+                            >
+                              <FlipVertical2 className="w-3.5 h-3.5" />
+                              <span>{lang === 'bn' ? 'ফ্লিপ (লম্বা)' : 'Flip V'}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                updateLayer<ImageLayer>(
+                                  selectedLayer.id,
+                                  { x: 0.5, y: 0.5, rotation: 0, widthFrac: 0.85, scale: 1 },
+                                  true,
+                                )
+                              }
+                              className="h-9 rounded-lg bg-[var(--st-elev)] hover:bg-[var(--st-elev-hover)] border border-[var(--st-border)] flex items-center justify-center gap-1.5 cursor-pointer text-[11px]"
+                            >
+                              <AlignCenter className="w-3.5 h-3.5 text-[#C8A355]" />
+                              <span>{lang === 'bn' ? 'মাঝে ফিট' : 'Fit Center'}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                updateLayer<ImageLayer>(
+                                  selectedLayer.id,
+                                  { x: 0.5, y: 0.5, rotation: 0, widthFrac: 1.0, scale: 1.0 },
+                                  true,
+                                )
+                              }
+                              className="h-9 rounded-lg bg-[var(--st-elev)] hover:bg-[var(--st-elev-hover)] border border-[var(--st-border)] flex items-center justify-center gap-1.5 cursor-pointer text-[11px]"
+                            >
+                              <Maximize2 className="w-3.5 h-3.5 text-[#C8A355]" />
+                              <span>{lang === 'bn' ? 'পুরো ক্যানভাস' : 'Fill Canvas'}</span>
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    )}
                   </>
                 ) : (
                   <p className="text-center text-[var(--st-text-muted)] py-8 leading-relaxed">
                     {lang === 'bn'
-                      ? 'ক্যানভাসে একটি ছবি সিলেক্ট করুন অথবা “নতুন ছবি” বাটনে ট্যাপ করুন'
+                      ? 'ক্যানভাসে একটি ছবি সিলেক্ট করুন অথবা “যোগ” বাটনে ট্যাপ করুন'
                       : 'Select an image on the canvas or add a new photo'}
                   </p>
                 )}
