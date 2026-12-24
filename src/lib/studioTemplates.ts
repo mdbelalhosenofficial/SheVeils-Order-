@@ -267,16 +267,12 @@ export interface ImageLayer extends BaseLayer {
   warmth: number;
   sharpness: number;
   bgRemoveEnabled: boolean;
-  /** 'ai' uses neural RMBG-1.4 matte, 'color' uses fast solid-backdrop chroma removal */
-  bgEngine?: 'ai' | 'color';
-  /** Neural grayscale foreground matte (white=subject, black=background) */
-  aiMaskDataUrl?: string | null;
-  /** -40 to +40 — tightens or expands AI cutout edge non-destructively */
-  bgMaskShift?: number;
   bgRemoveMode?: 'auto' | 'light' | 'dark' | 'custom';
   bgTargetColor?: string;
   bgTolerance: number;
   bgFeather: number;
+  /** 0 to 4 px morphological edge trim to shave off thin leftover backdrop fringes */
+  bgEdgeShrink?: number;
   bgRemoveHoles?: boolean;
   bgDecontaminate?: boolean;
   shadowBlur: number;
@@ -357,6 +353,14 @@ export interface LogoLayer extends BaseLayer {
   variant: 'dark' | 'light' | 'custom';
   src: string;
   widthFrac: number;
+  /** Optional solid hex color to recolor any transparent PNG logo via source-in compositing */
+  tintColor?: string | null;
+  /** Optional second hex color for metallic/luxury diagonal gradient logo fills */
+  tintGradientEnd?: string | null;
+  /** Optional soft drop shadow beneath the logo */
+  shadowEnabled?: boolean;
+  shadowColor?: string;
+  shadowBlur?: number;
 }
 
 export type StickerKind =

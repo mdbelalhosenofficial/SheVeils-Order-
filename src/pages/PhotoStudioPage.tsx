@@ -101,6 +101,7 @@ import {
   type BadgeLayer,
   type ImageLayer,
   type ImageMaskShape,
+  type LogoLayer,
   type MagnifierState,
   type MagnifierStyle,
   type PriceBadgeVariant,
@@ -130,9 +131,19 @@ import {
   type LayerBounds,
 } from '@/lib/studioRenderer';
 import {
-  runAiSubjectSegmentation,
-  type AiBgProgress,
-} from '@/lib/aiBgRemove';
+  isAndroidMlKitBgAvailable,
+  runAndroidMlKitSubjectSegment,
+  saveFullResTransparentPngNative,
+  type AndroidBgRemoveProgress,
+} from '@/lib/androidBgRemove';
+import {
+  cleanMaskEdges,
+  preloadImglyLibrary,
+  runImglyBackgroundRemoval,
+  type EdgeCleanStrength,
+  type ImglyBgModel,
+  type ImglyBgProgress,
+} from '@/lib/imglyBgRemove';
 import {
   makeDraftThumbnail,
   saveStudioDraft,
@@ -163,6 +174,38 @@ import StudioProductPickerModal, {
 import { MaskShapeGlyph, StickerThumbGlyph } from '@/components/studio/StudioShapeGlyph';
 
 type StudioTab = StudioLaunchTab;
+
+const QUICK_COLOR_SWATCHES: Array<{ hex: string; name: string }> = [
+  { hex: '#FFFFFF', name: 'White' },
+  { hex: '#111214', name: 'Black' },
+  { hex: '#C8A355', name: 'Gold' },
+  { hex: '#0D4A31', name: 'Emerald' },
+  { hex: '#D89A8A', name: 'Rose Gold' },
+  { hex: '#CBD5E1', name: 'Silver' },
+  { hex: '#7F1D1D', name: 'Maroon' },
+  { hex: '#1E3A5F', name: 'Navy' },
+  { hex: '#F5EFE0', name: 'Cream' },
+  { hex: '#B87333', name: 'Copper' },
+  { hex: '#B76E79', name: 'Dusty Rose' },
+  { hex: '#DC2626', name: 'Crimson' },
+];
+
+/** Converts any CSS color (hex, #rgb, rgb/rgba, transparent) to a valid #rrggbb for <input type="color"> */
+function toSafeHexColor(value: string | undefined | null, fallback = '#C8A355'): string {
+  if (!value) return fallback;
+  const v = value.trim();
+  if (/^#[0-9a-f]{6}$/i.test(v)) return v;
+  if (/^#[0-9a-f]{3}$/i.test(v)) {
+    return `#${v[1]}${v[1]}${v[2]}${v[2]}${v[3]}${v[3]}`;
+  }
+  const m = v.match(/^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i);
+  if (m) {
+    const hex = (n: string) => Math.max(0, Math.min(255, Number(n))).toString(16).padStart(2, '0');
+    return `#${hex(m[1])}${hex(m[2])}${hex(m[3])}`;
+  }
+  if (/^#[0-9a-f]{8}$/i.test(v)) return v.slice(0, 7);
+  return fallback;
+}
 
 const FRAME_OPTIONS: Array<{ id: BackgroundFrameStyle; bn: string; en: string }> = [
   { id: 'none', bn: 'ফ্রেম নেই', en: 'None' },
@@ -417,10 +460,20 @@ export const PhotoStudioPage: React.FC = () => {
   const liveMaskLayerIdRef = useRef<string | null>(null);
   const isDrawingMaskRef = useRef(false);
 
-  // Real AI Neural Background Removal (RMBG-1.4) state
-  const [bgAiBusyLayerId, setBgAiBusyLayerId] = useState<string | null>(null);
-  const [bgAiProgress, setBgAiProgress] = useState<AiBgProgress | null>(null);
-  const [bgAiError, setBgAiError] = useState<string | null>(null);
+  // Runtime-CDN ISNet background removal state (from bg-remove-pro, zero bundled model)
+  const [imglyModel, setImglyModel] = useState<ImglyBgModel>('isnet_fp16');
+  const [imglyBusyLayerId, setImglyBusyLayerId] = useState<string | null>(null);
+  const [imglyProgress, setImglyProgress] = useState<ImglyBgProgress | null>(null);
+  const [imglyError, setImglyError] = useState<string | null>(null);
+  const [cleaningEdges, setCleaningEdges] = useState(false);
+  const [showColorFallback, setShowColorFallback] = useState(false);
+
+  // Native Android ML Kit Subject Segmentation state (optional secondary engine inside APK)
+  const [mlkitBusyLayerId, setMlkitBusyLayerId] = useState<string | null>(null);
+  const [mlkitProgress, setMlkitProgress] = useState<AndroidBgRemoveProgress | null>(null);
+  const [mlkitError, setMlkitError] = useState<string | null>(null);
+  const [mlkitCutoutLayerId, setMlkitCutoutLayerId] = useState<string | null>(null);
+  const [savingCutoutPng, setSavingCutoutPng] = useState(false);
 
   // AI Label Metadata Stripper state
   const [aiMode, setAiMode] = useState<StripMode>('lossless');
@@ -648,6 +701,13 @@ export const PhotoStudioPage: React.FC = () => {
   useEffect(() => {
     setEraserBrushArmed(false);
   }, [selectedId]);
+
+  // Silently pre-warm the runtime BG Remove CDN library when opening the BG Remove panel
+  useEffect(() => {
+    if (activeTab === 'eraser') {
+      preloadImglyLibrary();
+    }
+  }, [activeTab]);
 
   // Clear brush cursor / drawing state whenever eraser mode is disarmed
   useEffect(() => {
@@ -1000,80 +1060,16 @@ export const PhotoStudioPage: React.FC = () => {
           src: dataUrl,
           aspect,
           maskDataUrl: null,
-          aiMaskDataUrl: null,
           bgRemoveEnabled: false,
-          bgMaskShift: 0,
+          bgEdgeShrink: 0,
         },
         true,
       );
+      setMlkitCutoutLayerId((cur) => (cur === selectedLayer.id ? null : cur));
       clearStudioCaches();
       triggerHaptic('success');
     } catch {
       showToast(lang === 'bn' ? 'ছবি পরিবর্তন করা যায়নি' : 'Failed to replace photo', { variant: 'error' });
-    }
-  };
-
-  // Real AI Neural Background Removal (BRIA RMBG-1.4, runs locally in browser)
-  const handleRunAiBgRemove = async (layer: ImageLayer) => {
-    if (bgAiBusyLayerId) return;
-    setBgAiError(null);
-    setBgAiBusyLayerId(layer.id);
-    setBgAiProgress({
-      stage: 'initializing',
-      progress: 4,
-      statusBn: 'AI ইঞ্জিন প্রস্তুত হচ্ছে...',
-      statusEn: 'Preparing AI engine...',
-    });
-    setEraserBrushArmed(false);
-    try {
-      const result = await runAiSubjectSegmentation(layer.src, (p) => {
-        setBgAiProgress(p);
-      });
-      // Preload matte into renderer's sync image cache so it renders cleanly on frame 1 (zero flash)
-      await new Promise<void>((resolve) => {
-        const done = () => resolve();
-        const ready = preloadImageSync(result.maskDataUrl, done);
-        if (ready) {
-          resolve();
-        } else {
-          setTimeout(resolve, 250);
-        }
-      });
-      updateLayer<ImageLayer>(
-        layer.id,
-        {
-          bgRemoveEnabled: true,
-          bgEngine: 'ai',
-          aiMaskDataUrl: result.maskDataUrl,
-          bgMaskShift: layer.bgMaskShift ?? 0,
-          bgFeather: layer.bgFeather > 18 ? 8 : layer.bgFeather,
-          bgDecontaminate: true,
-        },
-        true,
-      );
-      requestRedraw();
-      triggerHaptic('success');
-      showToast(
-        lang === 'bn'
-          ? 'AI ব্যাকগ্রাউন্ড রিমুভ সম্পন্ন হয়েছে ✓'
-          : 'AI background removed ✓',
-      );
-    } catch (err) {
-      console.error('[PhotoStudio] AI background removal error:', err);
-      const msg =
-        lang === 'bn'
-          ? 'AI কাটআউট সম্পন্ন হয়নি। ইন্টারনেট চেক করে আবার চেষ্টা করুন অথবা কালার রিমুভ ব্যবহার করুন।'
-          : 'AI cutout could not complete on this device. Please retry or use Fast Color mode.';
-      setBgAiError(msg);
-      showToast(
-        lang === 'bn'
-          ? 'AI ব্যর্থ হয়েছে — আবার চেষ্টা করুন'
-          : 'AI cutout failed — please retry',
-        { variant: 'error' },
-      );
-    } finally {
-      setBgAiBusyLayerId(null);
-      setBgAiProgress(null);
     }
   };
 
@@ -1088,277 +1084,495 @@ export const PhotoStudioPage: React.FC = () => {
     triggerHaptic('light');
   };
 
+  const handleRunImglyBgRemove = async (layer: ImageLayer) => {
+    if (imglyBusyLayerId || mlkitBusyLayerId) return;
+    setImglyError(null);
+    setMlkitError(null);
+    setImglyBusyLayerId(layer.id);
+    setImglyProgress({
+      progress: null,
+      key: 'init',
+      message:
+        lang === 'bn'
+          ? 'AI কাজ করছে… প্রথমবার মডেল ডাউনলোডে কয়েক মিনিট লাগতে পারে।'
+          : 'AI is working… First-time model download may take a few minutes.',
+    });
+    setEraserBrushArmed(false);
+    try {
+      const result = await runImglyBackgroundRemoval(layer.src, imglyModel, (p) => {
+        setImglyProgress(p);
+      });
+      await new Promise<void>((resolve) => {
+        let settled = false;
+        const done = () => {
+          if (settled) return;
+          settled = true;
+          resolve();
+        };
+        const ready = preloadImageSync(result.maskDataUrl, done);
+        if (ready) done();
+        else setTimeout(done, 4000);
+      });
+
+      liveMaskCanvasRef.current = null;
+      liveMaskLayerIdRef.current = null;
+      setMlkitCutoutLayerId((cur) => (cur === layer.id ? null : cur));
+      clearStudioCaches();
+      updateLayer<ImageLayer>(
+        layer.id,
+        {
+          bgRemoveEnabled: false,
+          maskDataUrl: result.maskDataUrl,
+          maskW: result.width,
+          maskH: result.height,
+        },
+        true,
+      );
+      requestRedraw();
+      triggerHaptic('success');
+      showToast(
+        lang === 'bn'
+          ? 'হয়ে গেছে। ভুল থাকলে ব্রাশ দিয়ে ঠিক করুন।'
+          : 'Done. Refine with Erase/Restore brushes if needed.',
+      );
+    } catch (err) {
+      const detail = err instanceof Error && err.message ? err.message : 'অজানা ত্রুটি';
+      const msg =
+        lang === 'bn'
+          ? `AI চালানো যায়নি: ${detail} — ইন্টারনেট দেখে "আবার AI চালান" চাপুন।`
+          : `AI failed: ${detail} — check internet and tap Retry.`;
+      setImglyError(msg);
+      showToast(
+        lang === 'bn' ? 'AI চালানো যায়নি — আবার চেষ্টা করুন' : 'AI failed — please retry',
+        { variant: 'error' },
+      );
+    } finally {
+      setImglyBusyLayerId(null);
+      setImglyProgress(null);
+    }
+  };
+
+  const handleCleanMaskEdges = async (layer: ImageLayer, strength: EdgeCleanStrength = 'medium') => {
+    if (!layer.maskDataUrl || cleaningEdges || imglyBusyLayerId || mlkitBusyLayerId) return;
+    setCleaningEdges(true);
+    try {
+      const cleaned = await cleanMaskEdges(layer.maskDataUrl, strength);
+      await new Promise<void>((resolve) => {
+        let settled = false;
+        const done = () => {
+          if (settled) return;
+          settled = true;
+          resolve();
+        };
+        const ready = preloadImageSync(cleaned.maskDataUrl, done);
+        if (ready) done();
+        else setTimeout(done, 3000);
+      });
+
+      liveMaskCanvasRef.current = null;
+      liveMaskLayerIdRef.current = null;
+      clearStudioCaches();
+      updateLayer<ImageLayer>(
+        layer.id,
+        {
+          maskDataUrl: cleaned.maskDataUrl,
+          maskW: cleaned.width,
+          maskH: cleaned.height,
+        },
+        true,
+      );
+      requestRedraw();
+      triggerHaptic('light');
+      showToast(
+        lang === 'bn'
+          ? 'কিনারা পরিষ্কার হয়েছে। পছন্দ না হলে আনডু চাপুন।'
+          : 'Edges cleaned. Tap Undo to revert.',
+      );
+    } catch {
+      showToast(
+        lang === 'bn' ? 'কিনারা পরিষ্কার করা যায়নি' : 'Failed to clean edges',
+        { variant: 'error' },
+      );
+    } finally {
+      setCleaningEdges(false);
+    }
+  };
+
+  const handleRunMlKitBgRemove = async (layer: ImageLayer) => {
+    if (mlkitBusyLayerId || imglyBusyLayerId) return;
+    setMlkitError(null);
+    setImglyError(null);
+    setMlkitBusyLayerId(layer.id);
+    setMlkitProgress({
+      state: 'checking',
+      progress: 5,
+      message: lang === 'bn' ? 'মডেল যাচাই করা হচ্ছে...' : 'Checking ML Kit model...',
+    });
+    setEraserBrushArmed(false);
+    try {
+      const result = await runAndroidMlKitSubjectSegment(layer.src, (p) => {
+        setMlkitProgress(p);
+      });
+      await new Promise<void>((resolve) => {
+        let settled = false;
+        const done = () => {
+          if (settled) return;
+          settled = true;
+          resolve();
+        };
+        const ready = preloadImageSync(result.maskDataUrl, done);
+        if (ready) done();
+        else setTimeout(done, 4000);
+      });
+
+      const maskImg = new Image();
+      await new Promise<void>((resolve) => {
+        maskImg.onload = () => resolve();
+        maskImg.onerror = () => resolve();
+        maskImg.src = result.maskDataUrl;
+      });
+
+      liveMaskCanvasRef.current = null;
+      liveMaskLayerIdRef.current = null;
+      clearStudioCaches();
+      updateLayer<ImageLayer>(
+        layer.id,
+        {
+          bgRemoveEnabled: false,
+          maskDataUrl: result.maskDataUrl,
+          maskW: maskImg.naturalWidth || result.width || 1024,
+          maskH: maskImg.naturalHeight || result.height || 1024,
+        },
+        true,
+      );
+      setMlkitCutoutLayerId(layer.id);
+      requestRedraw();
+      triggerHaptic('success');
+      showToast(
+        lang === 'bn'
+          ? 'ব্যাকগ্রাউন্ড রিমুভ সম্পন্ন হয়েছে ✓'
+          : 'Background removed with ML Kit ✓',
+      );
+    } catch (err) {
+      const msg =
+        err instanceof Error && err.message
+          ? err.message
+          : lang === 'bn'
+            ? 'ব্যাকগ্রাউন্ড রিমুভ সম্পন্ন হয়নি'
+            : 'Background removal failed';
+      setMlkitError(msg);
+      showToast(
+        lang === 'bn' ? 'ব্যর্থ হয়েছে — আবার চেষ্টা করুন' : 'Failed — please retry',
+        { variant: 'error' },
+      );
+    } finally {
+      setMlkitBusyLayerId(null);
+      setMlkitProgress(null);
+    }
+  };
+
+  const handleSaveTransparentPng = async (layer: ImageLayer) => {
+    if (savingCutoutPng) return;
+    setSavingCutoutPng(true);
+    try {
+      const fileName = `SheVeils-Cutout-${Date.now()}.png`;
+      if (isAndroidMlKitBgAvailable() && mlkitCutoutLayerId === layer.id) {
+        const savedName = await saveFullResTransparentPngNative(fileName, layer.maskDataUrl);
+        triggerHaptic('success');
+        showToast(
+          lang === 'bn'
+            ? `স্বচ্ছ PNG গ্যালারিতে সেভ হয়েছে (${savedName})`
+            : `Saved transparent PNG to Gallery (${savedName})`,
+        );
+        return;
+      }
+
+      // Fallback: full natural image resolution transparent PNG export
+      const srcImg = new Image();
+      if (/^https?:\/\//i.test(layer.src)) {
+        srcImg.crossOrigin = 'anonymous';
+      }
+      await new Promise<void>((resolve, reject) => {
+        srcImg.onload = () => resolve();
+        srcImg.onerror = () => reject(new Error('Failed to load original image'));
+        srcImg.src = layer.src;
+      });
+      const nw = srcImg.naturalWidth || 1000;
+      const nh = srcImg.naturalHeight || 1000;
+      const outCanvas = document.createElement('canvas');
+      outCanvas.width = nw;
+      outCanvas.height = nh;
+      const ctx = outCanvas.getContext('2d');
+      if (!ctx) throw new Error('Canvas unavailable');
+      ctx.drawImage(srcImg, 0, 0, nw, nh);
+
+      const maskUrl = layer.maskDataUrl;
+      if (maskUrl) {
+        const maskImg = new Image();
+        await new Promise<void>((resolve) => {
+          maskImg.onload = () => resolve();
+          maskImg.onerror = () => resolve();
+          maskImg.src = maskUrl;
+        });
+        if (maskImg.naturalWidth > 0) {
+          ctx.globalCompositeOperation = 'destination-in';
+          ctx.drawImage(maskImg, 0, 0, nw, nh);
+          ctx.globalCompositeOperation = 'source-over';
+        }
+      }
+
+      const dataUrl = outCanvas.toDataURL('image/png');
+      await saveOrShareDataUrl({
+        dataUrl,
+        fileName,
+        mimeType: 'image/png',
+        shareTitle: 'SheVeils Cutout',
+        preferShare: false,
+      });
+      triggerHaptic('success');
+      showToast(
+        lang === 'bn'
+          ? 'স্বচ্ছ PNG গ্যালারিতে সেভ হয়েছে'
+          : 'Saved transparent PNG to Gallery',
+      );
+    } catch {
+      showToast(
+        lang === 'bn' ? 'PNG সেভ করা যায়নি' : 'Failed to save transparent PNG',
+        { variant: 'error' },
+      );
+    } finally {
+      setSavingCutoutPng(false);
+    }
+  };
+
   const renderBgRemoveControls = (layer: ImageLayer) => {
-    const activeEngine: 'ai' | 'color' =
-      layer.bgEngine || (layer.aiMaskDataUrl ? 'ai' : 'ai');
-    const isRunningThis = bgAiBusyLayerId === layer.id;
-    const isAnyAiBusy = Boolean(bgAiBusyLayerId);
-    const hasAiMask = Boolean(layer.aiMaskDataUrl);
+    const mlkitReady = isAndroidMlKitBgAvailable();
+    const isRunningImgly = imglyBusyLayerId === layer.id;
+    const isRunningMlkit = mlkitBusyLayerId === layer.id;
+    const isAnyBusy = Boolean(imglyBusyLayerId || mlkitBusyLayerId);
+    const hasCutout = Boolean(layer.maskDataUrl || layer.bgRemoveEnabled);
 
     return (
       <div className="p-2.5 rounded-xl bg-[var(--st-elev)] border border-[var(--st-border)] space-y-2.5">
-        {/* Header + Master ON/OFF */}
+        {/* Header + Reset */}
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-1.5 min-w-0">
-            <Sparkles className="w-3.5 h-3.5 text-[#C8A355] shrink-0" />
+            <Wand2 className="w-3.5 h-3.5 text-[#C8A355] shrink-0" />
             <span className="text-[11.5px] font-semibold text-[var(--st-text)] truncate">
               {lang === 'bn' ? 'ব্যাকগ্রাউন্ড রিমুভ' : 'Background Remove'}
             </span>
           </div>
-          {layer.bgRemoveEnabled && (
+          {hasCutout && (
             <button
               type="button"
-              onClick={() =>
-                updateLayer<ImageLayer>(layer.id, { bgRemoveEnabled: false }, true)
-              }
-              className="px-2.5 py-0.5 rounded-md text-[10px] font-semibold bg-[var(--st-surface)] border border-[var(--st-border)] text-[var(--st-text-muted)] hover:text-[var(--st-text)] cursor-pointer shrink-0"
+              disabled={isAnyBusy}
+              onClick={() => {
+                setEraserBrushArmed(false);
+                liveMaskCanvasRef.current = null;
+                liveMaskLayerIdRef.current = null;
+                setMlkitCutoutLayerId((cur) => (cur === layer.id ? null : cur));
+                clearStudioCaches();
+                updateLayer<ImageLayer>(
+                  layer.id,
+                  {
+                    bgRemoveEnabled: false,
+                    maskDataUrl: null,
+                  },
+                  true,
+                );
+                triggerHaptic('light');
+              }}
+              className="px-2.5 py-1 rounded-md text-[10px] font-semibold border cursor-pointer shrink-0 transition-colors bg-[var(--st-surface)] border-[var(--st-border)] text-[var(--st-text-muted)] hover:text-[var(--st-text)] disabled:opacity-50"
             >
-              {lang === 'bn' ? 'বন্ধ করুন' : 'Turn Off'}
+              {lang === 'bn' ? 'রিসেট' : 'Reset'}
             </button>
           )}
         </div>
 
-        {/* Engine Switcher: Real AI vs Fast Color */}
-        <div className="grid grid-cols-2 gap-1.5">
+        {/* Working ISNet (@imgly/background-removal@1.7.0) Controls */}
+        <div className="space-y-2.5">
+          <div className="space-y-1">
+            <div className="flex items-center justify-between text-[10px] font-medium text-[var(--st-text-muted)]">
+              <span>{lang === 'bn' ? 'AI কোয়ালিটি ও স্পিড' : 'AI Quality & Speed'}</span>
+              <span className="text-[9.5px] opacity-80">
+                {imglyModel === 'isnet_quint8'
+                  ? lang === 'bn' ? 'সবচেয়ে দ্রুত' : 'Fastest'
+                  : imglyModel === 'isnet'
+                    ? lang === 'bn' ? 'সর্বোচ্চ ডিটেল' : 'Max Detail'
+                    : lang === 'bn' ? 'ব্যালেন্সড (সেরা)' : 'Recommended'}
+              </span>
+            </div>
+            <div className="grid grid-cols-3 gap-1 p-0.5 rounded-lg bg-[var(--st-surface)] border border-[var(--st-border)]">
+              {(
+                [
+                  { id: 'isnet_quint8', bn: 'দ্রুত', en: 'Fast' },
+                  { id: 'isnet_fp16', bn: 'ভালো', en: 'Balanced' },
+                  { id: 'isnet', bn: 'সর্বোচ্চ', en: 'Highest' },
+                ] as const
+              ).map((m) => {
+                const active = imglyModel === m.id;
+                return (
+                  <button
+                    key={m.id}
+                    type="button"
+                    disabled={isAnyBusy}
+                    onClick={() => setImglyModel(m.id)}
+                    className={`h-7 rounded-md text-[10.5px] font-semibold transition-all cursor-pointer disabled:opacity-50 ${
+                      active
+                        ? 'bg-[#166241] text-white shadow-sm'
+                        : 'text-[var(--st-text-muted)] hover:text-[var(--st-text)]'
+                    }`}
+                  >
+                    {lang === 'bn' ? m.bn : m.en}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {isRunningImgly && imglyProgress ? (
+            <div className="p-2.5 rounded-xl bg-[var(--st-surface)] border border-[#166241]/45 space-y-2 shadow-inner">
+              <div className="flex items-center justify-between gap-2 text-[11px] font-medium text-[var(--st-text)]">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-[#C8A355] shrink-0" />
+                  <span className="truncate">{imglyProgress.message}</span>
+                </div>
+                {imglyProgress.progress !== null && (
+                  <span className="text-[10.5px] font-semibold tabular-nums text-[#C8A355] shrink-0">
+                    {imglyProgress.progress}%
+                  </span>
+                )}
+              </div>
+              <div className="w-full h-2 rounded-full bg-black/20 overflow-hidden">
+                {imglyProgress.progress !== null ? (
+                  <div
+                    className="h-full rounded-full bg-gradient-to-r from-[#166241] via-[#229563] to-[#C8A355] transition-all duration-200"
+                    style={{ width: `${Math.max(4, imglyProgress.progress)}%` }}
+                  />
+                ) : (
+                  <div className="h-full w-2/3 rounded-full bg-gradient-to-r from-[#166241] via-[#C8A355] to-[#166241] animate-pulse" />
+                )}
+              </div>
+            </div>
+          ) : (
+            <button
+              type="button"
+              disabled={isAnyBusy}
+              onClick={() => void handleRunImglyBgRemove(layer)}
+              className="w-full h-9 rounded-lg bg-[#166241] hover:bg-[#1C754E] text-white font-semibold text-[11.5px] flex items-center justify-center gap-1.5 cursor-pointer shadow-sm disabled:opacity-60"
+            >
+              <Sparkles className="w-3.5 h-3.5 text-[#F3D58D]" />
+              <span>
+                {lang === 'bn'
+                  ? layer.maskDataUrl
+                    ? 'আবার AI চালান'
+                    : 'ব্যাকগ্রাউন্ড রিমুভ (AI)'
+                  : layer.maskDataUrl
+                    ? 'Re-run AI Cutout'
+                    : 'Remove Background (AI)'}
+              </span>
+            </button>
+          )}
+
+          {imglyError && (
+            <p className="text-[10.5px] text-[var(--st-danger)] leading-snug">
+              {imglyError}
+            </p>
+          )}
+
+          {mlkitReady && (
+            <div className="space-y-1.5">
+              {isRunningMlkit && mlkitProgress ? (
+                <div className="p-2 rounded-lg bg-[var(--st-surface)] border border-[#166241]/40 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2 text-[10.5px] font-medium text-[var(--st-text)]">
+                    <span className="truncate">
+                      {mlkitProgress.state === 'downloading'
+                        ? lang === 'bn'
+                          ? `ML Kit মডেল ডাউনলোড ${mlkitProgress.progress}%`
+                          : `Downloading ML Kit ${mlkitProgress.progress}%`
+                        : lang === 'bn'
+                          ? 'ML Kit কাজ করছে...'
+                          : 'Running ML Kit...'}
+                    </span>
+                    <span className="tabular-nums text-[var(--st-text-muted)]">
+                      {mlkitProgress.progress}%
+                    </span>
+                  </div>
+                  <progress max={100} value={mlkitProgress.progress} className="w-full h-1.5 accent-[#C8A355]" />
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  disabled={isAnyBusy}
+                  onClick={() => void handleRunMlKitBgRemove(layer)}
+                  className="w-full h-7 rounded-lg bg-[var(--st-surface)] hover:bg-[var(--st-elev-hover)] border border-[var(--st-border)] text-[var(--st-text-soft)] text-[10.5px] font-medium flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  <Wand2 className="w-3 h-3 text-[#C8A355]" />
+                  <span>
+                    {lang === 'bn'
+                      ? 'বিকল্প: অ্যান্ড্রয়েড নেটিভ (ML Kit)'
+                      : 'Alternative: Android Native (ML Kit)'}
+                  </span>
+                </button>
+              )}
+              {mlkitError && (
+                <p className="text-[10px] text-[var(--st-danger)] leading-snug">
+                  {mlkitError}
+                </p>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Optional Offline Fast Color Mode toggle */}
+        <div className="pt-1 border-t border-[var(--st-border)]/70">
           <button
             type="button"
-            disabled={isAnyAiBusy}
-            onClick={() => {
-              setBgAiError(null);
-              updateLayer<ImageLayer>(
-                layer.id,
-                {
-                  bgEngine: 'ai',
-                  ...(layer.aiMaskDataUrl ? { bgRemoveEnabled: true } : {}),
-                },
-                true,
-              );
-            }}
-            className={`h-8 px-2 rounded-lg text-[10.5px] font-semibold border cursor-pointer transition-colors flex items-center justify-center gap-1 ${
-              activeEngine === 'ai'
-                ? 'bg-[#166241] border-[#166241] text-white'
-                : 'bg-[var(--st-surface)] border-[var(--st-border)] text-[var(--st-text-muted)]'
-            } ${isAnyAiBusy ? 'opacity-70 cursor-not-allowed' : ''}`}
+            onClick={() => setShowColorFallback((v) => !v)}
+            className="w-full flex items-center justify-between text-[10.5px] font-medium text-[var(--st-text-muted)] hover:text-[var(--st-text)] cursor-pointer py-0.5"
           >
-            <Sparkles className="w-3 h-3 shrink-0" />
-            <span className="truncate">{lang === 'bn' ? 'AI কাটআউট' : 'AI Cutout'}</span>
-          </button>
-          <button
-            type="button"
-            disabled={isAnyAiBusy}
-            onClick={() => {
-              setBgAiError(null);
-              updateLayer<ImageLayer>(
-                layer.id,
-                {
-                  bgEngine: 'color',
-                  bgRemoveEnabled: true,
-                  bgRemoveMode: layer.bgRemoveMode || 'auto',
-                  bgDecontaminate: layer.bgDecontaminate ?? true,
-                },
-                true,
-              );
-            }}
-            className={`h-8 px-2 rounded-lg text-[10.5px] font-semibold border cursor-pointer transition-colors flex items-center justify-center gap-1 ${
-              activeEngine === 'color' && layer.bgRemoveEnabled
-                ? 'bg-[#2D70E8] border-[#2D70E8] text-white'
-                : 'bg-[var(--st-surface)] border-[var(--st-border)] text-[var(--st-text-muted)]'
-            } ${isAnyAiBusy ? 'opacity-70 cursor-not-allowed' : ''}`}
-          >
-            <Wand2 className="w-3 h-3 shrink-0" />
-            <span className="truncate">{lang === 'bn' ? 'কালার (ফাস্ট)' : 'Fast Color'}</span>
+            <span>
+              {lang === 'bn'
+                ? 'অফলাইন কালার মোড (দ্রুত)'
+                : 'Offline Color Mode (Fast)'}
+            </span>
+            {showColorFallback ? (
+              <ChevronUp className="w-3.5 h-3.5" />
+            ) : (
+              <ChevronDown className="w-3.5 h-3.5" />
+            )}
           </button>
         </div>
 
-        {/* AI Neural Cutout Controls */}
-        {activeEngine === 'ai' && (
+        {showColorFallback && !layer.bgRemoveEnabled ? (
+          <button
+            type="button"
+            onClick={() => {
+              setEraserBrushArmed(false);
+              updateLayer<ImageLayer>(
+                layer.id,
+                {
+                  bgRemoveEnabled: true,
+                  bgRemoveMode: layer.bgRemoveMode || 'auto',
+                  bgTolerance: layer.bgTolerance || 34,
+                  bgFeather: layer.bgFeather || 14,
+                  bgEdgeShrink: layer.bgEdgeShrink || 0,
+                  bgRemoveHoles: false,
+                  bgDecontaminate: true,
+                },
+                true,
+              );
+              triggerHaptic('success');
+            }}
+            className="w-full h-8 rounded-lg bg-[var(--st-surface)] hover:bg-[var(--st-elev-hover)] border border-[var(--st-border)] text-[var(--st-text)] text-[10.5px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+          >
+            <Wand2 className="w-3 h-3 text-[#C8A355]" />
+            <span>
+              {lang === 'bn' ? 'কালার মোড চালু করুন' : 'Enable Color Mode'}
+            </span>
+          </button>
+        ) : showColorFallback && layer.bgRemoveEnabled ? (
           <div className="space-y-2.5">
-            {isRunningThis && bgAiProgress ? (
-              <div className="p-2.5 rounded-lg bg-[var(--st-surface)] border border-[#166241]/40 space-y-2">
-                <div className="flex items-center gap-2 text-[11px] font-medium text-[var(--st-text)]">
-                  <Loader2 className="w-3.5 h-3.5 animate-spin text-[#C8A355] shrink-0" />
-                  <span className="truncate">
-                    {lang === 'bn' ? bgAiProgress.statusBn : bgAiProgress.statusEn}
-                  </span>
-                </div>
-                <div className="w-full h-1.5 rounded-full bg-black/25 overflow-hidden">
-                  <div
-                    className="h-full rounded-full bg-gradient-to-r from-[#166241] to-[#C8A355] transition-all duration-300"
-                    style={{ width: `${Math.max(4, bgAiProgress.progress)}%` }}
-                  />
-                </div>
-                {bgAiProgress.stage === 'downloading' && (
-                  <p className="text-[10px] text-[var(--st-text-muted)] leading-snug">
-                    {lang === 'bn'
-                      ? 'প্রথমবার AI মডেল (~44MB) সেভ হচ্ছে — এরপর দ্রুত ও অফলাইনে কাজ করবে।'
-                      : 'First-time download (~44MB), cached for fast offline reuse.'}
-                  </p>
-                )}
-              </div>
-            ) : !hasAiMask ? (
-              <div className="space-y-2">
-                <button
-                  type="button"
-                  disabled={isAnyAiBusy}
-                  onClick={() => void handleRunAiBgRemove(layer)}
-                  className="w-full h-10 rounded-lg bg-gradient-to-r from-[#166241] to-[#1D7B52] hover:from-[#1B754E] hover:to-[#228D5F] text-white font-semibold text-[11.5px] flex items-center justify-center gap-1.5 cursor-pointer shadow-sm disabled:opacity-60"
-                >
-                  <Sparkles className="w-4 h-4 text-[#F3D58D]" />
-                  <span>
-                    {lang === 'bn'
-                      ? 'AI দিয়ে ব্যাকগ্রাউন্ড সরান'
-                      : 'Remove Background with AI'}
-                  </span>
-                </button>
-                <p className="text-[10px] text-[var(--st-text-muted)] leading-relaxed">
-                  {lang === 'bn'
-                    ? 'ছবি বিশ্লেষণ করে আবায়া, নিকাব, হিজাব ও যেকোনো প্রোডাক্টকে জটিল ব্যাকগ্রাউন্ড থেকে নিখুঁতভাবে আলাদা করবে।'
-                    : 'Neural subject detection isolates garments & products cleanly from complex backgrounds.'}
-                </p>
-              </div>
-            ) : (
-              <div className="space-y-2.5">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="inline-flex items-center gap-1 text-[10.5px] font-semibold text-emerald-400">
-                    <CheckCircle2 className="w-3.5 h-3.5" />
-                    {layer.bgRemoveEnabled
-                      ? lang === 'bn'
-                        ? 'AI কাটআউট সক্রিয়'
-                        : 'AI Cutout Active'
-                      : lang === 'bn'
-                        ? 'AI মাস্ক প্রস্তুত (বন্ধ)'
-                        : 'AI Mask Ready (Off)'}
-                  </span>
-                  <div className="flex items-center gap-1">
-                    {!layer.bgRemoveEnabled && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          updateLayer<ImageLayer>(
-                            layer.id,
-                            { bgRemoveEnabled: true, bgEngine: 'ai' },
-                            true,
-                          )
-                        }
-                        className="h-6 px-2 rounded bg-[#166241] text-white text-[10px] font-semibold cursor-pointer"
-                      >
-                        {lang === 'bn' ? 'চালু' : 'On'}
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      disabled={isAnyAiBusy}
-                      onClick={() => void handleRunAiBgRemove(layer)}
-                      className="h-6 px-2 rounded bg-[var(--st-surface)] border border-[var(--st-border)] text-[var(--st-text-soft)] text-[10px] font-medium cursor-pointer"
-                    >
-                      {lang === 'bn' ? 'আবার AI' : 'Re-run'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        updateLayer<ImageLayer>(
-                          layer.id,
-                          {
-                            aiMaskDataUrl: null,
-                            bgRemoveEnabled: false,
-                            bgMaskShift: 0,
-                          },
-                          true,
-                        )
-                      }
-                      className="h-6 px-2 rounded bg-[var(--st-surface)] border border-[var(--st-border)] text-[var(--st-text-muted)] hover:text-red-400 text-[10px] font-medium cursor-pointer"
-                    >
-                      {lang === 'bn' ? 'রিসেট' : 'Clear'}
-                    </button>
-                  </div>
-                </div>
-
-                {layer.bgRemoveEnabled && (
-                  <>
-                    <StudioSlider
-                      label={lang === 'bn' ? 'ধার টাইট (−) / ঢিলে (+)' : 'Edge Tight / Expand'}
-                      value={layer.bgMaskShift || 0}
-                      min={-35}
-                      max={35}
-                      onChange={(v) =>
-                        updateLayer<ImageLayer>(layer.id, { bgMaskShift: v })
-                      }
-                    />
-                    <StudioSlider
-                      label={lang === 'bn' ? 'এজ সফটনেস' : 'Feather'}
-                      value={layer.bgFeather}
-                      min={0}
-                      max={40}
-                      onChange={(v) =>
-                        updateLayer<ImageLayer>(layer.id, { bgFeather: v })
-                      }
-                    />
-                    <button
-                      type="button"
-                      onClick={() =>
-                        updateLayer<ImageLayer>(
-                          layer.id,
-                          { bgDecontaminate: !(layer.bgDecontaminate ?? true) },
-                          true,
-                        )
-                      }
-                      className={`w-full h-8 px-2 rounded-lg text-[10.5px] font-medium border cursor-pointer transition-colors ${
-                        (layer.bgDecontaminate ?? true)
-                          ? 'bg-[#166241]/20 border-[#166241] text-emerald-400'
-                          : 'bg-[var(--st-surface)] border-[var(--st-border)] text-[var(--st-text-muted)]'
-                      }`}
-                    >
-                      {lang === 'bn'
-                        ? (layer.bgDecontaminate ?? true)
-                          ? 'হ্যালো / এজ ক্লিন চালু ✓'
-                          : 'হ্যালো / এজ ক্লিন বন্ধ'
-                        : 'Halo / Fringe Decontamination'}
-                    </button>
-                  </>
-                )}
-              </div>
-            )}
-
-            {bgAiError && (
-              <div className="p-2.5 rounded-lg bg-[#B84242]/18 border border-[#B84242]/40 space-y-2">
-                <p className="text-[10.5px] text-[var(--st-danger)] leading-snug">{bgAiError}</p>
-                <div className="flex items-center gap-1.5 flex-wrap">
-                  <button
-                    type="button"
-                    disabled={isAnyAiBusy}
-                    onClick={() => void handleRunAiBgRemove(layer)}
-                    className="h-7 px-2.5 rounded bg-[#166241] hover:bg-[#1C754E] text-white text-[10px] font-semibold cursor-pointer disabled:opacity-60"
-                  >
-                    {lang === 'bn' ? 'আবার চেষ্টা করুন' : 'Retry AI'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setBgAiError(null);
-                      updateLayer<ImageLayer>(
-                        layer.id,
-                        {
-                          bgEngine: 'color',
-                          bgRemoveEnabled: true,
-                          bgRemoveMode: layer.bgRemoveMode || 'auto',
-                          bgDecontaminate: true,
-                        },
-                        true,
-                      );
-                    }}
-                    className="h-7 px-2.5 rounded bg-[#2D70E8] hover:bg-[#1D57C2] text-white text-[10px] font-semibold cursor-pointer"
-                  >
-                    {lang === 'bn' ? 'কালার রিমুভ চালু করুন' : 'Use Fast Color Mode'}
-                  </button>
-                </div>
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* Fast Color / Solid-Backdrop Removal Controls */}
-        {activeEngine === 'color' && layer.bgRemoveEnabled && (
-          <div className="space-y-2">
             <div className="grid grid-cols-4 gap-1">
               {(
                 [
@@ -1397,30 +1611,51 @@ export const PhotoStudioPage: React.FC = () => {
                 );
               })}
             </div>
+
             {(layer.bgRemoveMode || 'auto') === 'custom' && (
-              <label className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-[var(--st-surface)] border border-[var(--st-border)] text-[10.5px] text-[var(--st-text-soft)]">
-                <span>{lang === 'bn' ? 'ব্যাকগ্রাউন্ডের রঙ:' : 'Backdrop color:'}</span>
-                <div className="flex items-center gap-2">
-                  <span className="font-mono text-[10px] uppercase text-[var(--st-text-muted)]">
-                    {layer.bgTargetColor || '#ffffff'}
-                  </span>
-                  <input
-                    type="color"
-                    value={layer.bgTargetColor || '#ffffff'}
-                    onChange={(e) =>
-                      updateLayer<ImageLayer>(layer.id, {
-                        bgTargetColor: e.target.value,
-                      })
-                    }
-                    className="w-6 h-6 rounded border-0 bg-transparent cursor-pointer p-0"
-                  />
+              <div className="space-y-1.5 px-2 py-2 rounded-lg bg-[var(--st-surface)] border border-[var(--st-border)]">
+                <div className="flex items-center justify-between gap-2 text-[10.5px] text-[var(--st-text-soft)]">
+                  <span>{lang === 'bn' ? 'ব্যাকগ্রাউন্ডের রঙ:' : 'Backdrop color:'}</span>
+                  <div className="flex items-center gap-1.5">
+                    {['#FFFFFF', '#F5EFE0', '#E5E7EB', '#111214'].map((hex) => (
+                      <button
+                        key={hex}
+                        type="button"
+                        title={hex}
+                        onClick={() =>
+                          updateLayer<ImageLayer>(
+                            layer.id,
+                            { bgTargetColor: hex },
+                            true,
+                          )
+                        }
+                        style={{ backgroundColor: hex }}
+                        className={`w-5 h-5 rounded border cursor-pointer ${
+                          (layer.bgTargetColor || '#ffffff').toLowerCase() === hex.toLowerCase()
+                            ? 'border-[#C8A355] ring-1 ring-[#C8A355]'
+                            : 'border-white/25'
+                        }`}
+                      />
+                    ))}
+                    <input
+                      type="color"
+                      value={layer.bgTargetColor || '#ffffff'}
+                      onChange={(e) =>
+                        updateLayer<ImageLayer>(layer.id, {
+                          bgTargetColor: e.target.value,
+                        })
+                      }
+                      className="w-6 h-5 rounded border-0 bg-transparent cursor-pointer p-0"
+                    />
+                  </div>
                 </div>
-              </label>
+              </div>
             )}
+
             <StudioSlider
               label={lang === 'bn' ? 'সেনসিটিভিটি' : 'Tolerance'}
               value={layer.bgTolerance}
-              min={10}
+              min={8}
               max={95}
               onChange={(v) => updateLayer<ImageLayer>(layer.id, { bgTolerance: v })}
             />
@@ -1431,6 +1666,15 @@ export const PhotoStudioPage: React.FC = () => {
               max={45}
               onChange={(v) => updateLayer<ImageLayer>(layer.id, { bgFeather: v })}
             />
+            <StudioSlider
+              label={lang === 'bn' ? 'ধার ছাঁটাই (হ্যালো দূর)' : 'Edge Trim'}
+              value={layer.bgEdgeShrink || 0}
+              min={0}
+              max={4}
+              suffix="px"
+              onChange={(v) => updateLayer<ImageLayer>(layer.id, { bgEdgeShrink: v })}
+            />
+
             <div className="grid grid-cols-2 gap-1.5">
               <button
                 type="button"
@@ -1443,11 +1687,17 @@ export const PhotoStudioPage: React.FC = () => {
                 }
                 className={`h-8 px-2 rounded-lg text-[10.5px] font-medium border cursor-pointer transition-colors ${
                   layer.bgRemoveHoles
-                    ? 'bg-[#166241]/20 border-[#166241] text-emerald-400'
-                    : 'bg-[var(--st-surface)] border-[var(--st-border)] text-[var(--st-text-muted)]'
+                    ? 'bg-[#C8A355]/20 border-[#C8A355] text-[#F3D58D]'
+                    : 'bg-[#166241]/20 border-[#166241] text-emerald-400'
                 }`}
               >
-                {lang === 'bn' ? 'ভিতরের ফাঁকা মুছুন' : 'Inner Holes'}
+                {lang === 'bn'
+                  ? layer.bgRemoveHoles
+                    ? 'ফাঁকা অংশ কাটছে'
+                    : 'ভিতর সুরক্ষিত ✓'
+                  : layer.bgRemoveHoles
+                    ? 'Inner Holes On'
+                    : 'Interior Safe ✓'}
               </button>
               <button
                 type="button"
@@ -1468,38 +1718,474 @@ export const PhotoStudioPage: React.FC = () => {
               </button>
             </div>
           </div>
-        )}
+        ) : null}
 
-        {/* Quick Cutout Edge Inspection Strip */}
-        {layer.bgRemoveEnabled && (
-          <div className="pt-2 border-t border-[var(--st-border)] flex items-center justify-between gap-2">
-            <span className="text-[10px] text-[var(--st-text-muted)] whitespace-nowrap">
-              {lang === 'bn' ? 'কাটআউট যাচাই:' : 'Check edge:'}
-            </span>
-            <div className="flex items-center gap-1">
-              {(
-                [
-                  { id: 'transparent', bn: 'স্বচ্ছ', en: 'PNG' },
-                  { id: 'pure-white', bn: 'সাদা', en: 'White' },
-                  { id: 'pure-black', bn: 'কালো', en: 'Black' },
-                ] as const
-              ).map((p) => (
-                <button
-                  key={p.id}
-                  type="button"
-                  onClick={() => handleQuickCanvasBgCheck(p.id)}
-                  className={`h-6 px-2 rounded text-[9.5px] font-medium border cursor-pointer ${
-                    doc.bgPresetId === p.id
-                      ? 'bg-[#C8A355] border-[#C8A355] text-[#141619]'
-                      : 'bg-[var(--st-surface)] border-[var(--st-border)] text-[var(--st-text-muted)]'
-                  }`}
-                >
-                  {lang === 'bn' ? p.bn : p.en}
-                </button>
-              ))}
+        {/* Clean Edges (3 levels) + Hold-to-Compare + Cutout Edge Inspection Strip + Transparent PNG Save */}
+        {hasCutout && (
+          <div className="pt-2 border-t border-[var(--st-border)] space-y-2">
+            <div className="space-y-1">
+              <div className="flex items-center justify-between text-[10px] text-[var(--st-text-muted)]">
+                <span className="flex items-center gap-1 font-medium">
+                  <Sparkles className="w-3 h-3 text-[#C8A355]" />
+                  {lang === 'bn' ? 'কিনারা পরিষ্কার (হ্যালো দূর)' : 'Clean Edges (Remove Halo)'}
+                </span>
+                {cleaningEdges && <Loader2 className="w-3 h-3 animate-spin text-[#C8A355]" />}
+              </div>
+              <div className="grid grid-cols-3 gap-1">
+                {(
+                  [
+                    { id: 'soft', bn: 'হালকা', en: 'Soft' },
+                    { id: 'medium', bn: 'মাঝারি', en: 'Medium' },
+                    { id: 'tight', bn: 'টাইট', en: 'Tight' },
+                  ] as const
+                ).map((lvl) => (
+                  <button
+                    key={lvl.id}
+                    type="button"
+                    disabled={!layer.maskDataUrl || cleaningEdges || isAnyBusy}
+                    onClick={() => void handleCleanMaskEdges(layer, lvl.id)}
+                    className="h-7 rounded-md bg-[var(--st-surface)] hover:bg-[var(--st-elev-hover)] border border-[var(--st-border)] text-[var(--st-text)] text-[10px] font-medium cursor-pointer disabled:opacity-45"
+                  >
+                    {lang === 'bn' ? lvl.bn : lvl.en}
+                  </button>
+                ))}
+              </div>
             </div>
+            <button
+              type="button"
+              onPointerDown={() => setCompareOriginal(true)}
+              onPointerUp={() => setCompareOriginal(false)}
+              onPointerLeave={() => setCompareOriginal(false)}
+              onPointerCancel={() => setCompareOriginal(false)}
+              className={`w-full h-8 px-2 rounded-lg border text-[10.5px] font-medium flex items-center justify-center gap-1.5 cursor-pointer select-none touch-none ${
+                compareOriginal
+                  ? 'bg-[#C8A355] border-[#C8A355] text-[#141619]'
+                  : 'bg-[var(--st-surface)] hover:bg-[var(--st-elev-hover)] border-[var(--st-border)] text-[var(--st-text)]'
+              }`}
+            >
+              <Eye className="w-3.5 h-3.5" />
+              <span>
+                {lang === 'bn' ? 'আসল দেখুন (চেপে ধরুন)' : 'Hold to See Original'}
+              </span>
+            </button>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[10px] text-[var(--st-text-muted)] whitespace-nowrap">
+                {lang === 'bn' ? 'কাটআউট যাচাই:' : 'Check edge:'}
+              </span>
+              <div className="flex items-center gap-1">
+                {(
+                  [
+                    { id: 'transparent', bn: 'স্বচ্ছ', en: 'PNG' },
+                    { id: 'pure-white', bn: 'সাদা', en: 'White' },
+                    { id: 'pure-black', bn: 'কালো', en: 'Black' },
+                  ] as const
+                ).map((p) => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => handleQuickCanvasBgCheck(p.id)}
+                    className={`h-6 px-2 rounded text-[9.5px] font-medium border cursor-pointer ${
+                      doc.bgPresetId === p.id
+                        ? 'bg-[#C8A355] border-[#C8A355] text-[#141619]'
+                        : 'bg-[var(--st-surface)] border-[var(--st-border)] text-[var(--st-text-muted)]'
+                    }`}
+                  >
+                    {lang === 'bn' ? p.bn : p.en}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <button
+              type="button"
+              disabled={savingCutoutPng}
+              onClick={() => void handleSaveTransparentPng(layer)}
+              className="w-full h-8 rounded-lg bg-[var(--st-surface)] hover:bg-[var(--st-elev-hover)] border border-[#166241]/50 text-emerald-400 text-[10.5px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
+            >
+              {savingCutoutPng ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Download className="w-3.5 h-3.5" />
+              )}
+              <span>
+                {lang === 'bn'
+                  ? 'স্বচ্ছ PNG গ্যালারিতে সেভ'
+                  : 'Save Transparent PNG to Gallery'}
+              </span>
+            </button>
           </div>
         )}
+      </div>
+    );
+  };
+
+  const renderShapeColorControls = (layer: ShapeLayer) => {
+    const fillHex = toSafeHexColor(layer.fillColor, '#166241');
+    const strokeHex = toSafeHexColor(layer.strokeColor, '#C8A355');
+    const isTransparentFill = layer.fillColor === 'transparent';
+
+    return (
+      <div className="p-2.5 rounded-xl bg-[var(--st-elev)] border border-[var(--st-border)] space-y-3">
+        <div className="flex items-center justify-between">
+          <span className="text-[11.5px] font-semibold text-[var(--st-text)] flex items-center gap-1.5">
+            <Palette className="w-3.5 h-3.5 text-[#C8A355]" />
+            {lang === 'bn' ? 'শেপের রঙ ও স্টাইল' : 'Shape Color & Style'}
+          </span>
+          {!isTransparentFill && (
+            <button
+              type="button"
+              onClick={() => updateLayer<ShapeLayer>(layer.id, { fillColor: 'transparent' }, true)}
+              className="text-[10px] font-medium text-[var(--st-text-muted)] hover:text-[#C8A355] cursor-pointer"
+            >
+              {lang === 'bn' ? 'ভিতর স্বচ্ছ' : 'No Fill'}
+            </button>
+          )}
+        </div>
+
+        {/* Fill swatches */}
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between text-[10px] text-[var(--st-text-muted)]">
+            <span>{lang === 'bn' ? 'ভিতরের রঙ (Fill)' : 'Fill Color'}</span>
+            <span className="font-mono uppercase">
+              {isTransparentFill ? (lang === 'bn' ? 'স্বচ্ছ' : 'NONE') : fillHex}
+            </span>
+          </div>
+          <div className="grid grid-cols-6 gap-1.5">
+            {QUICK_COLOR_SWATCHES.map((sw) => {
+              const active =
+                !isTransparentFill && fillHex.toLowerCase() === sw.hex.toLowerCase();
+              return (
+                <button
+                  key={sw.hex}
+                  type="button"
+                  title={sw.name}
+                  onClick={() => updateLayer<ShapeLayer>(layer.id, { fillColor: sw.hex }, true)}
+                  style={{ backgroundColor: sw.hex }}
+                  className={`h-7 rounded-md border cursor-pointer transition-transform active:scale-95 ${
+                    active
+                      ? 'border-[#C8A355] ring-2 ring-[#C8A355]/75'
+                      : 'border-white/25'
+                  }`}
+                />
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Custom Fill & Stroke Pickers */}
+        <div className="grid grid-cols-2 gap-2">
+          <label className="flex items-center justify-between bg-[var(--st-surface)] border border-[var(--st-border)] px-2.5 py-1.5 rounded-lg cursor-pointer">
+            <span className="text-[10.5px] text-[var(--st-text-soft)]">
+              {lang === 'bn' ? 'কাস্টম ফিল' : 'Fill Picker'}
+            </span>
+            <input
+              type="color"
+              value={fillHex}
+              onChange={(e) =>
+                updateLayer<ShapeLayer>(layer.id, { fillColor: e.target.value })
+              }
+              className="w-6 h-5 bg-transparent cursor-pointer border-0 p-0"
+            />
+          </label>
+          <label className="flex items-center justify-between bg-[var(--st-surface)] border border-[var(--st-border)] px-2.5 py-1.5 rounded-lg cursor-pointer">
+            <span className="text-[10.5px] text-[var(--st-text-soft)]">
+              {lang === 'bn' ? 'বর্ডার রঙ' : 'Stroke'}
+            </span>
+            <input
+              type="color"
+              value={strokeHex}
+              onChange={(e) =>
+                updateLayer<ShapeLayer>(layer.id, {
+                  strokeColor: e.target.value,
+                  strokeWidth: layer.strokeWidth > 0 ? layer.strokeWidth : 2,
+                })
+              }
+              className="w-6 h-5 bg-transparent cursor-pointer border-0 p-0"
+            />
+          </label>
+        </div>
+
+        {/* Quick Stroke swatches */}
+        <div className="grid grid-cols-6 gap-1.5">
+          {QUICK_COLOR_SWATCHES.slice(0, 6).map((sw) => {
+            const active = strokeHex.toLowerCase() === sw.hex.toLowerCase();
+            return (
+              <button
+                key={`st-${sw.hex}`}
+                type="button"
+                title={`Stroke ${sw.name}`}
+                onClick={() =>
+                  updateLayer<ShapeLayer>(
+                    layer.id,
+                    {
+                      strokeColor: sw.hex,
+                      strokeWidth: layer.strokeWidth > 0 ? layer.strokeWidth : 2,
+                    },
+                    true,
+                  )
+                }
+                style={{ backgroundColor: sw.hex }}
+                className={`h-5 rounded-md border cursor-pointer ${
+                  active ? 'border-[#C8A355] ring-2 ring-[#C8A355]/75' : 'border-white/25'
+                }`}
+              />
+            );
+          })}
+        </div>
+
+        <StudioSlider
+          label={lang === 'bn' ? 'বর্ডার পুরুত্ব' : 'Stroke Width'}
+          value={layer.strokeWidth}
+          min={0}
+          max={20}
+          suffix="px"
+          onChange={(v) => updateLayer<ShapeLayer>(layer.id, { strokeWidth: v })}
+        />
+        <StudioSlider
+          label={lang === 'bn' ? 'কর্নার রাউন্ড' : 'Corner Radius'}
+          value={layer.cornerRadius}
+          min={0}
+          max={120}
+          suffix="px"
+          onChange={(v) => updateLayer<ShapeLayer>(layer.id, { cornerRadius: v })}
+        />
+        <button
+          type="button"
+          onClick={() =>
+            updateLayer<ShapeLayer>(layer.id, { shadowEnabled: !layer.shadowEnabled }, true)
+          }
+          className={`w-full h-8 rounded-lg text-[10.5px] font-medium border cursor-pointer transition-colors ${
+            layer.shadowEnabled
+              ? 'bg-[#166241]/20 border-[#166241] text-emerald-400'
+              : 'bg-[var(--st-surface)] border-[var(--st-border)] text-[var(--st-text-muted)]'
+          }`}
+        >
+          {lang === 'bn'
+            ? layer.shadowEnabled
+              ? 'ড্রপ শ্যাডো চালু ✓'
+              : 'ড্রপ শ্যাডো যোগ করুন'
+            : layer.shadowEnabled
+              ? 'Drop Shadow On ✓'
+              : 'Add Drop Shadow'}
+        </button>
+      </div>
+    );
+  };
+
+  const renderLogoColorControls = (layer: LogoLayer) => {
+    const safeTintHex = toSafeHexColor(layer.tintColor, '#C8A355');
+    return (
+      <div className="p-2.5 rounded-xl bg-[var(--st-elev)] border border-[var(--st-border)] space-y-3">
+        <div className="flex items-center justify-between">
+          <span className="text-[11.5px] font-semibold text-[var(--st-text)] flex items-center gap-1.5">
+            <Palette className="w-3.5 h-3.5 text-[#C8A355]" />
+            {lang === 'bn' ? 'লোগোর রঙ (PNG/JPG)' : 'Logo Color (PNG/JPG)'}
+          </span>
+          {layer.tintColor && (
+            <button
+              type="button"
+              onClick={() =>
+                updateLayer<LogoLayer>(
+                  layer.id,
+                  { tintColor: null, tintGradientEnd: null },
+                  true,
+                )
+              }
+              className="text-[10px] font-medium text-[#C8A355] hover:underline cursor-pointer"
+            >
+              {lang === 'bn' ? 'অরিজিনাল' : 'Reset'}
+            </button>
+          )}
+        </div>
+
+        <div className="grid grid-cols-6 gap-1.5">
+          <button
+            type="button"
+            onClick={() =>
+              updateLayer<LogoLayer>(
+                layer.id,
+                { tintColor: null, tintGradientEnd: null },
+                true,
+              )
+            }
+            title={lang === 'bn' ? 'অরিজিনাল রঙ' : 'Original'}
+            className={`h-7 rounded-md border flex items-center justify-center text-[9px] font-semibold cursor-pointer ${
+              !layer.tintColor
+                ? 'border-[#C8A355] ring-1 ring-[#C8A355] bg-[var(--st-surface)] text-[var(--st-text)]'
+                : 'border-[var(--st-border)] bg-[var(--st-surface)] text-[var(--st-text-muted)]'
+            }`}
+          >
+            {lang === 'bn' ? 'মূল' : 'Ori'}
+          </button>
+          {QUICK_COLOR_SWATCHES.slice(0, 11).map((sw) => {
+            const active =
+              layer.tintColor?.toLowerCase() === sw.hex.toLowerCase() &&
+              !layer.tintGradientEnd;
+            return (
+              <button
+                key={sw.hex}
+                type="button"
+                title={sw.name}
+                onClick={() =>
+                  updateLayer<LogoLayer>(
+                    layer.id,
+                    { tintColor: sw.hex, tintGradientEnd: null },
+                    true,
+                  )
+                }
+                style={{ backgroundColor: sw.hex }}
+                className={`h-7 rounded-md border cursor-pointer transition-transform active:scale-95 ${
+                  active
+                    ? 'border-[#C8A355] ring-2 ring-[#C8A355]/70'
+                    : 'border-white/25'
+                }`}
+              />
+            );
+          })}
+        </div>
+
+        <label className="flex items-center justify-between bg-[var(--st-surface)] border border-[var(--st-border)] px-2.5 py-1.5 rounded-lg cursor-pointer">
+          <span className="text-[11px] text-[var(--st-text-soft)]">
+            {lang === 'bn' ? 'কাস্টম রঙ বাছুন' : 'Custom Color'}
+          </span>
+          <div className="flex items-center gap-2">
+            <span className="text-[10px] font-mono text-[var(--st-text-soft)]">
+              {safeTintHex.toUpperCase()}
+            </span>
+            <input
+              type="color"
+              value={safeTintHex}
+              onChange={(e) =>
+                updateLayer<LogoLayer>(layer.id, {
+                  tintColor: e.target.value,
+                  tintGradientEnd: null,
+                })
+              }
+              className="w-6 h-5 bg-transparent cursor-pointer border-0 p-0"
+            />
+          </div>
+        </label>
+
+        <div className="space-y-1.5">
+          <span className="text-[10.5px] font-medium text-[var(--st-text-muted)]">
+            {lang === 'bn' ? 'মেটালিক ফয়েল গ্রেডিয়েন্ট' : 'Metallic Foil Gradients'}
+          </span>
+          <div className="grid grid-cols-2 gap-1.5">
+            {[
+              { id: 'gold', label: lang === 'bn' ? 'গোল্ড ফয়েল' : 'Gold Foil', start: '#9F7428', end: '#F6E29B' },
+              { id: 'rose', label: lang === 'bn' ? 'রোজ গোল্ড' : 'Rose Gold', start: '#A55E58', end: '#F5D0C5' },
+              { id: 'silver', label: lang === 'bn' ? 'সিলভার ফয়েল' : 'Silver Foil', start: '#64748B', end: '#F1F5F9' },
+              { id: 'emerald', label: lang === 'bn' ? 'এমেরাল্ড গোল্ড' : 'Emerald Gold', start: '#0D4A31', end: '#D4B166' },
+            ].map((g) => {
+              const active =
+                layer.tintColor === g.start && layer.tintGradientEnd === g.end;
+              return (
+                <button
+                  key={g.id}
+                  type="button"
+                  onClick={() =>
+                    updateLayer<LogoLayer>(
+                      layer.id,
+                      { tintColor: g.start, tintGradientEnd: g.end },
+                      true,
+                    )
+                  }
+                  style={{
+                    backgroundImage: `linear-gradient(135deg, ${g.start} 0%, ${g.end} 55%, ${g.start} 100%)`,
+                  }}
+                  className={`h-8 rounded-lg text-[10.5px] font-semibold border cursor-pointer shadow-sm ${
+                    g.id === 'emerald' ? 'text-white' : 'text-[#141619]'
+                  } ${
+                    active ? 'border-white ring-2 ring-[#C8A355]' : 'border-white/20'
+                  }`}
+                >
+                  {g.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="space-y-2 pt-2 border-t border-[var(--st-border)]">
+          <button
+            type="button"
+            onClick={() =>
+              updateLayer<LogoLayer>(
+                layer.id,
+                {
+                  shadowEnabled: !layer.shadowEnabled,
+                  shadowColor: layer.shadowColor || 'rgba(0,0,0,0.45)',
+                  shadowBlur: layer.shadowBlur ?? 10,
+                },
+                true,
+              )
+            }
+            className={`w-full h-8 px-2.5 rounded-lg text-[11px] font-medium border cursor-pointer transition-colors ${
+              layer.shadowEnabled
+                ? 'bg-[#166241]/20 border-[#166241] text-emerald-400'
+                : 'bg-[var(--st-surface)] border-[var(--st-border)] text-[var(--st-text-muted)]'
+            }`}
+          >
+            {lang === 'bn'
+              ? layer.shadowEnabled
+                ? 'ড্রপ শ্যাডো চালু ✓'
+                : 'ড্রপ শ্যাডো যোগ করুন'
+              : layer.shadowEnabled
+                ? 'Drop Shadow On ✓'
+                : 'Add Drop Shadow'}
+          </button>
+          {layer.shadowEnabled && (
+            <StudioSlider
+              label={lang === 'bn' ? 'শ্যাডো সফটনেস' : 'Shadow Blur'}
+              value={layer.shadowBlur ?? 10}
+              min={0}
+              max={30}
+              suffix="px"
+              onChange={(v) => updateLayer<LogoLayer>(layer.id, { shadowBlur: v })}
+            />
+          )}
+        </div>
+
+        <div className="space-y-1.5 pt-2 border-t border-[var(--st-border)]">
+          <span className="text-[10.5px] font-medium text-[var(--st-text-muted)]">
+            {lang === 'bn' ? 'লোগো বদলান' : 'Swap Logo'}
+          </span>
+          <div className="grid grid-cols-3 gap-1.5">
+            <button
+              type="button"
+              onClick={() =>
+                updateLayer<LogoLayer>(
+                  layer.id,
+                  { variant: 'dark', src: '/assets/catalog/sheveils-logo-dark.png' },
+                  true,
+                )
+              }
+              className="h-8 rounded-lg bg-[#F8F4EA] text-[#141619] border border-white/15 text-[10px] font-semibold cursor-pointer"
+            >
+              {lang === 'bn' ? 'ডার্ক' : 'Dark'}
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                updateLayer<LogoLayer>(
+                  layer.id,
+                  { variant: 'light', src: '/assets/catalog/sheveils-logo-light.png' },
+                  true,
+                )
+              }
+              className="h-8 rounded-lg bg-[#0D3F2A] text-white border border-white/15 text-[10px] font-semibold cursor-pointer"
+            >
+              {lang === 'bn' ? 'লাইট' : 'Light'}
+            </button>
+            <button
+              type="button"
+              onClick={() => customLogoInputRef.current?.click()}
+              className="h-8 rounded-lg bg-[var(--st-surface)] text-[var(--st-text)] border border-[var(--st-border)] text-[10px] font-medium flex items-center justify-center gap-1 cursor-pointer"
+            >
+              <Upload className="w-3 h-3" />
+              <span>PNG</span>
+            </button>
+          </div>
+        </div>
       </div>
     );
   };
@@ -2850,7 +3536,7 @@ export const PhotoStudioPage: React.FC = () => {
               </button>
             </div>
           ) : isEraserActive ? (
-            <div className="mt-1 px-3 py-1.5 rounded-lg bg-[var(--st-surface)]/95 border border-red-400/50 text-[11px] flex items-center gap-2.5 shadow-lg z-20">
+            <div className="mt-1 px-2.5 py-1.5 rounded-lg bg-[var(--st-surface)]/95 border border-red-400/50 text-[11px] flex items-center gap-1.5 shadow-lg z-20 max-w-full overflow-x-auto no-scrollbar">
               {brushMode === 'erase' ? (
                 <Eraser className="w-3.5 h-3.5 text-red-400 shrink-0" />
               ) : (
@@ -2859,12 +3545,29 @@ export const PhotoStudioPage: React.FC = () => {
               <span className="text-[var(--st-text)] whitespace-nowrap">
                 {brushMode === 'erase'
                   ? lang === 'bn'
-                    ? "মুছার ব্রাশ চালু — শেষ করতে 'হয়েছে' চাপুন"
-                    : "Erase brush on — tap 'Done' to move"
+                    ? 'মুছার ব্রাশ'
+                    : 'Erase'
                   : lang === 'bn'
-                    ? "ফিরিয়ে আনার ব্রাশ চালু — শেষ করতে 'হয়েছে' চাপুন"
-                    : "Restore brush on — tap 'Done' to move"}
+                    ? 'রিস্টোর ব্রাশ'
+                    : 'Restore'}
               </span>
+              <button
+                type="button"
+                onClick={handleCycleZoom}
+                className="h-6 px-2 rounded-md bg-[var(--st-elev)] hover:bg-[var(--st-elev-hover)] border border-[var(--st-border)] text-[var(--st-text)] text-[10px] font-medium cursor-pointer whitespace-nowrap tabular-nums"
+              >
+                {`${Math.round(viewZoom * 100)}%`}
+              </button>
+              <button
+                type="button"
+                onClick={handleUndo}
+                disabled={historyRef.current.length === 0}
+                title={lang === 'bn' ? 'আনডু' : 'Undo'}
+                className="h-6 px-2 rounded-md bg-[var(--st-elev)] hover:bg-[var(--st-elev-hover)] border border-[var(--st-border)] text-[var(--st-text)] text-[10px] font-medium cursor-pointer disabled:opacity-40 whitespace-nowrap flex items-center gap-1"
+              >
+                <Undo2 className="w-3 h-3" />
+                <span>{lang === 'bn' ? 'আনডু' : 'Undo'}</span>
+              </button>
               <button
                 type="button"
                 onClick={() => setEraserBrushArmed(false)}
@@ -2901,8 +3604,8 @@ export const PhotoStudioPage: React.FC = () => {
                             : 'bg-[#166241] hover:bg-[#1C754E] text-white'
                         }`}
                       >
-                        <Sparkles className="w-3.5 h-3.5" />
-                        <span>{lang === 'bn' ? 'AI BG রিমুভ' : 'AI BG Remove'}</span>
+                        <Wand2 className="w-3.5 h-3.5" />
+                        <span>{lang === 'bn' ? 'BG রিমুভ' : 'BG Remove'}</span>
                       </button>
                     </>
                   )}
@@ -2924,6 +3627,48 @@ export const PhotoStudioPage: React.FC = () => {
                     >
                       <Pencil className="w-3 h-3" />
                       <span>{lang === 'bn' ? 'দাম বদলান' : 'Edit Price'}</span>
+                    </button>
+                  )}
+                  {selectedLayer.type === 'logo' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveTab('position');
+                        setMobileInspectorCollapsed(false);
+                        setSheetOpen(true);
+                      }}
+                      className="h-7 px-2.5 rounded-lg bg-[#C8A355] hover:bg-[#D4B166] text-[#141619] text-[11px] font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      <Palette className="w-3.5 h-3.5" />
+                      <span>{lang === 'bn' ? 'লোগোর রঙ' : 'Logo Color'}</span>
+                    </button>
+                  )}
+                  {selectedLayer.type === 'shape' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveTab('position');
+                        setMobileInspectorCollapsed(false);
+                        setSheetOpen(true);
+                      }}
+                      className="h-7 px-2.5 rounded-lg bg-[#C8A355] hover:bg-[#D4B166] text-[#141619] text-[11px] font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      <Palette className="w-3.5 h-3.5" />
+                      <span>{lang === 'bn' ? 'শেপের রঙ' : 'Shape Color'}</span>
+                    </button>
+                  )}
+                  {selectedLayer.type === 'sticker' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveTab('stickers');
+                        setMobileInspectorCollapsed(false);
+                        setSheetOpen(true);
+                      }}
+                      className="h-7 px-2.5 rounded-lg bg-[#C8A355] hover:bg-[#D4B166] text-[#141619] text-[11px] font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      <Palette className="w-3.5 h-3.5" />
+                      <span>{lang === 'bn' ? 'স্টিকারের রঙ' : 'Color'}</span>
                     </button>
                   )}
                   <button
@@ -4371,27 +5116,73 @@ export const PhotoStudioPage: React.FC = () => {
                         </div>
                       )}
 
+                    <div className="space-y-2">
+                      <div className="text-[10.5px] font-medium text-[var(--st-text-muted)]">
+                        {lang === 'bn' ? 'মূল রঙ' : 'Main Color'}
+                      </div>
+                      <div className="grid grid-cols-6 gap-1.5">
+                        {QUICK_COLOR_SWATCHES.slice(0, 6).map((sw) => (
+                          <button
+                            key={`sk-${sw.hex}`}
+                            type="button"
+                            title={sw.name}
+                            onClick={() =>
+                              updateLayer<StickerLayer>(selectedLayer.id, { color: sw.hex }, true)
+                            }
+                            style={{ backgroundColor: sw.hex }}
+                            className={`h-6 rounded-md border cursor-pointer ${
+                              toSafeHexColor(selectedLayer.color).toLowerCase() === sw.hex.toLowerCase()
+                                ? 'border-[#C8A355] ring-2 ring-[#C8A355]/75'
+                                : 'border-white/25'
+                            }`}
+                          />
+                        ))}
+                      </div>
+                    </div>
+                    <div className="space-y-2">
+                      <div className="text-[10.5px] font-medium text-[var(--st-text-muted)]">
+                        {lang === 'bn' ? 'অ্যাকসেন্ট রঙ' : 'Accent Color'}
+                      </div>
+                      <div className="grid grid-cols-6 gap-1.5">
+                        {QUICK_COLOR_SWATCHES.slice(0, 6).map((sw) => (
+                          <button
+                            key={`ska-${sw.hex}`}
+                            type="button"
+                            title={sw.name}
+                            onClick={() =>
+                              updateLayer<StickerLayer>(selectedLayer.id, { accentColor: sw.hex }, true)
+                            }
+                            style={{ backgroundColor: sw.hex }}
+                            className={`h-6 rounded-md border cursor-pointer ${
+                              toSafeHexColor(selectedLayer.accentColor).toLowerCase() === sw.hex.toLowerCase()
+                                ? 'border-[#C8A355] ring-2 ring-[#C8A355]/75'
+                                : 'border-white/25'
+                            }`}
+                          />
+                        ))}
+                      </div>
+                    </div>
                     <div className="grid grid-cols-2 gap-2.5">
                       <label className="flex items-center justify-between px-2.5 py-2 rounded-lg bg-[var(--st-elev)] border border-[var(--st-border)] text-[11px] cursor-pointer">
                         <span className="text-[var(--st-text-soft)]">{lang === 'bn' ? 'মূল রং' : 'Color'}</span>
                         <input
                           type="color"
-                          value={selectedLayer.color}
+                          value={toSafeHexColor(selectedLayer.color, '#114A31')}
                           onChange={(e) =>
                             updateLayer<StickerLayer>(selectedLayer.id, { color: e.target.value })
                           }
-                          className="w-6 h-5 bg-transparent cursor-pointer"
+                          className="w-6 h-5 bg-transparent cursor-pointer border-0 p-0"
                         />
                       </label>
                       <label className="flex items-center justify-between px-2.5 py-2 rounded-lg bg-[var(--st-elev)] border border-[var(--st-border)] text-[11px] cursor-pointer">
                         <span className="text-[var(--st-text-soft)]">{lang === 'bn' ? 'অ্যাকসেন্ট' : 'Accent'}</span>
                         <input
                           type="color"
-                          value={selectedLayer.accentColor}
+                          value={toSafeHexColor(selectedLayer.accentColor, '#C8A355')}
                           onChange={(e) =>
                             updateLayer<StickerLayer>(selectedLayer.id, { accentColor: e.target.value })
                           }
-                          className="w-6 h-5 bg-transparent cursor-pointer"
+                          className="w-6 h-5 bg-transparent cursor-pointer border-0 p-0"
                         />
                       </label>
                     </div>
@@ -4452,6 +5243,8 @@ export const PhotoStudioPage: React.FC = () => {
             {/* ==================== ELEMENTS / LOGOS / SHAPES ==================== */}
             {activeTab === 'add' && (
               <div className="space-y-4">
+                {selectedLayer?.type === 'logo' && renderLogoColorControls(selectedLayer)}
+                {selectedLayer?.type === 'shape' && renderShapeColorControls(selectedLayer)}
                 <div className="grid grid-cols-2 gap-2">
                   <button
                     type="button"
@@ -4531,6 +5324,11 @@ export const PhotoStudioPage: React.FC = () => {
                       />
                     </button>
                   </div>
+                  <p className="mt-1.5 text-[10px] text-[var(--st-text-muted)]">
+                    {lang === 'bn'
+                      ? 'লোগো যোগ করে যেকোনো রঙ বা গোল্ড ফয়েল গ্রেডিয়েন্ট বদলাতে পারবেন।'
+                      : 'Select any logo on canvas to recolor or apply metallic foil gradients.'}
+                  </p>
                 </div>
 
                 <div className="pt-3 border-t border-[var(--st-border)]">
@@ -4865,6 +5663,8 @@ export const PhotoStudioPage: React.FC = () => {
             {/* ==================== ARRANGE / POSITION / SHAPE ==================== */}
             {activeTab === 'position' && (
               <div className="space-y-4">
+                {selectedLayer?.type === 'logo' && renderLogoColorControls(selectedLayer)}
+                {selectedLayer?.type === 'shape' && renderShapeColorControls(selectedLayer)}
                 <div className="flex items-center justify-between">
                   <span className="text-[11px] font-medium text-[var(--st-text-muted)]">
                     {lang === 'bn' ? 'নাজ স্টেপ' : 'Nudge Step'}
@@ -4967,51 +5767,6 @@ export const PhotoStudioPage: React.FC = () => {
                         onChange={(v) => updateLayer(selectedLayer.id, { opacity: v / 100 })}
                       />
                     </div>
-
-                    {selectedLayer.type === 'shape' && (
-                      <div className="space-y-3 pt-3 border-t border-[var(--st-border)]">
-                        <div className="grid grid-cols-2 gap-2">
-                          <label className="flex items-center justify-between bg-[var(--st-elev)] border border-[var(--st-border)] px-2.5 py-1.5 rounded-lg cursor-pointer">
-                            <span className="text-[11px] text-[var(--st-text-muted)]">{lang === 'bn' ? 'ভিতর' : 'Fill'}</span>
-                            <input
-                              type="color"
-                              value={selectedLayer.fillColor === 'transparent' ? '#ffffff' : selectedLayer.fillColor.slice(0, 7)}
-                              onChange={(e) =>
-                                updateLayer<ShapeLayer>(selectedLayer.id, { fillColor: e.target.value })
-                              }
-                              className="w-6 h-5 bg-transparent cursor-pointer"
-                            />
-                          </label>
-                          <label className="flex items-center justify-between bg-[var(--st-elev)] border border-[var(--st-border)] px-2.5 py-1.5 rounded-lg cursor-pointer">
-                            <span className="text-[11px] text-[var(--st-text-muted)]">{lang === 'bn' ? 'বর্ডার' : 'Stroke'}</span>
-                            <input
-                              type="color"
-                              value={selectedLayer.strokeColor}
-                              onChange={(e) =>
-                                updateLayer<ShapeLayer>(selectedLayer.id, { strokeColor: e.target.value })
-                              }
-                              className="w-6 h-5 bg-transparent cursor-pointer"
-                            />
-                          </label>
-                        </div>
-                        <StudioSlider
-                          label={lang === 'bn' ? 'বর্ডার পুরুত্ব' : 'Stroke Width'}
-                          value={selectedLayer.strokeWidth}
-                          min={0}
-                          max={20}
-                          suffix="px"
-                          onChange={(v) => updateLayer<ShapeLayer>(selectedLayer.id, { strokeWidth: v })}
-                        />
-                        <StudioSlider
-                          label={lang === 'bn' ? 'কর্নার রাউন্ড' : 'Corner Radius'}
-                          value={selectedLayer.cornerRadius}
-                          min={0}
-                          max={120}
-                          suffix="px"
-                          onChange={(v) => updateLayer<ShapeLayer>(selectedLayer.id, { cornerRadius: v })}
-                        />
-                      </div>
-                    )}
 
                     <div className="grid grid-cols-2 gap-2 pt-2">
                       <button
@@ -5445,9 +6200,9 @@ export const PhotoStudioPage: React.FC = () => {
                   { id: 'import', bn: 'ছবি আনুন', en: 'import', Icon: ImagePlus, active: false, onClick: () => fileInputRef.current?.click() },
                   {
                     id: 'bg-remove',
-                    bn: 'AI BG',
-                    en: 'AI BG',
-                    Icon: Sparkles,
+                    bn: 'BG রিমুভ',
+                    en: 'BG Remove',
+                    Icon: Wand2,
                     active: sheetOpen && activeTab === 'eraser',
                     onClick: () => {
                       if (selectedLayer?.type === 'image') {
@@ -5881,12 +6636,12 @@ export const PhotoStudioPage: React.FC = () => {
                 src: dataUrl,
                 aspect,
                 maskDataUrl: null,
-                aiMaskDataUrl: null,
                 bgRemoveEnabled: false,
-                bgMaskShift: 0,
+                bgEdgeShrink: 0,
               },
               true,
             );
+            setMlkitCutoutLayerId((cur) => (cur === croppingLayer.id ? null : cur));
             setCroppingLayerId(null);
             showToast(lang === 'bn' ? 'ছবি ক্রপ করা হয়েছে' : 'Photo cropped');
           }}

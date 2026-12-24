@@ -96,8 +96,16 @@ if (fs.existsSync(manifestPath)) {
     manifest = manifest.replace('</application>', `${installReceiverTag}\n    </application>`);
   }
 
+  if (!manifest.includes('com.google.mlkit.vision.DEPENDENCIES')) {
+    const mlkitMetaTag = `
+        <meta-data
+            android:name="com.google.mlkit.vision.DEPENDENCIES"
+            android:value="subject_segment" />`;
+    manifest = manifest.replace('</application>', `${mlkitMetaTag}\n    </application>`);
+  }
+
   fs.writeFileSync(manifestPath, manifest, 'utf8');
-  console.log('[patch-android] Ensured permissions, FileProvider, DutyAlarmReceiver, and ApkInstallReceiver in AndroidManifest.xml.');
+  console.log('[patch-android] Ensured permissions, FileProvider, DutyAlarmReceiver, ApkInstallReceiver, and ML Kit metadata in AndroidManifest.xml.');
 }
 
 // 2. Write res/xml/sheveils_file_paths.xml (and file_paths.xml) for APK FileProvider installs
@@ -118,7 +126,19 @@ if (fs.existsSync(path.resolve(process.cwd(), 'android/app/src/main/res'))) {
   console.log('[patch-android] Wrote res/xml/sheveils_file_paths.xml and file_paths.xml.');
 }
 
-// 3. Patch android/app/build.gradle(.kts) versionCode & versionName so APK upgrades always succeed in-place
+// 3. Patch variables.gradle & android/app/build.gradle(.kts) for versionCode, versionName, minSdk >= 24, and ML Kit Subject Segmentation
+const varsGradlePath = path.resolve(process.cwd(), 'android/variables.gradle');
+if (fs.existsSync(varsGradlePath)) {
+  let varsGradle = fs.readFileSync(varsGradlePath, 'utf8');
+  varsGradle = varsGradle.replace(/minSdkVersion\s*=\s*(\d+)/, (full, numStr) => {
+    const cur = Number.parseInt(numStr, 10) || 0;
+    return cur < 24 ? 'minSdkVersion = 24' : full;
+  });
+  fs.writeFileSync(varsGradlePath, varsGradle, 'utf8');
+  console.log('[patch-android] Ensured minSdkVersion >= 24 in android/variables.gradle.');
+}
+
+const mlkitDepCoord = 'com.google.android.gms:play-services-mlkit-subject-segmentation:16.0.0-beta1';
 for (const gradleRel of ['android/app/build.gradle', 'android/app/build.gradle.kts']) {
   const appGradlePath = path.resolve(process.cwd(), gradleRel);
   if (!fs.existsSync(appGradlePath)) continue;
@@ -129,10 +149,27 @@ for (const gradleRel of ['android/app/build.gradle', 'android/app/build.gradle.k
   const isKts = gradleRel.endsWith('.kts');
   gradle = gradle
     .replace(/versionCode\s*=?\s*\d+/, isKts ? `versionCode = ${finalVersionCode}` : `versionCode ${finalVersionCode}`)
-    .replace(/versionName\s*=?\s*["'][^"']*["']/, isKts ? `versionName = "${appVersion}"` : `versionName "${appVersion}"`);
+    .replace(/versionName\s*=?\s*["'][^"']*["']/, isKts ? `versionName = "${appVersion}"` : `versionName "${appVersion}"`)
+    .replace(/minSdk(?:Version)?\s*=?\s*(\d+)/, (full, numStr) => {
+      const cur = Number.parseInt(numStr, 10) || 0;
+      if (cur >= 24) return full;
+      return isKts ? 'minSdk = 24' : full.replace(numStr, '24');
+    });
+
+  if (!gradle.includes('play-services-mlkit-subject-segmentation')) {
+    const depLine = isKts
+      ? `    implementation("${mlkitDepCoord}")`
+      : `    implementation '${mlkitDepCoord}'`;
+    if (/dependencies\s*\{/.test(gradle)) {
+      gradle = gradle.replace(/dependencies\s*\{/, (m) => `${m}\n${depLine}`);
+    } else {
+      gradle += `\ndependencies {\n${depLine}\n}\n`;
+    }
+  }
+
   fs.writeFileSync(appGradlePath, gradle, 'utf8');
   console.log(
-    `[patch-android] Patched ${gradleRel} versionCode=${finalVersionCode}, versionName="${appVersion}".`,
+    `[patch-android] Patched ${gradleRel} versionCode=${finalVersionCode}, versionName="${appVersion}", minSdk>=24, ML Kit Subject Segmentation.`,
   );
 }
 
@@ -300,7 +337,11 @@ import android.content.pm.PackageInfo;
 import android.content.pm.PackageInstaller;
 import android.content.pm.PackageManager;
 import android.content.pm.Signature;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Matrix;
 import android.media.AudioAttributes;
+import android.media.ExifInterface;
 import android.media.MediaScannerConnection;
 import android.net.Uri;
 import android.os.Build;
@@ -321,7 +362,17 @@ import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
 import androidx.core.content.FileProvider;
 import com.getcapacitor.BridgeActivity;
+import com.google.android.gms.common.moduleinstall.InstallStatusListener;
+import com.google.android.gms.common.moduleinstall.ModuleInstall;
+import com.google.android.gms.common.moduleinstall.ModuleInstallClient;
+import com.google.android.gms.common.moduleinstall.ModuleInstallRequest;
+import com.google.android.gms.common.moduleinstall.ModuleInstallStatusUpdate;
+import com.google.mlkit.vision.common.InputImage;
+import com.google.mlkit.vision.segmentation.subject.SubjectSegmentation;
+import com.google.mlkit.vision.segmentation.subject.SubjectSegmenter;
+import com.google.mlkit.vision.segmentation.subject.SubjectSegmenterOptions;
 import java.io.BufferedInputStream;
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
@@ -331,11 +382,13 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.nio.FloatBuffer;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 import org.json.JSONObject;
@@ -397,6 +450,31 @@ public class MainActivity extends BridgeActivity {
         webView.addJavascriptInterface(new AndroidUpdaterBridge(), "AndroidUpdater");
         webView.addJavascriptInterface(new AndroidDutyAlertBridge(), "AndroidDutyAlert");
         webView.addJavascriptInterface(new AndroidMediaBridge(), "AndroidMedia");
+        webView.addJavascriptInterface(new AndroidBgRemoveBridge(), "AndroidBgRemove");
+    }
+
+    private void emitBgRemoveState(final JSONObject payload) {
+        runOnUiThread(() -> {
+            try {
+                if (getBridge() == null) return;
+                WebView webView = getBridge().getWebView();
+                if (webView == null) return;
+                String js = "window.__onSheVeilsBgRemoveState && window.__onSheVeilsBgRemoveState(" + payload.toString() + ");";
+                webView.evaluateJavascript(js, null);
+            } catch (Exception ignored) {
+            }
+        });
+    }
+
+    private void emitBgRemoveSimple(final String state, final int progress, final String message) {
+        try {
+            JSONObject obj = new JSONObject();
+            obj.put("state", state);
+            obj.put("progress", progress);
+            obj.put("message", message != null ? message : "");
+            emitBgRemoveState(obj);
+        } catch (Exception ignored) {
+        }
     }
 
     private void emitUpdateState(final String state, final int progress, final String message) {
@@ -1108,8 +1186,440 @@ public class MainActivity extends BridgeActivity {
             }
         }
     }
+
+    private static Bitmap decodeBitmapWithExif(byte[] bytes) {
+        if (bytes == null || bytes.length == 0) return null;
+        BitmapFactory.Options opts = new BitmapFactory.Options();
+        opts.inScaled = false;
+        opts.inPreferredConfig = Bitmap.Config.ARGB_8888;
+        Bitmap bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts);
+        if (bmp == null) return null;
+
+        try (ByteArrayInputStream bis = new ByteArrayInputStream(bytes)) {
+            ExifInterface exif = new ExifInterface(bis);
+            int orientation = exif.getAttributeInt(
+                    ExifInterface.TAG_ORIENTATION,
+                    ExifInterface.ORIENTATION_NORMAL
+            );
+            Matrix matrix = new Matrix();
+            if (orientation == ExifInterface.ORIENTATION_ROTATE_90) {
+                matrix.postRotate(90f);
+            } else if (orientation == ExifInterface.ORIENTATION_ROTATE_180) {
+                matrix.postRotate(180f);
+            } else if (orientation == ExifInterface.ORIENTATION_ROTATE_270) {
+                matrix.postRotate(270f);
+            } else if (orientation == ExifInterface.ORIENTATION_FLIP_HORIZONTAL) {
+                matrix.postScale(-1f, 1f);
+            } else if (orientation == ExifInterface.ORIENTATION_FLIP_VERTICAL) {
+                matrix.postScale(1f, -1f);
+            } else {
+                return bmp.getConfig() == Bitmap.Config.ARGB_8888
+                        ? bmp
+                        : bmp.copy(Bitmap.Config.ARGB_8888, false);
+            }
+            Bitmap rotated = Bitmap.createBitmap(bmp, 0, 0, bmp.getWidth(), bmp.getHeight(), matrix, true);
+            if (rotated != bmp) bmp.recycle();
+            return rotated.getConfig() == Bitmap.Config.ARGB_8888
+                    ? rotated
+                    : rotated.copy(Bitmap.Config.ARGB_8888, false);
+        } catch (Exception ignored) {
+            return bmp.getConfig() == Bitmap.Config.ARGB_8888
+                    ? bmp
+                    : bmp.copy(Bitmap.Config.ARGB_8888, false);
+        }
+    }
+
+    private String savePngBytesToGallery(byte[] bytes, String fileName) throws Exception {
+        String safeName = (fileName != null && !fileName.trim().isEmpty())
+                ? fileName.trim().replaceAll("[^a-zA-Z0-9._-]", "_")
+                : ("SheVeils-Cutout-" + System.currentTimeMillis() + ".png");
+        if (!safeName.toLowerCase().endsWith(".png")) {
+            safeName = safeName + ".png";
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ContentResolver resolver = MainActivity.this.getContentResolver();
+            ContentValues values = new ContentValues();
+            values.put(MediaStore.Images.Media.DISPLAY_NAME, safeName);
+            values.put(MediaStore.Images.Media.MIME_TYPE, "image/png");
+            values.put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/SheVeils");
+            values.put(MediaStore.Images.Media.IS_PENDING, 1);
+
+            Uri collection = MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
+            Uri itemUri = resolver.insert(collection, values);
+            if (itemUri == null) {
+                throw new IOException("Could not create gallery entry");
+            }
+
+            try (OutputStream out = resolver.openOutputStream(itemUri)) {
+                if (out == null) {
+                    resolver.delete(itemUri, null, null);
+                    throw new IOException("Could not open gallery stream");
+                }
+                out.write(bytes);
+                out.flush();
+            } catch (Exception writeEx) {
+                resolver.delete(itemUri, null, null);
+                throw writeEx;
+            }
+
+            values.clear();
+            values.put(MediaStore.Images.Media.IS_PENDING, 0);
+            resolver.update(itemUri, values, null, null);
+            return safeName;
+        } else {
+            File picsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES);
+            File albumDir = new File(picsDir, "SheVeils");
+            if (!albumDir.exists() && !albumDir.mkdirs()) {
+                throw new IOException("Could not create Pictures/SheVeils folder");
+            }
+            File outFile = new File(albumDir, safeName);
+            if (outFile.exists()) {
+                int dot = safeName.lastIndexOf('.');
+                String base = dot > 0 ? safeName.substring(0, dot) : safeName;
+                outFile = new File(albumDir, base + "-" + System.currentTimeMillis() + ".png");
+            }
+            try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                fos.write(bytes);
+                fos.flush();
+            }
+            MediaScannerConnection.scanFile(
+                    MainActivity.this,
+                    new String[]{outFile.getAbsolutePath()},
+                    new String[]{"image/png"},
+                    null
+            );
+            return outFile.getName();
+        }
+    }
+
+    private class AndroidBgRemoveBridge {
+        private File getCutoutDir() {
+            File dir = new File(getCacheDir(), "bg_cutouts");
+            if (!dir.exists()) dir.mkdirs();
+            return dir;
+        }
+
+        @JavascriptInterface
+        public boolean hasBridge() {
+            return true;
+        }
+
+        @JavascriptInterface
+        public void removeBackground(final String rawBase64) {
+            if (rawBase64 == null || rawBase64.trim().isEmpty()) {
+                emitBgRemoveSimple("error", 0, "Empty image data");
+                return;
+            }
+            new Thread(() -> {
+                Bitmap srcBitmap = null;
+                SubjectSegmenter segmenter = null;
+                try {
+                    emitBgRemoveSimple("checking", 5, "Checking ML Kit model...");
+                    String clean = rawBase64;
+                    int comma = clean.indexOf(',');
+                    if (comma >= 0) clean = clean.substring(comma + 1);
+                    clean = clean.replaceAll("\\\\s+", "");
+                    byte[] imgBytes = Base64.decode(clean, Base64.DEFAULT);
+                    srcBitmap = decodeBitmapWithExif(imgBytes);
+                    if (srcBitmap == null) {
+                        emitBgRemoveSimple("error", 0, "Could not decode image");
+                        return;
+                    }
+
+                    // Keep lossless exact-resolution original cached for final Gallery PNG export
+                    File origFile = new File(getCutoutDir(), "orig_active.png");
+                    try (FileOutputStream fos = new FileOutputStream(origFile)) {
+                        srcBitmap.compress(Bitmap.CompressFormat.PNG, 100, fos);
+                        fos.flush();
+                    }
+
+                    SubjectSegmenterOptions options = new SubjectSegmenterOptions.Builder()
+                            .enableForegroundConfidenceMask()
+                            .build();
+                    segmenter = SubjectSegmentation.getClient(options);
+
+                    final Bitmap targetBitmap = srcBitmap;
+                    final SubjectSegmenter activeSegmenter = segmenter;
+                    final ModuleInstallClient installClient = ModuleInstall.getClient(MainActivity.this);
+
+                    installClient.areModulesAvailable(activeSegmenter)
+                            .addOnSuccessListener(availResp -> {
+                                if (availResp.areModulesAvailable()) {
+                                    runSegmentation(activeSegmenter, targetBitmap);
+                                    return;
+                                }
+
+                                emitBgRemoveSimple("downloading", 0, "Downloading ML Kit Subject Segmentation...");
+                                final AtomicBoolean handled = new AtomicBoolean(false);
+                                final InstallStatusListener[] listenerHolder = new InstallStatusListener[1];
+                                InstallStatusListener listener = update -> {
+                                    int st = update.getInstallState();
+                                    if (st == ModuleInstallStatusUpdate.InstallState.STATE_DOWNLOADING) {
+                                        ModuleInstallStatusUpdate.ProgressInfo info = update.getProgressInfo();
+                                        int pct = 0;
+                                        long got = 0L;
+                                        long tot = 0L;
+                                        if (info != null) {
+                                            got = info.getBytesDownloaded();
+                                            tot = info.getTotalBytesToDownload();
+                                            if (tot > 0L) {
+                                                pct = (int) Math.min(99L, (got * 100L) / tot);
+                                            }
+                                        }
+                                        try {
+                                            JSONObject obj = new JSONObject();
+                                            obj.put("state", "downloading");
+                                            obj.put("progress", pct);
+                                            obj.put("bytesDownloaded", got);
+                                            obj.put("totalBytes", tot);
+                                            obj.put("message", tot > 0L ? ("Downloading model " + pct + "%") : "Downloading model...");
+                                            emitBgRemoveState(obj);
+                                        } catch (Exception ignored) {
+                                        }
+                                    } else if (st == ModuleInstallStatusUpdate.InstallState.STATE_COMPLETED) {
+                                        if (listenerHolder[0] != null) {
+                                            installClient.unregisterListener(listenerHolder[0]);
+                                        }
+                                        if (handled.compareAndSet(false, true)) {
+                                            runSegmentation(activeSegmenter, targetBitmap);
+                                        }
+                                    } else if (st == ModuleInstallStatusUpdate.InstallState.STATE_FAILED
+                                            || st == ModuleInstallStatusUpdate.InstallState.STATE_CANCELED) {
+                                        if (listenerHolder[0] != null) {
+                                            installClient.unregisterListener(listenerHolder[0]);
+                                        }
+                                        if (handled.compareAndSet(false, true)) {
+                                            safeCloseAndRecycle(activeSegmenter, targetBitmap);
+                                            emitBgRemoveSimple("error", 0, "Model download failed or cancelled");
+                                        }
+                                    }
+                                };
+                                listenerHolder[0] = listener;
+
+                                ModuleInstallRequest installReq = ModuleInstallRequest.newBuilder()
+                                        .addApi(activeSegmenter)
+                                        .setListener(listener)
+                                        .build();
+
+                                installClient.installModules(installReq)
+                                        .addOnSuccessListener(installResp -> {
+                                            if (installResp.areModulesAlreadyInstalled()) {
+                                                installClient.unregisterListener(listener);
+                                                if (handled.compareAndSet(false, true)) {
+                                                    runSegmentation(activeSegmenter, targetBitmap);
+                                                }
+                                            }
+                                        })
+                                        .addOnFailureListener(err -> {
+                                            installClient.unregisterListener(listener);
+                                            if (handled.compareAndSet(false, true)) {
+                                                safeCloseAndRecycle(activeSegmenter, targetBitmap);
+                                                emitBgRemoveSimple("error", 0, err.getMessage() != null ? err.getMessage() : "Module install failed");
+                                            }
+                                        });
+                            })
+                            .addOnFailureListener(err -> {
+                                safeCloseAndRecycle(activeSegmenter, targetBitmap);
+                                emitBgRemoveSimple("error", 0, err.getMessage() != null ? err.getMessage() : "Model check failed");
+                            });
+                } catch (Exception ex) {
+                    safeCloseAndRecycle(segmenter, srcBitmap);
+                    emitBgRemoveSimple("error", 0, ex.getMessage() != null ? ex.getMessage() : "Background removal failed");
+                }
+            }).start();
+        }
+
+        private void safeCloseAndRecycle(SubjectSegmenter segmenter, Bitmap bitmap) {
+            if (segmenter != null) {
+                try {
+                    segmenter.close();
+                } catch (Exception ignored) {
+                }
+            }
+            if (bitmap != null && !bitmap.isRecycled()) {
+                bitmap.recycle();
+            }
+        }
+
+        private void runSegmentation(final SubjectSegmenter segmenter, final Bitmap srcBitmap) {
+            emitBgRemoveSimple("processing", 95, "Segmenting subject...");
+            try {
+                InputImage inputImage = InputImage.fromBitmap(srcBitmap, 0);
+                segmenter.process(inputImage)
+                        .addOnSuccessListener(result -> new Thread(() -> {
+                            Bitmap maskBmp = null;
+                            Bitmap previewMaskBmp = null;
+                            try {
+                                FloatBuffer maskBuf = result.getForegroundConfidenceMask();
+                                int w = srcBitmap.getWidth();
+                                int h = srcBitmap.getHeight();
+                                if (maskBuf == null || w <= 0 || h <= 0) {
+                                    emitBgRemoveSimple("error", 0, "Empty confidence mask returned");
+                                    return;
+                                }
+                                maskBuf.rewind();
+                                int total = w * h;
+                                int[] maskPixels = new int[total];
+                                for (int i = 0; i < total; i++) {
+                                    float conf = maskBuf.hasRemaining() ? maskBuf.get() : 0f;
+                                    if (Float.isNaN(conf) || conf < 0f) conf = 0f;
+                                    else if (conf > 1f) conf = 1f;
+                                    int alpha = Math.round(conf * 255f);
+                                    // Pure white RGB with soft confidence alpha (native destination-in mask format)
+                                    maskPixels[i] = (alpha << 24) | 0x00FFFFFF;
+                                }
+
+                                maskBmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+                                maskBmp.setPixels(maskPixels, 0, w, 0, 0, w, h);
+
+                                // Save exact full-resolution soft-alpha mask to cache
+                                File maskFile = new File(getCutoutDir(), "mask_active.png");
+                                try (FileOutputStream fos = new FileOutputStream(maskFile)) {
+                                    maskBmp.compress(Bitmap.CompressFormat.PNG, 100, fos);
+                                    fos.flush();
+                                }
+
+                                // Prepare WebView-safe preview mask PNG (max 1600px edge for fast editing without OOM)
+                                int maxEdge = Math.max(w, h);
+                                if (maxEdge > 1600) {
+                                    float scale = 1600f / maxEdge;
+                                    int pw = Math.max(16, Math.round(w * scale));
+                                    int ph = Math.max(16, Math.round(h * scale));
+                                    previewMaskBmp = Bitmap.createScaledBitmap(maskBmp, pw, ph, true);
+                                } else {
+                                    previewMaskBmp = maskBmp;
+                                }
+
+                                ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                                previewMaskBmp.compress(Bitmap.CompressFormat.PNG, 100, baos);
+                                String b64 = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP);
+
+                                JSONObject obj = new JSONObject();
+                                obj.put("state", "done");
+                                obj.put("progress", 100);
+                                obj.put("width", w);
+                                obj.put("height", h);
+                                obj.put("maskDataUrl", "data:image/png;base64," + b64);
+                                emitBgRemoveState(obj);
+                            } catch (Exception ex) {
+                                emitBgRemoveSimple("error", 0, ex.getMessage() != null ? ex.getMessage() : "Mask processing failed");
+                            } finally {
+                                if (previewMaskBmp != null && previewMaskBmp != maskBmp && !previewMaskBmp.isRecycled()) {
+                                    previewMaskBmp.recycle();
+                                }
+                                if (maskBmp != null && !maskBmp.isRecycled()) {
+                                    maskBmp.recycle();
+                                }
+                                safeCloseAndRecycle(segmenter, srcBitmap);
+                            }
+                        }).start())
+                        .addOnFailureListener(err -> {
+                            safeCloseAndRecycle(segmenter, srcBitmap);
+                            emitBgRemoveSimple("error", 0, err.getMessage() != null ? err.getMessage() : "Subject segmentation failed");
+                        });
+            } catch (Exception ex) {
+                safeCloseAndRecycle(segmenter, srcBitmap);
+                emitBgRemoveSimple("error", 0, ex.getMessage() != null ? ex.getMessage() : "Segmentation error");
+            }
+        }
+
+        @JavascriptInterface
+        public void saveTransparentPng(final String fileName, final String editedMaskBase64) {
+            new Thread(() -> {
+                Bitmap origBmp = null;
+                Bitmap maskRaw = null;
+                Bitmap maskScaled = null;
+                Bitmap outBmp = null;
+                try {
+                    File origFile = new File(getCutoutDir(), "orig_active.png");
+                    if (!origFile.exists()) {
+                        emitBgRemoveSimple("error", 0, "Original full-resolution photo not found");
+                        return;
+                    }
+                    BitmapFactory.Options opts = new BitmapFactory.Options();
+                    opts.inPreferredConfig = Bitmap.Config.ARGB_8888;
+                    origBmp = BitmapFactory.decodeFile(origFile.getAbsolutePath(), opts);
+                    if (origBmp == null) {
+                        emitBgRemoveSimple("error", 0, "Failed to read cached original photo");
+                        return;
+                    }
+
+                    if (editedMaskBase64 != null && !editedMaskBase64.trim().isEmpty()) {
+                        String clean = editedMaskBase64;
+                        int comma = clean.indexOf(',');
+                        if (comma >= 0) clean = clean.substring(comma + 1);
+                        clean = clean.replaceAll("\\\\s+", "");
+                        byte[] maskBytes = Base64.decode(clean, Base64.DEFAULT);
+                        maskRaw = BitmapFactory.decodeByteArray(maskBytes, 0, maskBytes.length, opts);
+                    } else {
+                        File maskFile = new File(getCutoutDir(), "mask_active.png");
+                        if (maskFile.exists()) {
+                            maskRaw = BitmapFactory.decodeFile(maskFile.getAbsolutePath(), opts);
+                        }
+                    }
+
+                    if (maskRaw == null) {
+                        emitBgRemoveSimple("error", 0, "Alpha mask not found");
+                        return;
+                    }
+
+                    int w = origBmp.getWidth();
+                    int h = origBmp.getHeight();
+                    if (maskRaw.getWidth() != w || maskRaw.getHeight() != h) {
+                        maskScaled = Bitmap.createScaledBitmap(maskRaw, w, h, true);
+                    } else {
+                        maskScaled = maskRaw;
+                    }
+
+                    int total = w * h;
+                    int[] origPx = new int[total];
+                    int[] maskPx = new int[total];
+                    origBmp.getPixels(origPx, 0, w, 0, 0, w, h);
+                    maskScaled.getPixels(maskPx, 0, w, 0, 0, w, h);
+
+                    for (int i = 0; i < total; i++) {
+                        int origA = (origPx[i] >>> 24) & 0xFF;
+                        int maskA = (maskPx[i] >>> 24) & 0xFF;
+                        int finalA = (origA * maskA) / 255;
+                        origPx[i] = (finalA << 24) | (origPx[i] & 0x00FFFFFF);
+                    }
+
+                    outBmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+                    outBmp.setPixels(origPx, 0, w, 0, 0, w, h);
+
+                    ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                    outBmp.compress(Bitmap.CompressFormat.PNG, 100, baos);
+                    String savedName = savePngBytesToGallery(baos.toByteArray(), fileName);
+
+                    JSONObject obj = new JSONObject();
+                    obj.put("state", "saved");
+                    obj.put("progress", 100);
+                    obj.put("fileName", savedName);
+                    obj.put("width", w);
+                    obj.put("height", h);
+                    emitBgRemoveState(obj);
+                } catch (Exception ex) {
+                    emitBgRemoveSimple("error", 0, ex.getMessage() != null ? ex.getMessage() : "Gallery save failed");
+                } finally {
+                    if (maskScaled != null && maskScaled != maskRaw && !maskScaled.isRecycled()) {
+                        maskScaled.recycle();
+                    }
+                    if (maskRaw != null && !maskRaw.isRecycled()) {
+                        maskRaw.recycle();
+                    }
+                    if (origBmp != null && !origBmp.isRecycled()) {
+                        origBmp.recycle();
+                    }
+                    if (outBmp != null && !outBmp.isRecycled()) {
+                        outBmp.recycle();
+                    }
+                }
+            }).start();
+        }
+    }
 }
 `;
 
 fs.writeFileSync(mainActivityPath, javaSource, 'utf8');
-console.log('[patch-android] Patched MainActivity.java with Print, Haptics, Updater, DutyAlert, and Media bridges.');
+console.log('[patch-android] Patched MainActivity.java with Print, Haptics, Updater, DutyAlert, Media, and ML Kit BgRemove bridges.');

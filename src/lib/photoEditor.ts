@@ -80,11 +80,7 @@ export type BgRemoveMode = 'auto' | 'light' | 'dark' | 'custom';
 
 export interface BgRemoveOptions {
   enabled: boolean;
-  /** Optional precomputed neural alpha matte (e.g., RMBG-1.4 grayscale image) */
-  aiMaskImage?: HTMLImageElement | null;
-  /** -40 to +40 — tightens (-) or expands (+) neural matte edge non-destructively */
-  maskShift?: number;
-  /** 'auto' samples upper edges, 'light' targets white/cream walls, 'dark' targets dark walls, 'custom' uses targetColor */
+  /** 'auto' samples borders, 'light' targets white/cream walls, 'dark' targets dark walls, 'custom' uses targetColor */
   mode?: BgRemoveMode;
   /** Optional target hex color when mode === 'custom' */
   targetColor?: string;
@@ -92,7 +88,9 @@ export interface BgRemoveOptions {
   tolerance: number;
   /** 0 to 45 (soft edge feather width) */
   feather: number;
-  /** Also clear trapped background pockets inside sleeves, loops, and hangers */
+  /** 0 to 4 (px) — shaves leftover thin white/gray halo fringe inward along outer contour */
+  edgeShrink?: number;
+  /** Also clear trapped background pockets inside sleeves, loops, and hangers (OFF by default to protect logos/details) */
   removeInnerHoles?: boolean;
   /** Remove bright/gray halo fringe around dark fabrics */
   decontaminateEdge?: boolean;
@@ -106,7 +104,8 @@ export const DEFAULT_BG_REMOVE: BgRemoveOptions = {
   enabled: false,
   mode: 'auto',
   tolerance: 34,
-  feather: 16,
+  feather: 14,
+  edgeShrink: 0,
   removeInnerHoles: false,
   decontaminateEdge: true,
   backdrop: 'white',
@@ -460,12 +459,14 @@ function removeStraySpeckles(alpha: Uint8Array, w: number, h: number): void {
 }
 
 /**
- * Multi-stage studio background remover:
- * 1. Upper-edge weighted multi-cluster backdrop modeling (supports auto/light/dark/custom)
- * 2. Chroma-aware perceptual Redmean distance + image gradient edge-barrier BFS
- * 3. Optional trapped inner-pocket cleanup (tighter threshold protects white logos/pearls)
- * 4. 3x3 transition alpha smoothing + stray floating speckle cleanup
- * 5. True interior-foreground RGB bleeding + background spill subtraction (kills light/dark halos)
+ * Pure-code studio background remover (instant, zero AI, zero interior holes by default):
+ * 1. Weighted multi-cluster border backdrop modeling (auto / light / dark / custom)
+ * 2. Chroma-aware perceptual Redmean distance + shadow-tolerant local-gradient BFS from outer borders ONLY
+ *    (guarantees interior logos, woven tags, embroidery, pearls, creases & sheen stay 100% solid!)
+ * 3. Optional trapped inner-pocket cleanup (tighter threshold, OFF by default)
+ * 4. Optional morphological edge trim (edgeShrink 0–4px) to shave off stubborn 1px wall fringes
+ * 5. 3x3 transition alpha smoothing + stray floating speckle cleanup
+ * 6. Dark/color-safe interior foreground RGB bleeding (kills light/dark halos without white spikes)
  */
 function applySmartBackgroundRemoval(
   data: Uint8ClampedArray,
@@ -477,10 +478,11 @@ function applySmartBackgroundRemoval(
   decontaminateEdge = true,
   mode: BgRemoveMode = 'auto',
   targetColor?: string,
+  edgeShrink = 0,
 ) {
   const clusters = sampleBackdropClusters(data, w, h, mode, targetColor);
   const thresh = Math.max(8, (tolerance / 100) * 145);
-  const soft = Math.max(6, (feather / 100) * 76);
+  const soft = Math.max(4, (feather / 100) * 76);
   const highThresh = thresh + soft;
   const total = w * h;
 
@@ -515,36 +517,59 @@ function applySmartBackgroundRemoval(
     nearestBgIdx[p] = bestI;
   }
 
-  // 2. Fast local gradient barrier so low-contrast edges don't bleed into the subject
+  // 2. Local gradient magnitude barrier so low-contrast garment edges stop the flood cleanly
   const edgeMap = new Float32Array(total);
   for (let y = 1; y < h - 1; y++) {
+    const rowOff = y * w;
     for (let x = 1; x < w - 1; x++) {
-      const p = y * w + x;
+      const p = rowOff + x;
       const gx = Math.abs(lumMap[p + 1] - lumMap[p - 1]);
       const gy = Math.abs(lumMap[p + w] - lumMap[p - w]);
       edgeMap[p] = gx + gy;
     }
   }
 
-  // 3. Edge-barrier BFS flood fill from all border pixels
+  // 3. Shadow-tolerant edge-barrier BFS flood fill strictly from outer image borders
   const visited = new Uint8Array(total);
   const bgStrength = new Float32Array(total);
   const queue = new Int32Array(total);
   let head = 0;
   let tail = 0;
-  const edgeBarrier = Math.max(26, thresh * 1.15);
+  const edgeBarrier = Math.max(24, thresh * 1.1);
+  const maxStepDiff = Math.max(18, thresh * 0.45);
+  const extendedLimit = highThresh + Math.min(26, thresh * 0.35);
 
-  const enqueueIfBg = (x: number, y: number, fromDist: number) => {
+  const enqueueIfBg = (x: number, y: number, fromP: number, fromDist: number) => {
     if (x < 0 || x >= w || y < 0 || y >= h) return;
     const p = y * w + x;
     if (visited[p]) return;
     const d = distMap[p];
+    if (d > extendedLimit) return;
+
+    const crossedSharpEdge = edgeMap[p] > edgeBarrier && d > thresh * 0.6;
+    if (crossedSharpEdge) return;
+
+    if (d <= thresh) {
+      visited[p] = 1;
+      queue[tail++] = p;
+      return;
+    }
+
+    // Allow smooth wall-shadow gradients only when neighbor RGB step is gentle
+    const pi = p * 4;
+    const fi = fromP * 4;
+    const stepColorDist = perceptualDist(
+      data[pi],
+      data[pi + 1],
+      data[pi + 2],
+      data[fi],
+      data[fi + 1],
+      data[fi + 2],
+    );
     const stepJump = d - fromDist;
-    const crossedSharpEdge = edgeMap[p] > edgeBarrier && d > thresh * 0.65;
     if (
-      !crossedSharpEdge &&
-      d <= highThresh &&
-      (d <= thresh * 0.88 || stepJump < Math.max(22, soft * 0.7))
+      (d <= highThresh && stepJump < Math.max(20, soft * 0.7)) ||
+      (d <= extendedLimit && stepColorDist <= maxStepDiff * 0.65 && edgeMap[p] < edgeBarrier * 0.55)
     ) {
       visited[p] = 1;
       queue[tail++] = p;
@@ -552,12 +577,28 @@ function applySmartBackgroundRemoval(
   };
 
   for (let x = 0; x < w; x++) {
-    enqueueIfBg(x, 0, distMap[x]);
-    enqueueIfBg(x, h - 1, distMap[(h - 1) * w + x]);
+    const top = x;
+    if (distMap[top] <= highThresh && !visited[top]) {
+      visited[top] = 1;
+      queue[tail++] = top;
+    }
+    const bot = (h - 1) * w + x;
+    if (distMap[bot] <= highThresh && !visited[bot]) {
+      visited[bot] = 1;
+      queue[tail++] = bot;
+    }
   }
   for (let y = 1; y < h - 1; y++) {
-    enqueueIfBg(0, y, distMap[y * w]);
-    enqueueIfBg(w - 1, y, distMap[y * w + w - 1]);
+    const lft = y * w;
+    if (distMap[lft] <= highThresh && !visited[lft]) {
+      visited[lft] = 1;
+      queue[tail++] = lft;
+    }
+    const rgt = y * w + w - 1;
+    if (distMap[rgt] <= highThresh && !visited[rgt]) {
+      visited[rgt] = 1;
+      queue[tail++] = rgt;
+    }
   }
 
   while (head < tail) {
@@ -565,25 +606,28 @@ function applySmartBackgroundRemoval(
     const d = distMap[p];
     if (d <= thresh) {
       bgStrength[p] = 1;
-    } else {
+    } else if (d <= highThresh) {
       const keepFrac = Math.max(0, Math.min(1, (d - thresh) / soft));
       bgStrength[p] = 1 - keepFrac;
+    } else {
+      // Gently fade smooth wall shadows beyond thresh
+      bgStrength[p] = Math.max(0.15, 1 - (d - thresh) / (extendedLimit - thresh + 1));
     }
 
-    if (d <= highThresh * 0.96) {
+    if (d <= extendedLimit * 0.96) {
       const x = p % w;
       const y = (p - x) / w;
-      enqueueIfBg(x - 1, y, d);
-      enqueueIfBg(x + 1, y, d);
-      enqueueIfBg(x, y - 1, d);
-      enqueueIfBg(x, y + 1, d);
+      enqueueIfBg(x - 1, y, p, d);
+      enqueueIfBg(x + 1, y, p, d);
+      enqueueIfBg(x, y - 1, p, d);
+      enqueueIfBg(x, y + 1, p, d);
     }
   }
 
-  // 4. Optional inner trapped-pocket cleanup (tighter threshold protects logos/highlights)
+  // 4. Optional inner trapped-pocket cleanup (strictly OFF by default to keep logos, pearls, tags & creases solid!)
   if (removeInnerHoles) {
-    const holeThresh = thresh * 0.7;
-    const holeSoft = Math.max(4, soft * 0.6);
+    const holeThresh = thresh * 0.68;
+    const holeSoft = Math.max(4, soft * 0.55);
     const holeHigh = holeThresh + holeSoft;
     for (let p = 0; p < total; p++) {
       if (visited[p] || data[p * 4 + 3] < 8) continue;
@@ -598,11 +642,12 @@ function applySmartBackgroundRemoval(
     }
   }
 
-  // 5. Build initial alpha matte + feather 1px edge touching removed background
+  // 5. Build initial alpha matte + 1px adaptive transition against removed background
   const rawAlpha = new Uint8Array(total);
   for (let y = 0; y < h; y++) {
+    const rowOff = y * w;
     for (let x = 0; x < w; x++) {
-      const p = y * w + x;
+      const p = rowOff + x;
       const origA = data[p * 4 + 3];
       const keep = 1 - bgStrength[p];
       if (keep <= 0.02) {
@@ -610,14 +655,14 @@ function applySmartBackgroundRemoval(
         continue;
       }
       if (keep >= 0.98) {
-        if (x > 0 && x < w - 1 && y > 0 && y < h - 1 && soft >= 8) {
+        if (x > 0 && x < w - 1 && y > 0 && y < h - 1 && soft >= 7) {
           const nRemoved =
             (bgStrength[p - 1] > 0.85 ? 1 : 0) +
             (bgStrength[p + 1] > 0.85 ? 1 : 0) +
             (bgStrength[p - w] > 0.85 ? 1 : 0) +
             (bgStrength[p + w] > 0.85 ? 1 : 0);
-          if (nRemoved >= 3) rawAlpha[p] = Math.round(origA * 0.35);
-          else if (nRemoved === 2) rawAlpha[p] = Math.round(origA * 0.72);
+          if (nRemoved >= 3) rawAlpha[p] = Math.round(origA * 0.3);
+          else if (nRemoved === 2) rawAlpha[p] = Math.round(origA * 0.7);
           else rawAlpha[p] = origA;
         } else {
           rawAlpha[p] = origA;
@@ -628,33 +673,59 @@ function applySmartBackgroundRemoval(
     }
   }
 
-  // 6. Smooth transition pixels (3x3 weighted filter) to eliminate jagged stair-stepping
-  const finalAlpha = new Uint8Array(rawAlpha);
+  // 6. Optional morphological Edge Trim (shaves 1–4px of stubborn white/gray halo inward)
+  const shrinkPasses = Math.max(0, Math.min(4, Math.round(edgeShrink || 0)));
+  let workingAlpha = rawAlpha;
+  for (let pass = 0; pass < shrinkPasses; pass++) {
+    const next = new Uint8Array(workingAlpha);
+    for (let y = 1; y < h - 1; y++) {
+      const rowOff = y * w;
+      for (let x = 1; x < w - 1; x++) {
+        const p = rowOff + x;
+        const a = workingAlpha[p];
+        if (a === 0) continue;
+        const minN = Math.min(
+          workingAlpha[p - 1],
+          workingAlpha[p + 1],
+          workingAlpha[p - w],
+          workingAlpha[p + w],
+        );
+        if (minN < a) {
+          next[p] = minN;
+        }
+      }
+    }
+    workingAlpha = next;
+  }
+
+  // 7. Smooth only transition pixels (3x3 weighted filter) to eliminate jagged stair-stepping
+  const finalAlpha = new Uint8Array(workingAlpha);
   for (let y = 1; y < h - 1; y++) {
+    const rowOff = y * w;
     for (let x = 1; x < w - 1; x++) {
-      const p = y * w + x;
-      const a = rawAlpha[p];
+      const p = rowOff + x;
+      const a = workingAlpha[p];
       if (a > 0 && a < 252) {
         const avg =
-          (rawAlpha[p] * 4 +
-            rawAlpha[p - 1] * 2 +
-            rawAlpha[p + 1] * 2 +
-            rawAlpha[p - w] * 2 +
-            rawAlpha[p + w] * 2 +
-            rawAlpha[p - w - 1] +
-            rawAlpha[p - w + 1] +
-            rawAlpha[p + w - 1] +
-            rawAlpha[p + w + 1]) /
+          (a * 4 +
+            workingAlpha[p - 1] * 2 +
+            workingAlpha[p + 1] * 2 +
+            workingAlpha[p - w] * 2 +
+            workingAlpha[p + w] * 2 +
+            workingAlpha[p - w - 1] +
+            workingAlpha[p - w + 1] +
+            workingAlpha[p + w - 1] +
+            workingAlpha[p + w + 1]) /
           16;
         finalAlpha[p] = Math.round(avg);
       }
     }
   }
 
-  // 7. Remove tiny floating dust specks
+  // 8. Remove tiny floating dust specks
   removeStraySpeckles(finalAlpha, w, h);
 
-  // 8. Copy original RGB before decontamination so interior lookup always reads clean colors
+  // 9. Dark/color-safe halo decontamination (never pushes dark garment edges up to pure #FFFFFF!)
   const srcRgb = decontaminateEdge ? new Uint8ClampedArray(data) : null;
 
   for (let p = 0; p < total; p++) {
@@ -662,21 +733,11 @@ function applySmartBackgroundRemoval(
     const newA = finalAlpha[p];
     data[idx + 3] = newA;
 
-    if (decontaminateEdge && srcRgb && newA > 4 && newA < 240) {
+    if (decontaminateEdge && srcRgb && newA > 4 && newA < 244) {
       const x = p % w;
       const y = (p - x) / w;
       const bg = clusters[nearestBgIdx[p]] || clusters[0];
 
-      // Subtract background color spill
-      const aNorm = newA / 255;
-      const invBg = 1 - aNorm;
-      const denom = Math.max(0.28, aNorm);
-      let unmixR = (srcRgb[idx] - bg[0] * invBg) / denom;
-      let unmixG = (srcRgb[idx + 1] - bg[1] * invBg) / denom;
-      let unmixB = (srcRgb[idx + 2] - bg[2] * invBg) / denom;
-
-      // Also sample nearby solidly opaque interior foreground pixel (radius 3)
-      // to pull true fabric color out onto anti-aliased edge pixels (kills white/gray halo!)
       let sumR = 0;
       let sumG = 0;
       let sumB = 0;
@@ -686,8 +747,9 @@ function applySmartBackgroundRemoval(
       const x0 = Math.max(0, x - 3);
       const x1 = Math.min(w - 1, x + 3);
       for (let ny = y0; ny <= y1; ny++) {
+        const rowOff = ny * w;
         for (let nx = x0; nx <= x1; nx++) {
-          const np = ny * w + nx;
+          const np = rowOff + nx;
           if (finalAlpha[np] >= 244) {
             const ni = np * 4;
             sumR += srcRgb[ni];
@@ -702,216 +764,37 @@ function applySmartBackgroundRemoval(
         const fgR = sumR / count;
         const fgG = sumG / count;
         const fgB = sumB / count;
-        const fgBlend = Math.min(0.78, Math.max(0.35, 1 - aNorm * 0.65));
-        unmixR = unmixR * (1 - fgBlend) + fgR * fgBlend;
-        unmixG = unmixG * (1 - fgBlend) + fgG * fgBlend;
-        unmixB = unmixB * (1 - fgBlend) + fgB * fgBlend;
-      }
+        const fgLum = 0.299 * fgR + 0.587 * fgG + 0.114 * fgB;
+        const bgLum = 0.299 * bg[0] + 0.587 * bg[1] + 0.114 * bg[2];
+        const origLum = 0.299 * srcRgb[idx] + 0.587 * srcRgb[idx + 1] + 0.114 * srcRgb[idx + 2];
+        const aNorm = newA / 255;
+        const invBg = 1 - aNorm;
+        const denom = Math.max(0.32, aNorm);
 
-      data[idx] = clamp255(unmixR);
-      data[idx + 1] = clamp255(unmixG);
-      data[idx + 2] = clamp255(unmixB);
-    }
-  }
-}
-
-/**
- * Studio-grade refinement pipeline for neural alpha mattes (BRIA RMBG-1.4):
- * 1. Bicubic resize to target canvas resolution
- * 2. Smoothstep threshold curve with live edge choke/expand (maskShift) & feather
- * 3. 3x3 weighted transition smoothing to kill stair-stepping
- * 4. Floating dust speckle cleanup
- * 5. Local background-aware spill subtraction + radius-4 opaque interior foreground RGB bleeding
- *    (eliminates bright white/gray halos around dark abayas, niqabs, hair, and fine edges)
- */
-function applyNeuralAlphaMatte(
-  data: Uint8ClampedArray,
-  w: number,
-  h: number,
-  aiMaskImg: HTMLImageElement,
-  maskShift = 0,
-  feather = 14,
-  decontaminateEdge = true,
-) {
-  const maskCanvas = document.createElement('canvas');
-  maskCanvas.width = w;
-  maskCanvas.height = h;
-  const mctx = maskCanvas.getContext('2d', { willReadFrequently: true });
-  if (!mctx) return;
-
-  mctx.imageSmoothingEnabled = true;
-  mctx.imageSmoothingQuality = 'high';
-  mctx.drawImage(aiMaskImg, 0, 0, w, h);
-  const mData = mctx.getImageData(0, 0, w, h).data;
-
-  const total = w * h;
-
-  // Fast joint-bilateral color-guided snap on uncertain boundary pixels (0.04 < p < 0.96):
-  // locks the 1024px neural matte razor-sharp onto the actual garment/hijab/product edge pixels!
-  const guidedProb = new Float32Array(total);
-  for (let p = 0; p < total; p++) {
-    guidedProb[p] = mData[p * 4] / 255;
-  }
-
-  const refinedProb = new Float32Array(guidedProb);
-  const sigmaColorSq = 2 * 26 * 26;
-  const gRad = 2;
-  for (let y = gRad; y < h - gRad; y++) {
-    for (let x = gRad; x < w - gRad; x++) {
-      const p = y * w + x;
-      const centerProb = guidedProb[p];
-      if (centerProb <= 0.04 || centerProb >= 0.96) continue;
-
-      const cIdx = p * 4;
-      const cr = data[cIdx];
-      const cg = data[cIdx + 1];
-      const cb = data[cIdx + 2];
-
-      let wSum = 0;
-      let pSum = 0;
-      for (let ny = y - gRad; ny <= y + gRad; ny++) {
-        for (let nx = x - gRad; nx <= x + gRad; nx++) {
-          const np = ny * w + nx;
-          const nIdx = np * 4;
-          const dr = data[nIdx] - cr;
-          const dg = data[nIdx + 1] - cg;
-          const db = data[nIdx + 2] - cb;
-          const colorDistSq = dr * dr * 0.3 + dg * dg * 0.59 + db * db * 0.11;
-          const wColor = Math.exp(-colorDistSq / sigmaColorSq);
-          wSum += wColor;
-          pSum += guidedProb[np] * wColor;
-        }
-      }
-      if (wSum > 0) {
-        refinedProb[p] = pSum / wSum;
-      }
-    }
-  }
-
-  // Positive maskShift expands subject (lower threshold); negative tightens edge (higher threshold)
-  const center = Math.max(0.18, Math.min(0.82, 0.52 - maskShift * 0.0085));
-  const soft = Math.max(0.055, Math.min(0.45, 0.075 + feather * 0.0095));
-  const lo = center - soft * 0.5;
-
-  const rawAlpha = new Uint8Array(total);
-  for (let p = 0; p < total; p++) {
-    const idx = p * 4;
-    const origA = data[idx + 3];
-    if (origA === 0) continue;
-
-    const prob = refinedProb[p];
-    let t = (prob - lo) / soft;
-    if (t <= 0) {
-      rawAlpha[p] = 0;
-    } else if (t >= 1) {
-      rawAlpha[p] = origA;
-    } else {
-      // Cubic smoothstep for crisp yet silky edges
-      const smooth = t * t * (3 - 2 * t);
-      rawAlpha[p] = Math.round(origA * smooth);
-    }
-  }
-
-  // Smooth only transition pixels (3x3 weighted filter)
-  const finalAlpha = new Uint8Array(rawAlpha);
-  for (let y = 1; y < h - 1; y++) {
-    for (let x = 1; x < w - 1; x++) {
-      const p = y * w + x;
-      const a = rawAlpha[p];
-      if (a > 0 && a < 252) {
-        const avg =
-          (a * 4 +
-            rawAlpha[p - 1] * 2 +
-            rawAlpha[p + 1] * 2 +
-            rawAlpha[p - w] * 2 +
-            rawAlpha[p + w] * 2 +
-            rawAlpha[p - w - 1] +
-            rawAlpha[p - w + 1] +
-            rawAlpha[p + w - 1] +
-            rawAlpha[p + w + 1]) /
-          16;
-        finalAlpha[p] = Math.round(avg);
-      }
-    }
-  }
-
-  // Clean tiny floating dust islands detached from the main subject
-  removeStraySpeckles(finalAlpha, w, h);
-
-  const srcRgb = decontaminateEdge ? new Uint8ClampedArray(data) : null;
-
-  for (let p = 0; p < total; p++) {
-    const idx = p * 4;
-    const newA = finalAlpha[p];
-    data[idx + 3] = newA;
-
-    if (decontaminateEdge && srcRgb && newA > 3 && newA < 246) {
-      const x = p % w;
-      const y = (p - x) / w;
-      const aNorm = newA / 255;
-
-      // Sample nearby solidly opaque interior foreground RGB AND local removed background RGB
-      let fgR = 0;
-      let fgG = 0;
-      let fgB = 0;
-      let fgCount = 0;
-      let bgR = 0;
-      let bgG = 0;
-      let bgB = 0;
-      let bgCount = 0;
-
-      const rad = 4;
-      const y0 = Math.max(0, y - rad);
-      const y1 = Math.min(h - 1, y + rad);
-      const x0 = Math.max(0, x - rad);
-      const x1 = Math.min(w - 1, x + rad);
-
-      for (let ny = y0; ny <= y1; ny++) {
-        for (let nx = x0; nx <= x1; nx++) {
-          const np = ny * w + nx;
-          const na = finalAlpha[np];
-          const ni = np * 4;
-          if (na >= 244) {
-            fgR += srcRgb[ni];
-            fgG += srcRgb[ni + 1];
-            fgB += srcRgb[ni + 2];
-            fgCount++;
-          } else if (na <= 16) {
-            bgR += srcRgb[ni];
-            bgG += srcRgb[ni + 1];
-            bgB += srcRgb[ni + 2];
-            bgCount++;
+        const bgIsBrighter = bgLum > fgLum + 20;
+        const bgIsDarker = bgLum + 20 < fgLum;
+        let unmixR = fgR;
+        let unmixG = fgG;
+        let unmixB = fgB;
+        if ((bgIsBrighter && origLum <= bgLum) || (bgIsDarker && origLum >= bgLum)) {
+          unmixR = (srcRgb[idx] - bg[0] * invBg) / denom;
+          unmixG = (srcRgb[idx + 1] - bg[1] * invBg) / denom;
+          unmixB = (srcRgb[idx + 2] - bg[2] * invBg) / denom;
+          if (bgIsBrighter) {
+            unmixR = Math.min(unmixR, Math.max(srcRgb[idx], fgR + 8));
+            unmixG = Math.min(unmixG, Math.max(srcRgb[idx + 1], fgG + 8));
+            unmixB = Math.min(unmixB, Math.max(srcRgb[idx + 2], fgB + 8));
+          } else if (bgIsDarker) {
+            unmixR = Math.max(unmixR, Math.min(srcRgb[idx], fgR - 8));
+            unmixG = Math.max(unmixG, Math.min(srcRgb[idx + 1], fgG - 8));
+            unmixB = Math.max(unmixB, Math.min(srcRgb[idx + 2], fgB - 8));
           }
         }
-      }
 
-      if (fgCount > 0) {
-        const meanFgR = fgR / fgCount;
-        const meanFgG = fgG / fgCount;
-        const meanFgB = fgB / fgCount;
-
-        let outR = meanFgR;
-        let outG = meanFgG;
-        let outB = meanFgB;
-
-        if (bgCount > 0) {
-          const meanBgR = bgR / bgCount;
-          const meanBgG = bgG / bgCount;
-          const meanBgB = bgB / bgCount;
-          const invBg = 1 - aNorm;
-          const denom = Math.max(0.28, aNorm);
-          const unmixR = (srcRgb[idx] - meanBgR * invBg) / denom;
-          const unmixG = (srcRgb[idx + 1] - meanBgG * invBg) / denom;
-          const unmixB = (srcRgb[idx + 2] - meanBgB * invBg) / denom;
-          const fgWeight = Math.min(0.84, Math.max(0.4, 1 - aNorm * 0.58));
-          outR = unmixR * (1 - fgWeight) + meanFgR * fgWeight;
-          outG = unmixG * (1 - fgWeight) + meanFgG * fgWeight;
-          outB = unmixB * (1 - fgWeight) + meanFgB * fgWeight;
-        }
-
-        data[idx] = clamp255(outR);
-        data[idx + 1] = clamp255(outG);
-        data[idx + 2] = clamp255(outB);
+        const fgBlend = Math.min(0.88, Math.max(0.45, 1 - aNorm * 0.55));
+        data[idx] = clamp255(unmixR * (1 - fgBlend) + fgR * fgBlend);
+        data[idx + 1] = clamp255(unmixG * (1 - fgBlend) + fgG * fgBlend);
+        data[idx + 2] = clamp255(unmixB * (1 - fgBlend) + fgB * fgBlend);
       }
     }
   }
@@ -1096,29 +979,18 @@ export function buildProcessedPhotoCanvas(params: {
       sampledBorderHex = rgbToHex(br, bg, bb);
     }
     if (bgRemove.enabled) {
-      if (bgRemove.aiMaskImage && bgRemove.aiMaskImage.naturalWidth > 0) {
-        applyNeuralAlphaMatte(
-          data,
-          w,
-          h,
-          bgRemove.aiMaskImage,
-          bgRemove.maskShift || 0,
-          bgRemove.feather,
-          bgRemove.decontaminateEdge !== false,
-        );
-      } else {
-        applySmartBackgroundRemoval(
-          data,
-          w,
-          h,
-          bgRemove.tolerance,
-          bgRemove.feather,
-          Boolean(bgRemove.removeInnerHoles),
-          bgRemove.decontaminateEdge !== false,
-          bgRemove.mode || 'auto',
-          bgRemove.targetColor,
-        );
-      }
+      applySmartBackgroundRemoval(
+        data,
+        w,
+        h,
+        bgRemove.tolerance,
+        bgRemove.feather,
+        Boolean(bgRemove.removeInnerHoles),
+        bgRemove.decontaminateEdge !== false,
+        bgRemove.mode || 'auto',
+        bgRemove.targetColor,
+        bgRemove.edgeShrink || 0,
+      );
     }
     if (hasNonDefaultAdjustments(adjustments)) {
       applyToneAdjustments(data, adjustments);

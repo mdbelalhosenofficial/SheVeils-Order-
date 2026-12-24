@@ -32,10 +32,12 @@ export interface LayerBounds {
 const imageElCache = new Map<string, Promise<HTMLImageElement | null>>();
 const processedLayerCache = new Map<string, HTMLCanvasElement>();
 const maskCanvasCache = new Map<string, HTMLCanvasElement>();
+const tintedLogoCache = new Map<string, HTMLCanvasElement>();
 
 export function clearStudioCaches(): void {
   processedLayerCache.clear();
   maskCanvasCache.clear();
+  tintedLogoCache.clear();
 }
 
 export function loadImageCached(src: string): Promise<HTMLImageElement | null> {
@@ -69,7 +71,9 @@ export function preloadImageSync(src: string, onReady?: () => void): HTMLImageEl
     return null;
   }
   const img = new Image();
-  img.crossOrigin = 'anonymous';
+  if (/^https?:\/\//i.test(src)) {
+    img.crossOrigin = 'anonymous';
+  }
   img.onload = () => onReady?.();
   img.onerror = () => {
     syncImageMap.delete(src);
@@ -96,14 +100,8 @@ function getProcessedImageCanvas(
     layer.flipH ||
     layer.flipV;
 
-  const useAiMatte =
-    layer.bgRemoveEnabled &&
-    (layer.bgEngine === 'ai' || (!layer.bgEngine && Boolean(layer.aiMaskDataUrl))) &&
-    Boolean(layer.aiMaskDataUrl);
-  const aiMaskImg = useAiMatte && layer.aiMaskDataUrl ? getImageElSync(layer.aiMaskDataUrl) : null;
-  const aiMaskTag = aiMaskImg && layer.aiMaskDataUrl ? `${layer.aiMaskDataUrl.slice(-24)}:${layer.aiMaskDataUrl.length}:${layer.bgMaskShift || 0}` : 'noai';
-
-  const cacheKey = `${layer.id}|${qualityEdge}|${layer.src.slice(-32)}|${layer.bgRemoveEnabled ? `${useAiMatte ? 'ai' : 'col'}:${aiMaskTag}:${layer.bgRemoveMode || 'auto'}:${layer.bgTargetColor || ''}:${layer.bgTolerance}:${layer.bgFeather}:${layer.bgRemoveHoles ? 1 : 0}:${layer.bgDecontaminate === false ? 0 : 1}` : '0'}|${layer.brightness}:${layer.contrast}:${layer.saturation}:${layer.blacks}:${layer.warmth}:${layer.sharpness}|${layer.flipH ? 1 : 0}${layer.flipV ? 1 : 0}`;
+  const edgeShrink = Math.max(0, Math.min(4, Math.round(layer.bgEdgeShrink || 0)));
+  const cacheKey = `${layer.id}|${qualityEdge}|${layer.src.slice(-32)}|${layer.bgRemoveEnabled ? `col:${layer.bgRemoveMode || 'auto'}:${layer.bgTargetColor || ''}:${layer.bgTolerance}:${layer.bgFeather}:${edgeShrink}:${layer.bgRemoveHoles ? 1 : 0}:${layer.bgDecontaminate === false ? 0 : 1}` : '0'}|${layer.brightness}:${layer.contrast}:${layer.saturation}:${layer.blacks}:${layer.warmth}:${layer.sharpness}|${layer.flipH ? 1 : 0}${layer.flipV ? 1 : 0}`;
 
   let fxCanvas: HTMLCanvasElement;
   const hit = processedLayerCache.get(cacheKey);
@@ -139,12 +137,11 @@ function getProcessedImageCanvas(
         bgRemove: {
           ...DEFAULT_BG_REMOVE,
           enabled: layer.bgRemoveEnabled,
-          aiMaskImage: aiMaskImg,
-          maskShift: layer.bgMaskShift || 0,
           mode: layer.bgRemoveMode || 'auto',
           targetColor: layer.bgTargetColor,
           tolerance: layer.bgTolerance,
           feather: layer.bgFeather,
+          edgeShrink,
           removeInnerHoles: Boolean(layer.bgRemoveHoles),
           decontaminateEdge: layer.bgDecontaminate !== false,
           backdrop: 'transparent',
@@ -1753,7 +1750,6 @@ function drawImageLayer(
   compareOriginal = false,
 ): LayerBounds {
   const img = preloadImageSync(layer.src, onImageLoaded);
-  if (layer.aiMaskDataUrl) preloadImageSync(layer.aiMaskDataUrl, onImageLoaded);
   if (layer.maskDataUrl) preloadImageSync(layer.maskDataUrl, onImageLoaded);
 
   const imgAspect =
@@ -1857,6 +1853,103 @@ function drawImageLayer(
   return { cx, cy, w, h, rotationRad: (layer.rotation * Math.PI) / 180 };
 }
 
+function getTintedLogoCanvas(
+  img: HTMLImageElement,
+  srcKey: string,
+  tintColor: string,
+  tintGradientEnd?: string | null,
+): HTMLCanvasElement {
+  const gradKey = tintGradientEnd && tintGradientEnd !== tintColor ? tintGradientEnd : '';
+  const key = `${srcKey.slice(-48)}|${srcKey.length}|${tintColor}|${gradKey}`;
+  const cached = tintedLogoCache.get(key);
+  if (cached) return cached;
+
+  const nw = img.naturalWidth || 512;
+  const nh = img.naturalHeight || 256;
+  const maxEdge = 1024;
+  const scale = Math.min(1, maxEdge / Math.max(nw, nh));
+  const tw = Math.max(16, Math.round(nw * scale));
+  const th = Math.max(16, Math.round(nh * scale));
+
+  const off = document.createElement('canvas');
+  off.width = tw;
+  off.height = th;
+  const octx = off.getContext('2d');
+  if (octx) {
+    octx.imageSmoothingEnabled = true;
+    octx.imageSmoothingQuality = 'high';
+    octx.drawImage(img, 0, 0, tw, th);
+
+    // If the logo is an opaque JPG/PNG (no transparent corners), automatically extract
+    // its foreground alpha against the dominant corner color so tinting never fills a solid box.
+    try {
+      const imgData = octx.getImageData(0, 0, tw, th);
+      const d = imgData.data;
+      const sampleIdx = [
+        0,
+        (tw - 1) * 4,
+        (th - 1) * tw * 4,
+        ((th - 1) * tw + (tw - 1)) * 4,
+        Math.floor(tw / 2) * 4,
+        ((th - 1) * tw + Math.floor(tw / 2)) * 4,
+      ];
+      let hasTransparency = false;
+      let bgR = 0;
+      let bgG = 0;
+      let bgB = 0;
+      let opaqueCorners = 0;
+      for (const idx of sampleIdx) {
+        if (d[idx + 3] < 220) {
+          hasTransparency = true;
+          break;
+        }
+        bgR += d[idx];
+        bgG += d[idx + 1];
+        bgB += d[idx + 2];
+        opaqueCorners++;
+      }
+
+      if (!hasTransparency && opaqueCorners > 0) {
+        bgR /= opaqueCorners;
+        bgG /= opaqueCorners;
+        bgB /= opaqueCorners;
+        for (let i = 0; i < d.length; i += 4) {
+          const dr = d[i] - bgR;
+          const dg = d[i + 1] - bgG;
+          const db = d[i + 2] - bgB;
+          const dist = Math.sqrt(dr * dr + dg * dg + db * db);
+          // Smooth ramp: background (< 24) -> 0, logo mark (> 92) -> 255
+          const alpha = Math.max(0, Math.min(255, Math.round(((dist - 24) / 68) * 255)));
+          d[i + 3] = alpha;
+        }
+        octx.putImageData(imgData, 0, 0);
+      }
+    } catch {
+      // Cross-origin tainted canvas: fall back directly to source-in tinting
+    }
+
+    octx.globalCompositeOperation = 'source-in';
+    if (gradKey) {
+      const grad = octx.createLinearGradient(0, 0, tw, th);
+      grad.addColorStop(0, tintColor);
+      grad.addColorStop(0.52, tintGradientEnd as string);
+      grad.addColorStop(1, tintColor);
+      octx.fillStyle = grad;
+    } else {
+      octx.fillStyle = tintColor;
+    }
+    octx.fillRect(0, 0, tw, th);
+    octx.globalCompositeOperation = 'source-over';
+  }
+
+  if (tintedLogoCache.size >= 36) {
+    const firstKey = tintedLogoCache.keys().next().value;
+    if (firstKey) tintedLogoCache.delete(firstKey);
+  }
+  tintedLogoCache.set(key, off);
+  return off;
+}
+
 function drawLogoLayer(
   ctx: CanvasRenderingContext2D,
   layer: LogoLayer,
@@ -1879,7 +1972,16 @@ function drawLogoLayer(
   if (img && img.naturalWidth > 0) {
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = 'high';
-    ctx.drawImage(img, -w / 2, -h / 2, w, h);
+    if (layer.shadowEnabled) {
+      ctx.shadowColor = layer.shadowColor || 'rgba(0,0,0,0.45)';
+      ctx.shadowBlur = Math.max(0, (layer.shadowBlur ?? 10) * (cw / 1080));
+      ctx.shadowOffsetX = 0;
+      ctx.shadowOffsetY = Math.max(0, 3 * (cw / 1080));
+    }
+    const source: CanvasImageSource = layer.tintColor
+      ? getTintedLogoCanvas(img, layer.src, layer.tintColor, layer.tintGradientEnd)
+      : img;
+    ctx.drawImage(source, -w / 2, -h / 2, w, h);
   }
   ctx.restore();
   return { cx, cy, w, h, rotationRad: (layer.rotation * Math.PI) / 180 };

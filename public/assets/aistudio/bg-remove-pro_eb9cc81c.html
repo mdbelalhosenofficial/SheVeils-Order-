@@ -1,0 +1,325 @@
+<!DOCTYPE html>
+<html lang="bn">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>BG Remove</title>
+<link href="https://fonts.googleapis.com/css2?family=Hind+Siliguri:wght@400;600;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light;--bg:#eef2f4;--card:#fff;--ink:#14232b;--mut:#566a74;--line:#c9d5da;--acc:#0b6e69;--on:#fff;--c1:#fff;--c2:#dde3e6}
+@media(prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#0f191e;--card:#17252c;--ink:#e6eef1;--mut:#9bb0ba;--line:#2e434d;--acc:#3cc2b6;--on:#06211f;--c1:#2a3940;--c2:#1d2b31}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 'Hind Siliguri',sans-serif}
+main{max-width:760px;margin:auto;padding:16px}
+h1{margin:0 0 12px;font-size:1.6rem}
+#drop{display:block;border:2px dashed var(--acc);border-radius:14px;padding:28px;text-align:center;background:var(--card);cursor:pointer}
+#file{position:absolute;opacity:0;width:1px;height:1px}
+#status{margin:10px 0;color:var(--mut)}
+progress{width:100%;accent-color:var(--acc)}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:8px 0}
+button,select{font:inherit;padding:8px 14px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink);cursor:pointer}
+button.on,#save{background:var(--acc);color:var(--on);border-color:var(--acc)}
+button:disabled{opacity:.5}
+input[type=range]{accent-color:var(--acc);vertical-align:middle}
+#stage{overflow:auto;max-height:70vh;border:1px solid var(--line);border-radius:12px}
+canvas{display:block;width:100%;touch-action:none;background:repeating-conic-gradient(var(--c2) 0 25%,var(--c1) 0 50%) 0/22px 22px}
+#cursor{position:fixed;pointer-events:none;border:2px solid var(--acc);box-shadow:0 0 0 1px #fff;border-radius:50%;transform:translate(-50%,-50%);z-index:5}
+#before{touch-action:none;user-select:none;-webkit-user-select:none}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+<h1>ব্যাকগ্রাউন্ড রিমুভ</h1>
+<div class="row"><label for="model">মান</label>
+<select id="model">
+<option value="isnet_fp16">ভালো (প্রস্তাবিত)</option>
+<option value="isnet">সর্বোচ্চ (ধীর)</option>
+<option value="isnet_quint8">দ্রুত</option>
+</select></div>
+<label id="drop">ছবি বাছুন বা এখানে টেনে আনুন<input type="file" id="file" accept="image/*"></label>
+<div id="status" role="status"></div>
+<progress id="bar" max="100" hidden></progress>
+<section id="editor" hidden>
+<div class="row">
+<button data-mode="erase" class="on">মুছুন</button>
+<button data-mode="restore">ফিরিয়ে আনুন</button>
+<button data-mode="move">সরান</button>
+<button id="undo">আনডু</button>
+<button id="redo">রিডু</button>
+<button id="clean">কিনারা পরিষ্কার</button>
+<button id="before">আসল দেখুন (চেপে ধরুন)</button>
+</div>
+<div class="row">
+<label>ব্রাশ <input type="range" id="size" min="5" max="80" value="28"></label>
+<label>জুম <input type="range" id="zoom" min="100" max="400" value="100"></label>
+</div>
+<div id="stage"><canvas id="view"></canvas></div>
+<div class="row">
+<label>পেছনে <select id="bgType"><option value="">স্বচ্ছ</option><option value="color">রং</option><option value="image">ছবি</option></select></label>
+<input type="color" id="color" value="#ffffff" aria-label="রং বাছুন">
+<input type="file" id="bgFile" accept="image/*" aria-label="পেছনের ছবি" hidden>
+<button id="retry">আবার AI চালান</button>
+</div>
+<div class="row">
+<label>সাইজ <select id="shape"><option value="">আসল</option><option value="1">১:১ (1080×1080)</option><option value="1.25">৪:৫ (1080×1350)</option></select></label>
+<select id="format" aria-label="ফরম্যাট"><option value="png">PNG</option><option value="jpeg">JPG</option></select>
+<button id="save">ডাউনলোড</button>
+</div>
+</section>
+</main>
+<div id="cursor" hidden></div>
+<script type="module">
+const $ = id => document.getElementById(id);
+const view = $('view'), ctx = view.getContext('2d');
+const orig = document.createElement('canvas'), mask = document.createElement('canvas');
+const mctx = mask.getContext('2d');
+const VERSION = '1.7.0';
+let undoStack = [], mode = 'erase', last = null, busy = false, queued = false, fileName = 'image', lib;
+const say = text => $('status').textContent = text;
+
+async function loadLib() {
+  if (lib) return lib;
+  const urls = [
+    `https://cdn.jsdelivr.net/npm/@imgly/background-removal@${VERSION}/+esm`,
+    `https://esm.sh/@imgly/background-removal@${VERSION}?deps=onnxruntime-web@1.21.0`
+  ];
+  let error;
+  for (const url of urls) {
+    try {
+      const m = await import(url);
+      lib = m.removeBackground || m.default;
+      if (lib) return lib;
+    } catch (e) { error = e; }
+  }
+  throw error || new Error('লাইব্রেরি লোড হয়নি');
+}
+
+let redoStack = [], peek = false, bgImage = null;
+function fillBg(c, w, h) {
+  const type = $('bgType').value;
+  if (type === 'color') { c.fillStyle = $('color').value; c.fillRect(0, 0, w, h); }
+  if (type === 'image' && bgImage) {
+    const k = Math.max(w / bgImage.width, h / bgImage.height);
+    c.drawImage(bgImage, (w - bgImage.width * k) / 2, (h - bgImage.height * k) / 2, bgImage.width * k, bgImage.height * k);
+  }
+}
+function paint(c, withBg = true) {
+  c.globalCompositeOperation = 'source-over';
+  c.clearRect(0, 0, orig.width, orig.height);
+  c.drawImage(orig, 0, 0);
+  c.globalCompositeOperation = 'destination-in';
+  c.drawImage(mask, 0, 0);
+  if (withBg) { c.globalCompositeOperation = 'destination-over'; fillBg(c, orig.width, orig.height); }
+  c.globalCompositeOperation = 'source-over';
+}
+function render() {
+  if (queued) return;
+  queued = true;
+  requestAnimationFrame(() => {
+    queued = false;
+    if (peek) { ctx.clearRect(0, 0, view.width, view.height); ctx.drawImage(orig, 0, 0); }
+    else paint(ctx);
+  });
+}
+function canvas(w, h) {
+  const c = document.createElement('canvas');
+  c.width = w; c.height = h;
+  return c;
+}
+function copyMask() {
+  const c = canvas(mask.width, mask.height);
+  c.getContext('2d').drawImage(mask, 0, 0);
+  return c;
+}
+function snapshot() {
+  undoStack.push(copyMask());
+  if (undoStack.length > 6) undoStack.shift();
+  redoStack = [];
+}
+function lock(on) {
+  for (const id of ['file', 'retry', 'save', 'undo', 'redo', 'clean', 'model']) $(id).disabled = on;
+}
+
+async function runAI() {
+  if (busy) return;
+  busy = true; lock(true);
+  $('bar').hidden = false; $('bar').removeAttribute('value');
+  say('AI কাজ করছে… প্রথমবার মডেল ডাউনলোডে কয়েক মিনিট লাগতে পারে।');
+  try {
+    const remove = await loadLib();
+    const input = await new Promise(r => orig.toBlob(r, 'image/png'));
+    const out = await remove(input, {
+      model: $('model').value,
+      output: { format: 'image/png' },
+      progress: (key, current, total) => {
+        if (key.startsWith('fetch') && total) $('bar').value = current / total * 100;
+        else $('bar').removeAttribute('value');
+      }
+    });
+    const result = await createImageBitmap(out);
+    snapshot();
+    mctx.clearRect(0, 0, mask.width, mask.height);
+    mctx.drawImage(result, 0, 0, mask.width, mask.height);
+    render();
+    say('হয়ে গেছে। ভুল থাকলে ব্রাশ দিয়ে ঠিক করুন।');
+  } catch (e) {
+    console.error(e);
+    say('AI চালানো যায়নি: ' + e.message + ' — ইন্টারনেট দেখে "আবার AI চালান" চাপুন।');
+  }
+  busy = false; lock(false); $('bar').hidden = true;
+}
+
+async function openFile(f) {
+  if (!f || !f.type.startsWith('image/')) return say('একটা ছবির ফাইল বাছুন।');
+  const img = new Image(), url = URL.createObjectURL(f);
+  img.src = url;
+  try { await img.decode(); }
+  catch { return say('এই ছবি খোলা যাচ্ছে না। JPG বা PNG দিন।'); }
+  const k = Math.min(1, 3000 / Math.max(img.width, img.height));
+  for (const c of [orig, mask, view]) {
+    c.width = Math.round(img.width * k);
+    c.height = Math.round(img.height * k);
+  }
+  orig.getContext('2d').drawImage(img, 0, 0, orig.width, orig.height);
+  URL.revokeObjectURL(url);
+  mctx.fillRect(0, 0, mask.width, mask.height);
+  undoStack = []; redoStack = [];
+  fileName = f.name.replace(/\.\w+$/, '');
+  $('editor').hidden = false;
+  render();
+  runAI();
+}
+
+function point(e) {
+  const r = view.getBoundingClientRect(), k = view.width / r.width;
+  return { x: (e.clientX - r.left) * k, y: (e.clientY - r.top) * k, w: $('size').value * k };
+}
+function stroke(a, b) {
+  mctx.globalCompositeOperation = mode === 'erase' ? 'destination-out' : 'source-over';
+  mctx.lineWidth = b.w;
+  mctx.lineCap = 'round';
+  mctx.strokeStyle = '#000';
+  mctx.beginPath();
+  mctx.moveTo(a.x, a.y);
+  mctx.lineTo(b.x + 0.01, b.y);
+  mctx.stroke();
+  mctx.globalCompositeOperation = 'source-over';
+  render();
+}
+view.onpointerdown = e => {
+  if (mode === 'move' || busy) return;
+  view.setPointerCapture(e.pointerId);
+  snapshot();
+  last = point(e);
+  stroke(last, last);
+};
+view.onpointermove = e => {
+  if (!last) return;
+  const p = point(e);
+  stroke(last, p);
+  last = p;
+};
+view.onpointerup = view.onpointercancel = () => last = null;
+
+const modeButtons = document.querySelectorAll('[data-mode]');
+modeButtons.forEach(b => b.onclick = () => {
+  mode = b.dataset.mode;
+  modeButtons.forEach(x => x.classList.toggle('on', x === b));
+  view.style.touchAction = mode === 'move' ? 'auto' : 'none';
+});
+function step(from, to) {
+  if (busy || !from.length) return;
+  to.push(copyMask());
+  mctx.globalCompositeOperation = 'copy';
+  mctx.drawImage(from.pop(), 0, 0);
+  mctx.globalCompositeOperation = 'source-over';
+  render();
+}
+$('undo').onclick = () => step(undoStack, redoStack);
+$('redo').onclick = () => step(redoStack, undoStack);
+$('clean').onclick = () => {
+  snapshot();
+  const d = mctx.getImageData(0, 0, mask.width, mask.height);
+  for (let i = 3; i < d.data.length; i += 4) d.data[i] = (d.data[i] - 40) * 255 / 175;
+  mctx.putImageData(d, 0, 0);
+  render();
+  say('কিনারা পরিষ্কার হয়েছে। পছন্দ না হলে আনডু চাপুন।');
+};
+const hold = on => { peek = on; render(); };
+$('before').onpointerdown = () => hold(true);
+$('before').onpointerup = $('before').onpointerleave = $('before').onpointercancel = () => hold(false);
+function moveCursor(e) {
+  const c = $('cursor');
+  c.hidden = mode === 'move';
+  c.style.width = c.style.height = $('size').value + 'px';
+  c.style.left = e.clientX + 'px';
+  c.style.top = e.clientY + 'px';
+}
+view.addEventListener('pointermove', moveCursor);
+view.addEventListener('pointerdown', moveCursor);
+view.addEventListener('pointerleave', () => $('cursor').hidden = true);
+view.addEventListener('pointerup', e => { if (e.pointerType === 'touch') $('cursor').hidden = true; });
+addEventListener('keydown', e => {
+  if (!(e.ctrlKey || e.metaKey)) return;
+  const k = e.key.toLowerCase();
+  if (k === 'z') { e.preventDefault(); $(e.shiftKey ? 'redo' : 'undo').click(); }
+  if (k === 'y') { e.preventDefault(); $('redo').click(); }
+});
+addEventListener('paste', e => {
+  const f = e.clipboardData.files[0];
+  if (f && !busy) openFile(f);
+});
+$('zoom').oninput = e => view.style.width = e.target.value + '%';
+$('bgType').onchange = () => { $('bgFile').hidden = $('bgType').value !== 'image'; render(); };
+$('color').oninput = () => { $('bgType').value = 'color'; $('bgFile').hidden = true; render(); };
+$('bgFile').onchange = async e => {
+  const f = e.target.files[0];
+  if (!f) return;
+  const img = new Image();
+  img.src = URL.createObjectURL(f);
+  try { await img.decode(); bgImage = img; render(); }
+  catch { say('এই ছবি খোলা যাচ্ছে না।'); }
+};
+$('retry').onclick = runAI;
+function bounds(c) {
+  const { data } = c.getContext('2d').getImageData(0, 0, c.width, c.height);
+  let x0 = c.width, y0 = c.height, x1 = -1, y1 = -1;
+  for (let y = 0; y < c.height; y++)
+    for (let x = 0; x < c.width; x++)
+      if (data[(y * c.width + x) * 4 + 3] > 20) {
+        x0 = Math.min(x0, x); x1 = Math.max(x1, x);
+        y0 = Math.min(y0, y); y1 = Math.max(y1, y);
+      }
+  return x1 < 0 ? null : { x: x0, y: y0, w: x1 - x0 + 1, h: y1 - y0 + 1 };
+}
+function compose() {
+  const subject = canvas(orig.width, orig.height);
+  paint(subject.getContext('2d'), false);
+  const shape = +$('shape').value, b = shape ? bounds(subject) : null;
+  const out = b ? canvas(1080, 1080 * shape) : canvas(orig.width, orig.height);
+  const c = out.getContext('2d');
+  if ($('format').value === 'jpeg') { c.fillStyle = '#fff'; c.fillRect(0, 0, out.width, out.height); }
+  fillBg(c, out.width, out.height);
+  if (b) {
+    const k = Math.min(out.width * 0.9 / b.w, out.height * 0.9 / b.h);
+    c.drawImage(subject, b.x, b.y, b.w, b.h, (out.width - b.w * k) / 2, (out.height - b.h * k) / 2, b.w * k, b.h * k);
+  } else c.drawImage(subject, 0, 0);
+  return out;
+}
+$('save').onclick = () => {
+  const type = $('format').value;
+  compose().toBlob(blob => {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = fileName + '-no-bg.' + (type === 'jpeg' ? 'jpg' : 'png');
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  }, 'image/' + type, 0.92);
+};
+$('file').onchange = e => { openFile(e.target.files[0]); e.target.value = ''; };
+$('drop').ondragover = e => e.preventDefault();
+$('drop').ondrop = e => { e.preventDefault(); if (!busy) openFile(e.dataTransfer.files[0]); };
+</script>
+</body>
+</html>
