@@ -1035,7 +1035,6 @@ export const SettingsPage: React.FC<{ topSlot?: React.ReactNode }> = ({ topSlot 
     }
   };
 
-  const logoUrl = getMediaUrl(compLogo);
   const devPhotoUrl = getMediaUrl(settings?.company?.developer_photo_path);
   const selfMember = staffList.find((m) => m.id === (user?.id || staff?.id)) || staff;
   const selfSched = resolveStaffDutySchedule(selfMember, settings);
@@ -1046,48 +1045,6 @@ export const SettingsPage: React.FC<{ topSlot?: React.ReactNode }> = ({ topSlot 
       {/* 1. Organization Logo Header (Tap logo or header to expand Organization & Account Details) */}
       <section className="bg-[var(--surface)] border border-[var(--border)] rounded-2xl overflow-hidden">
         <div className="p-3.5 flex items-center gap-3">
-          <button
-            type="button"
-            onClick={() => {
-              triggerHaptic('light');
-              setOrgDetailsOpen((prev) => !prev);
-            }}
-            aria-expanded={orgDetailsOpen}
-            aria-label={lang === 'bn' ? 'প্রতিষ্ঠানের তথ্য দেখুন' : 'Show organization details'}
-            className={`w-14 h-14 rounded-2xl border overflow-hidden flex items-center justify-center shrink-0 relative cursor-pointer tactile p-1.5 ${
-              logoUrl
-                ? 'bg-[#144530] border-[#144530]'
-                : 'bg-[var(--surface-2)] border-[var(--border)]'
-            }`}
-          >
-            {logoUrl ? (
-              <img
-                src={logoUrl}
-                alt={compName || 'SheVeils'}
-                onError={(e) => {
-                  const img = e.currentTarget as HTMLImageElement;
-                  if (!img.src.endsWith('/assets/catalog/sheveils-logo-light.png')) {
-                    img.src = '/assets/catalog/sheveils-logo-light.png';
-                  }
-                }}
-                className="w-full h-full object-contain"
-              />
-            ) : (
-              <>
-                <img
-                  src="/assets/catalog/sheveils-logo-dark.png"
-                  alt={compName || 'SheVeils'}
-                  className="w-full h-full object-contain dark:hidden"
-                />
-                <img
-                  src="/assets/catalog/sheveils-logo-light.png"
-                  alt={compName || 'SheVeils'}
-                  className="w-full h-full object-contain hidden dark:block"
-                />
-              </>
-            )}
-          </button>
-
           <button
             type="button"
             onClick={() => {

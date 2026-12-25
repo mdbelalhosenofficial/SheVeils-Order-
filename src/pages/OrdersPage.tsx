@@ -40,7 +40,10 @@ import {
   isExcludedFromRevenueStatus,
   normalizeOrderStatus,
 } from '@/lib/orderStatus';
-import { pickFresherOrder } from '@/lib/offlineOrdersStore';
+import {
+  isMirrorReadyForLocalAnalytics,
+  pickFresherOrder,
+} from '@/lib/offlineOrdersStore';
 import { ORDER_SOURCES, SourceIcon, getSourceLabel } from '@/components/SourceBadge';
 import { OrderCard } from '@/components/OrderCard';
 import {
@@ -594,24 +597,42 @@ export const OrdersPage: React.FC = () => {
     return t('all_orders');
   }, [dateFilter, t]);
 
-  // Pull ALL matching orders from Supabase (never limited by infinite scroll pagination!)
+  // Pull ALL matching orders — instant from local mirror when ready, never hangs on slow networks
   const resolveAllOrdersForPrintOrExport = async (): Promise<Order[]> => {
     if (selectedIds.size > 0) {
       return combinedVisibleOrders.filter((o) => selectedIds.has(o.id));
     }
-    if (navigator.onLine) {
-      try {
-        const range = getDateRangeIso(dateFilter);
-        const serverAll = await fetchAllOrdersForPrint({
-          search: searchInput,
-          dateFrom: range.from,
-          dateTo: range.to,
-          statusFilter,
-          sourceFilter,
-          staffFilter: canViewAllOrders ? staffFilter : undefined,
-          canViewAllOrders,
-          userId: user?.id,
-        });
+    const localPool = baseMatchingOrders.filter((o) =>
+      statusFilter === 'all' ? true : normalizeOrderStatus(o.status) === statusFilter,
+    );
+    const fallbackOrders =
+      localPool.length > combinedVisibleOrders.length ? localPool : combinedVisibleOrders;
+
+    const mirrorReady =
+      Boolean(user?.id) && isMirrorReadyForLocalAnalytics(user!.id, canViewAllOrders);
+
+    // Fast path: if full mirror is already synced locally (or offline), print in 0ms!
+    if ((mirrorReady && fallbackOrders.length > 0) || !navigator.onLine) {
+      return fallbackOrders;
+    }
+
+    try {
+      const range = getDateRangeIso(dateFilter);
+      const serverPromise = fetchAllOrdersForPrint({
+        search: searchInput,
+        dateFrom: range.from,
+        dateTo: range.to,
+        statusFilter,
+        sourceFilter,
+        staffFilter: canViewAllOrders ? staffFilter : undefined,
+        canViewAllOrders,
+        userId: user?.id,
+      });
+      const timeoutPromise = new Promise<null>((resolve) =>
+        window.setTimeout(() => resolve(null), 2500),
+      );
+      const serverAll = await Promise.race([serverPromise, timeoutPromise]);
+      if (serverAll) {
         const seen = new Set<string>();
         const merged: Order[] = [];
         for (const o of [...filteredQueueOrders, ...serverAll]) {
@@ -620,14 +641,11 @@ export const OrdersPage: React.FC = () => {
           merged.push(o);
         }
         return merged;
-      } catch {
-        // Fallback to full local cached pool if network drops mid-fetch
       }
+    } catch {
+      // Fallback to local cached pool if network drops mid-fetch
     }
-    const localPool = baseMatchingOrders.filter((o) =>
-      statusFilter === 'all' ? true : normalizeOrderStatus(o.status) === statusFilter,
-    );
-    return localPool.length > combinedVisibleOrders.length ? localPool : combinedVisibleOrders;
+    return fallbackOrders;
   };
 
   // Direct A4 Portrait Print (fetches ALL matching orders first!)

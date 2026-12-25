@@ -2,7 +2,8 @@ import type { CompanySettings, Order } from '@/types';
 import type { Lang } from '@/i18n';
 import { capitalizeMethod, getDueAmount, getPaidAmount } from './format';
 import { saveOrShareDataUrl } from './native';
-import { CATALOG_BRAND_SLOGAN, CATALOG_LOGO_DARK_URL } from './catalogExporter';
+import { CATALOG_BRAND_SLOGAN } from './catalogExporter';
+import { PRINT_LOGO_DARK_DATA_URL } from './printLogo';
 
 function esc(s: unknown): string {
   return String(s ?? '').replace(/[&<>"']/g, (c) =>
@@ -36,11 +37,8 @@ export function buildReceiptHtml(
       ? 'background:#FFF4E5; color:#E65100;'
       : 'background:#FFEBEE; color:#C62828;';
 
-  const origin =
-    typeof window !== 'undefined' && window.location?.origin ? window.location.origin : '';
-  const officialLogoUrl = `${origin}${CATALOG_LOGO_DARK_URL}`;
   const logoFallbackName = esc(company.name || 'SheVeils');
-  const logoHtml = `<img src="${esc(officialLogoUrl)}" crossorigin="anonymous" alt="${logoFallbackName}" data-receipt-logo="1" style="height:56px;width:auto;max-width:210px;display:block;object-fit:contain;background:transparent;"><span data-receipt-logo-fallback="1" style="display:none;font-size:24px;font-weight:800;color:#144530;line-height:1;">${logoFallbackName}</span>`;
+  const logoHtml = `<img src="${PRINT_LOGO_DARK_DATA_URL}" alt="${logoFallbackName}" data-receipt-logo="1" style="height:56px;width:auto;max-width:210px;display:block;object-fit:contain;background:transparent;"><span data-receipt-logo-fallback="1" style="display:none;font-size:24px;font-weight:800;color:#144530;line-height:1;">${logoFallbackName}</span>`;
 
   const itemsHtml = (order.items || [])
     .map((it) => {
@@ -279,14 +277,18 @@ export function printSingleReceipt(order: Order, company: CompanySettings, lang:
   };
 
   if (imgs.length === 0) {
-    window.setTimeout(triggerPrint, 250);
+    window.setTimeout(triggerPrint, 30);
     return;
   }
 
   let pending = imgs.length;
   const onSettled = () => {
     pending -= 1;
-    if (pending <= 0) window.setTimeout(triggerPrint, 100);
+    if (pending <= 0) {
+      iframe.contentWindow?.requestAnimationFrame(() => {
+        window.setTimeout(triggerPrint, 30);
+      });
+    }
   };
   imgs.forEach((img) => {
     if (img.complete) {
@@ -296,5 +298,5 @@ export function printSingleReceipt(order: Order, company: CompanySettings, lang:
       img.addEventListener('error', onSettled, { once: true });
     }
   });
-  window.setTimeout(triggerPrint, 1500);
+  window.setTimeout(triggerPrint, 400);
 }

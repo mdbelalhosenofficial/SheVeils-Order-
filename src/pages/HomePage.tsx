@@ -56,7 +56,6 @@ import {
 } from '@/lib/duty';
 import { exportOrdersCSV } from '@/lib/exportData';
 import { copyTextNativeOrWeb, isNativeApp } from '@/lib/native';
-import { getMediaUrl } from '@/lib/supabase';
 import {
   buildOrdersPrintHtml,
   hasNativePrintBridge,
@@ -359,34 +358,6 @@ export const HomePage: React.FC = () => {
       {/* Meta Business Suite Welcome Header */}
       <section className="glass-panel rounded-2xl px-3.5 py-3 flex items-center justify-between gap-3">
         <div className="flex items-center gap-3 min-w-0 flex-1">
-          {getMediaUrl(company.logo_path) ? (
-            <div className="w-10 h-10 rounded-full bg-[#144530] border border-[#144530] shrink-0 flex items-center justify-center p-1 overflow-hidden">
-              <img
-                src={getMediaUrl(company.logo_path) || '/assets/catalog/sheveils-logo-light.png'}
-                alt={company.name || 'SheVeils'}
-                onError={(e) => {
-                  const img = e.currentTarget as HTMLImageElement;
-                  if (!img.src.endsWith('/assets/catalog/sheveils-logo-light.png')) {
-                    img.src = '/assets/catalog/sheveils-logo-light.png';
-                  }
-                }}
-                className="w-full h-full object-contain"
-              />
-            </div>
-          ) : (
-            <div className="w-10 h-10 rounded-full bg-[var(--surface-2)] border border-[var(--border)] shrink-0 flex items-center justify-center p-1 overflow-hidden">
-              <img
-                src="/assets/catalog/sheveils-logo-dark.png"
-                alt={company.name || 'SheVeils'}
-                className="w-full h-full object-contain dark:hidden"
-              />
-              <img
-                src="/assets/catalog/sheveils-logo-light.png"
-                alt={company.name || 'SheVeils'}
-                className="w-full h-full object-contain hidden dark:block"
-              />
-            </div>
-          )}
           <div className="min-w-0 flex-1">
             <h1 className="text-[15px] sm:text-base font-extrabold text-[var(--text)] tracking-tight truncate">
               {lang === 'bn' ? `স্বাগতম, ${firstName}` : `Welcome, ${firstName}`}

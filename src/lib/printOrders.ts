@@ -4,7 +4,8 @@ import { formatCompactItemCode, getPaymentBreakdown } from './format';
 import { ORDER_STATUSES, getOrderStatusLabel, normalizeOrderStatus } from './orderStatus';
 import { saveTextFileNativeOrWeb } from './native';
 import { maskPhoneNumber } from './permissions';
-import { CATALOG_BRAND_SLOGAN, CATALOG_LOGO_DARK_URL } from './catalogExporter';
+import { CATALOG_BRAND_SLOGAN } from './catalogExporter';
+import { PRINT_LOGO_DARK_DATA_URL } from './printLogo';
 
 declare global {
   interface Window {
@@ -113,11 +114,8 @@ export function buildOrdersPrintHtml(params: {
     })
     .join('');
 
-  const origin =
-    typeof window !== 'undefined' && window.location?.origin ? window.location.origin : '';
-  const officialLogoUrl = `${origin}${CATALOG_LOGO_DARK_URL}`;
   const logoFallbackName = esc(company.name || 'SheVeils');
-  const logoHtml = `<img src="${esc(officialLogoUrl)}" crossorigin="anonymous" alt="${logoFallbackName}" style="height:40px;width:auto;max-width:165px;object-fit:contain;display:block;background:transparent;" onerror="this.style.display='none';if(this.nextElementSibling){this.nextElementSibling.style.display='inline-block';}" /><span style="display:none;font-size:19pt;font-weight:800;color:#144530;line-height:1;">${logoFallbackName}</span>`;
+  const logoHtml = `<img src="${PRINT_LOGO_DARK_DATA_URL}" alt="${logoFallbackName}" style="height:40px;width:auto;max-width:165px;object-fit:contain;display:block;background:transparent;" />`;
 
   const printedAt = new Date().toLocaleString(isBn ? 'bn-BD' : 'en-GB');
   const headers = `<tr>
@@ -319,16 +317,18 @@ export function printOrdersHtmlDirect(html: string, jobName = 'SheVeils-Order-Re
     }, 1000);
   };
   win.onafterprint = cleanup;
-  setTimeout(() => {
-    try {
-      win.focus();
-      win.print();
-    } finally {
-      setTimeout(() => {
-        if (iframe.parentNode) document.body.removeChild(iframe);
-      }, 60_000);
-    }
-  }, 500);
+  win.requestAnimationFrame(() => {
+    window.setTimeout(() => {
+      try {
+        win.focus();
+        win.print();
+      } finally {
+        window.setTimeout(() => {
+          if (iframe.parentNode) document.body.removeChild(iframe);
+        }, 60_000);
+      }
+    }, 30);
+  });
   return true;
 }
 

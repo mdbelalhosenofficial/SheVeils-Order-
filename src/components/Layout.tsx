@@ -7,6 +7,7 @@ import {
   CloudOff,
   CloudUpload,
   Download,
+  Home,
   Layers,
   Loader2,
   Menu,
@@ -30,7 +31,7 @@ import {
   useSyncStore,
 } from '@/hooks/useAppData';
 import { isNativeApp, subscribeNativeKeyboard } from '@/lib/native';
-import { getMediaUrl, isSupabaseConfigured, supabase } from '@/lib/supabase';
+import { isSupabaseConfigured, supabase } from '@/lib/supabase';
 import { isBelalAccount } from '@/lib/permissions';
 import { triggerHaptic } from '@/lib/haptics';
 import {
@@ -355,9 +356,6 @@ export const Layout: React.FC = () => {
 
   const { data: settings } = useSettings();
   const sync = useSyncStore();
-  const customLogoPath = settings?.company?.logo_path;
-  const hasCustomLogo = Boolean(getMediaUrl(customLogoPath));
-  const companyLogo = getMediaUrl(customLogoPath) || '/brand-logo.png';
   const updateReady = Boolean(availableUpdate);
 
   useEffect(() => {
@@ -532,21 +530,8 @@ export const Layout: React.FC = () => {
           to="/"
           end
           onClick={() => triggerHaptic('light')}
-          className="flex items-center gap-2 min-w-0 cursor-pointer shrink-0 touch-manipulation select-none"
+          className="flex items-center min-w-0 cursor-pointer shrink-0 touch-manipulation select-none"
         >
-          <img
-            src={companyLogo}
-            alt={settings?.company?.name || 'SheVeils'}
-            onError={(e) => {
-              const img = e.currentTarget as HTMLImageElement;
-              if (!img.src.endsWith('/brand-logo.png')) img.src = '/brand-logo.png';
-            }}
-            className={`w-7 h-7 rounded-full border shadow-xs shrink-0 ${
-              hasCustomLogo
-                ? 'object-contain p-0.5 bg-[#144530] border-[#144530]'
-                : 'object-cover bg-[var(--surface-2)] border-[var(--border)]'
-            }`}
-          />
           <img
             src="/assets/catalog/sheveils-logo-dark.png"
             alt={settings?.company?.name || 'SheVeils'}
@@ -717,27 +702,11 @@ export const Layout: React.FC = () => {
             >
               {({ isActive }) => (
                 <>
-                  <span
-                    className={`w-[26px] h-[26px] rounded-full p-[1.5px] flex items-center justify-center ${
-                      isActive
-                        ? 'ring-2 ring-[var(--primary)]'
-                        : 'ring-1 ring-[var(--border-strong)]'
+                  <Home
+                    className={`w-[22px] h-[22px] ${
+                      isActive ? 'text-[var(--primary)] stroke-[2.3]' : 'text-[var(--text-soft)]'
                     }`}
-                  >
-                    <img
-                      src={companyLogo}
-                      alt={lang === 'bn' ? 'হোম' : 'Home'}
-                      onError={(e) => {
-                        const img = e.currentTarget as HTMLImageElement;
-                        if (!img.src.endsWith('/brand-logo.png')) img.src = '/brand-logo.png';
-                      }}
-                      className={`w-full h-full rounded-full ${
-                        hasCustomLogo
-                          ? 'object-contain p-0.5 bg-[#144530]'
-                          : 'object-cover bg-[var(--surface-2)]'
-                      }`}
-                    />
-                  </span>
+                  />
                   <span
                     className={`text-[11px] leading-none whitespace-nowrap ${
                       isActive

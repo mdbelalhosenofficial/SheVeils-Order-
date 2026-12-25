@@ -977,6 +977,8 @@ public class MainActivity extends BridgeActivity {
                 try {
                     WebView printView = new WebView(MainActivity.this);
                     printView.getSettings().setJavaScriptEnabled(false);
+                    printView.getSettings().setBlockNetworkLoads(true);
+                    printView.getSettings().setLoadsImagesAutomatically(true);
                     printView.setWebViewClient(new WebViewClient() {
                         @Override
                         public void onPageFinished(WebView view, String url) {

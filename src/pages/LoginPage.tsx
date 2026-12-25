@@ -15,7 +15,7 @@ import { useAuth } from '@/hooks/useAuth';
 import { useI18n } from '@/i18n';
 import { useTheme } from '@/hooks/useTheme';
 import { useSettings } from '@/hooks/useAppData';
-import { getMediaUrl, isSupabaseConfigured } from '@/lib/supabase';
+import { isSupabaseConfigured } from '@/lib/supabase';
 import { isNativeApp } from '@/lib/native';
 import { triggerHaptic } from '@/lib/haptics';
 import { PWAInstallButton } from '@/components/PWAInstallButton';
@@ -25,7 +25,6 @@ export const LoginPage: React.FC = () => {
   const { lang, setLang, t } = useI18n();
   const { theme, toggleTheme } = useTheme();
   const { data: settings } = useSettings();
-  const logoSrc = getMediaUrl(settings?.company?.logo_path) || '/brand-logo.png';
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -107,19 +106,6 @@ export const LoginPage: React.FC = () => {
       {/* Clean Login Card */}
       <div className="w-full max-w-sm bg-[var(--surface)] border border-[var(--border)] rounded-3xl p-6 sm:p-7 shadow-sm">
         <div className="flex flex-col items-center text-center mb-6">
-          {getMediaUrl(settings?.company?.logo_path) ? (
-            <div className="w-16 h-16 rounded-full overflow-hidden bg-[#144530] border border-[#144530] p-1.5 mb-3 flex items-center justify-center">
-              <img
-                src={logoSrc}
-                alt={settings?.company?.name || 'SheVeils'}
-                onError={(e) => {
-                  const img = e.currentTarget as HTMLImageElement;
-                  if (!img.src.endsWith('/brand-logo.png')) img.src = '/brand-logo.png';
-                }}
-                className="w-full h-full object-contain"
-              />
-            </div>
-          ) : null}
           <h1 className="sr-only">{settings?.company?.name || 'SheVeils'}</h1>
           <img
             src="/assets/catalog/sheveils-logo-dark.png"
