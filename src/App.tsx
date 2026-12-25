@@ -13,6 +13,7 @@ import {
 
 const NewOrderPage = React.lazy(() => import('@/pages/NewOrderPage'));
 const PhotoStudioPage = React.lazy(() => import('@/pages/PhotoStudioPage'));
+const AiCleanerPage = React.lazy(() => import('@/pages/AiCleanerPage'));
 
 export function preloadRouteModule(path: string): void {
   if (path === '/new') void import('@/pages/NewOrderPage');
@@ -21,6 +22,7 @@ export function preloadRouteModule(path: string): void {
   else if (path === '/messages') void import('@/pages/MessagesPage');
   else if (path === '/more') void import('@/pages/MorePage');
   else if (path === '/studio') void import('@/pages/PhotoStudioPage');
+  else if (path === '/ai-cleaner') void import('@/pages/AiCleanerPage');
 }
 
 export function preloadAllRouteModules(): void {
@@ -125,6 +127,14 @@ export default function App() {
             element={
               <ProtectedRoute>
                 <PhotoStudioPage />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/ai-cleaner"
+            element={
+              <ProtectedRoute>
+                <AiCleanerPage />
               </ProtectedRoute>
             }
           />

@@ -14,7 +14,6 @@ import {
   ArrowUpToLine,
   Bold,
   Check,
-  CheckCircle2,
   ChevronDown,
   ChevronUp,
   CircleDot,
@@ -149,15 +148,6 @@ import {
   saveStudioDraft,
   type StudioDraft,
 } from '@/lib/studioDrafts';
-import {
-  blobToDataUrl,
-  formatBytesCompact,
-  sanitizeCleanFilename,
-  stripAiMetadataDeep,
-  stripAiMetadataLossless,
-  type StripMode,
-  type StripResult,
-} from '@/lib/metadataStripper';
 import { saveOrShareDataUrl } from '@/lib/native';
 import { triggerHaptic } from '@/lib/haptics';
 import TemplatePreviewThumb from '@/components/TemplatePreviewThumb';
@@ -382,14 +372,17 @@ export const PhotoStudioPage: React.FC = () => {
     return img?.id || doc.layers[0]?.id || null;
   });
 
-  const [activeTab, setActiveTab] = useState<StudioTab>(
-    launchRef.current?.initialTab || (launchRef.current?.initialImageUrl && !launchRef.current?.startBlank ? 'image' : 'background'),
-  );
+  const [activeTab, setActiveTab] = useState<StudioTab>(() => {
+    const t = launchRef.current?.initialTab;
+    if (t && t !== 'ai-clean') return t;
+    return launchRef.current?.initialImageUrl && !launchRef.current?.startBlank
+      ? 'image'
+      : 'background';
+  });
   const [pixTab, setPixTab] = useState<'templates' | 'text' | 'objects' | 'bg' | 'fx'>(() => {
     const t = launchRef.current?.initialTab;
     if (t === 'text') return 'text';
     if (t === 'background') return 'bg';
-    if (t === 'ai-clean') return 'fx';
     if (t === 'templates') return 'templates';
     if (t === 'image' || t === 'badge' || t === 'stickers' || t === 'add' || t === 'eraser' || t === 'magnifier') {
       return 'objects';
@@ -475,14 +468,6 @@ export const PhotoStudioPage: React.FC = () => {
   const [mlkitCutoutLayerId, setMlkitCutoutLayerId] = useState<string | null>(null);
   const [savingCutoutPng, setSavingCutoutPng] = useState(false);
 
-  // AI Label Metadata Stripper state
-  const [aiMode, setAiMode] = useState<StripMode>('lossless');
-  const [aiFile, setAiFile] = useState<File | null>(null);
-  const [aiPreviewUrl, setAiPreviewUrl] = useState<string | null>(null);
-  const [aiResult, setAiResult] = useState<StripResult | null>(null);
-  const [aiBusy, setAiBusy] = useState(false);
-  const [aiError, setAiError] = useState<string | null>(null);
-
   // Canvas & interaction refs
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const boundsRef = useRef<Map<string, LayerBounds>>(new Map());
@@ -512,7 +497,6 @@ export const PhotoStudioPage: React.FC = () => {
   const customLogoInputRef = useRef<HTMLInputElement | null>(null);
   const fontInputRef = useRef<HTMLInputElement | null>(null);
   const bgImageInputRef = useRef<HTMLInputElement | null>(null);
-  const aiInputRef = useRef<HTMLInputElement | null>(null);
 
   const format = useMemo(() => getFormatById(doc.formatId), [doc.formatId]);
   const selectedLayer = useMemo(
@@ -587,6 +571,13 @@ export const PhotoStudioPage: React.FC = () => {
       clearStudioCaches();
     };
   }, []);
+
+  // If launched directly into AI Cleaner, navigate to the dedicated standalone page
+  useEffect(() => {
+    if (launchRef.current?.initialTab === 'ai-clean') {
+      navigate('/ai-cleaner', { replace: true });
+    }
+  }, [navigate]);
 
   const pushHistory = useCallback(
     (snapshot?: StudioDocument) => {
@@ -2666,83 +2657,6 @@ export const PhotoStudioPage: React.FC = () => {
     }
   };
 
-  // AI metadata cleaner (Lossless binary strip + Deep pixel re-encode)
-  const handleAiFilePick = async (file: File | undefined, modeOverride?: StripMode) => {
-    if (!file) return;
-    const mode = modeOverride ?? aiMode;
-    setAiFile(file);
-    setAiError(null);
-    setAiResult(null);
-    setAiBusy(true);
-    try {
-      const prev = await readFileAsDataUrl(file);
-      setAiPreviewUrl(prev);
-      const result =
-        mode === 'deep'
-          ? await stripAiMetadataDeep(file)
-          : await stripAiMetadataLossless(file);
-      setAiResult(result);
-      triggerHaptic('success');
-    } catch (err) {
-      setAiError((err as Error).message || (lang === 'bn' ? 'ফাইল পড়া যায়নি' : 'Unsupported file'));
-    } finally {
-      setAiBusy(false);
-    }
-  };
-
-  const handleAiModeSwitch = (nextMode: StripMode) => {
-    if (nextMode === aiMode) return;
-    setAiMode(nextMode);
-    if (aiFile) {
-      void handleAiFilePick(aiFile, nextMode);
-    }
-  };
-
-  const handleClearAiCleaner = () => {
-    setAiFile(null);
-    setAiPreviewUrl(null);
-    setAiResult(null);
-    setAiError(null);
-  };
-
-  const handleDownloadAiClean = async () => {
-    if (!aiResult) return;
-    try {
-      const url = await blobToDataUrl(aiResult.cleanBlob);
-      const ext = aiResult.format === 'jpeg' ? 'jpg' : aiResult.format;
-      const cleanName = sanitizeCleanFilename(aiFile?.name, ext);
-      const res = await saveOrShareDataUrl({
-        dataUrl: url,
-        fileName: cleanName,
-        mimeType: aiResult.mimeType,
-        shareTitle: 'Clean Image',
-        preferShare: false,
-      });
-      triggerHaptic('success');
-      showToast(
-        res === 'shared'
-          ? lang === 'bn'
-            ? 'ক্লিন ছবি শেয়ারের জন্য প্রস্তুত'
-            : 'Clean image ready'
-          : aiResult.mode === 'deep'
-            ? lang === 'bn'
-              ? 'ডীপ ক্লিন ছবি সেভ হয়েছে'
-              : 'Deep cleaned image saved'
-            : lang === 'bn'
-              ? 'লসলেস ক্লিন ছবি সেভ হয়েছে'
-              : 'Clean image saved',
-      );
-    } catch (err) {
-      showToast((err as Error).message || 'Download failed', { variant: 'error' });
-    }
-  };
-
-  const handleUseAiCleanInStudio = async () => {
-    if (!aiResult) return;
-    const url = await blobToDataUrl(aiResult.cleanBlob);
-    await addImageFromSrc(url, 'Clean Photo');
-  };
-
   const tabs: Array<{
     id: StudioTab;
     labelBn: string;
@@ -2760,7 +2674,6 @@ export const PhotoStudioPage: React.FC = () => {
     { id: 'magnifier', labelBn: 'লুপ', labelEn: 'Loupe', Icon: Search },
     { id: 'position', labelBn: 'অ্যালাইন', labelEn: 'Arrange', Icon: Move },
     { id: 'layers', labelBn: 'লেয়ার', labelEn: 'Layers', Icon: Layers },
-    { id: 'ai-clean', labelBn: 'ক্লিনার', labelEn: 'AI Clean', Icon: ShieldCheck },
   ];
 
   const openSheetTool = (tool: StudioTab) => {
@@ -2840,16 +2753,6 @@ export const PhotoStudioPage: React.FC = () => {
         className="hidden"
         onChange={(e) => {
           void handleUploadBgImageFile(e.target.files?.[0]);
-          e.target.value = '';
-        }}
-      />
-      <input
-        ref={aiInputRef}
-        type="file"
-        accept="image/png,image/jpeg,image/webp"
-        className="hidden"
-        onChange={(e) => {
-          void handleAiFilePick(e.target.files?.[0]);
           e.target.value = '';
         }}
       />
@@ -3054,14 +2957,13 @@ export const PhotoStudioPage: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => {
-                    setPixTab('fx');
-                    openSheetTool('ai-clean');
                     setShowResetMenu(false);
+                    navigate('/ai-cleaner');
                   }}
                   className="w-full px-2.5 py-2 rounded-lg hover:bg-[var(--st-elev-hover)] flex items-center gap-2 text-left cursor-pointer"
                 >
                   <ShieldCheck className="w-3.5 h-3.5 text-[#2D70E8]" />
-                  <span>{lang === 'bn' ? 'AI লেবেল ক্লিনার' : 'AI Label Cleaner'}</span>
+                  <span>{lang === 'bn' ? 'AI ক্লিনার' : 'AI Cleaner'}</span>
                 </button>
                 {onSaveToProductRef.current && (
                   <button
@@ -5861,219 +5763,6 @@ export const PhotoStudioPage: React.FC = () => {
               </div>
             )}
 
-            {/* ==================== AI LABEL REMOVER ==================== */}
-            {activeTab === 'ai-clean' && (
-              <div className="space-y-3.5">
-                <div className="p-3 rounded-xl bg-[var(--st-elev)] border border-[var(--st-border)] space-y-2.5">
-                  <div className="flex items-center gap-1.5 font-semibold text-[var(--st-gold)]">
-                    <ShieldCheck className="w-4 h-4 text-[#C8A355]" />
-                    <span>
-                      {lang === 'bn'
-                        ? 'AI ও লুকানো ডেটা ক্লিনার'
-                        : 'AI & Hidden Data Cleaner'}
-                    </span>
-                  </div>
-
-                  {/* Lossless vs Deep Clean Mode Toggle */}
-                  <div className="grid grid-cols-2 gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => handleAiModeSwitch('lossless')}
-                      className={`h-8 rounded-lg text-[10.5px] font-semibold border cursor-pointer transition-colors ${
-                        aiMode === 'lossless'
-                          ? 'bg-[#2D70E8] border-[#2D70E8] text-white'
-                          : 'bg-[var(--st-surface)] border-[var(--st-border)] text-[var(--st-text-muted)]'
-                      }`}
-                    >
-                      {lang === 'bn' ? 'লসলেস (আসল কোয়ালিটি)' : 'Lossless Binary'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleAiModeSwitch('deep')}
-                      className={`h-8 rounded-lg text-[10.5px] font-semibold border cursor-pointer transition-colors ${
-                        aiMode === 'deep'
-                          ? 'bg-[#166241] border-[#166241] text-white'
-                          : 'bg-[var(--st-surface)] border-[var(--st-border)] text-[var(--st-text-muted)]'
-                      }`}
-                    >
-                      {lang === 'bn' ? 'ডীপ ক্লিন (রিসেভ)' : 'Deep Clean'}
-                    </button>
-                  </div>
-
-                  <p className="text-[10.5px] text-[var(--st-text-muted)] leading-relaxed">
-                    {aiMode === 'deep'
-                      ? lang === 'bn'
-                        ? 'ডীপ ক্লিন: নতুন ফ্রেশ ফাইল তৈরি করে সব C2PA, প্রম্পট, EXIF, XMP, WebP/PNG প্রাইভেট চাঙ্ক ও শেষের লুকানো বাইট সম্পূর্ণ মুছে ফেলে।'
-                        : 'Deep Clean: Re-encodes fresh pixels to wipe C2PA, prompts, EXIF, XMP, private chunks, and trailing hidden bytes completely.'
-                      : lang === 'bn'
-                        ? 'লসলেস: পিক্সেল পরিবর্তন ছাড়াই C2PA, প্রম্পট, EXIF, XMP, IPTC ও ছবির শেষে লুকানো ডেটা সরিয়ে দেয়।'
-                        : 'Lossless: Strips C2PA, prompts, EXIF, XMP, IPTC, and trailing hidden bytes without touching pixels.'}
-                  </p>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={() => aiInputRef.current?.click()}
-                  className="w-full h-16 rounded-xl border border-dashed border-white/20 hover:border-[#C8A355] bg-[var(--st-elev)]/60 flex flex-col items-center justify-center gap-1 cursor-pointer transition-colors"
-                >
-                  <Upload className="w-4 h-4 text-[#C8A355]" />
-                  <span className="font-medium text-[var(--st-text-soft)] text-[11.5px]">
-                    {aiFile
-                      ? lang === 'bn'
-                        ? 'অন্য ছবি বেছে নিন'
-                        : 'Pick Another Image'
-                      : lang === 'bn'
-                        ? 'PNG · JPEG · WebP ছবি বেছে নিন'
-                        : 'Select PNG · JPEG · WebP'}
-                  </span>
-                </button>
-
-                {aiBusy && (
-                  <div className="py-3 flex items-center justify-center gap-2 text-[var(--st-text-muted)]">
-                    <Loader2 className="w-4 h-4 animate-spin text-[#C8A355]" />
-                    <span>
-                      {aiMode === 'deep'
-                        ? lang === 'bn'
-                          ? 'ডীপ স্ক্যান ও রিসেভ হচ্ছে...'
-                          : 'Deep cleaning & verifying...'
-                        : lang === 'bn'
-                          ? 'স্ক্যান ও ক্লিন হচ্ছে...'
-                          : 'Scanning & cleaning...'}
-                    </span>
-                  </div>
-                )}
-
-                {aiError && (
-                  <div className="p-2.5 rounded-lg bg-[#B84242]/18 border border-[#B84242]/40 text-[var(--st-danger)]">
-                    {aiError}
-                  </div>
-                )}
-
-                {aiResult && (() => {
-                  const formattedTags = Array.from(
-                    new Set([
-                      ...aiResult.detectedTags.map((t) => t.label),
-                      ...aiResult.removedChunks.map((c) =>
-                        c.startsWith('TRAILING(')
-                          ? lang === 'bn'
-                            ? 'লুকানো ট্রেইলিং বাইট'
-                            : 'Hidden Trailing Bytes'
-                          : c === 'FRESH_PIXELS'
-                            ? lang === 'bn'
-                              ? 'ফ্রেশ রিসেভ (জিরো হিস্ট্রি)'
-                              : 'Fresh Re-encoded Pixels'
-                            : c,
-                      ),
-                    ]),
-                  );
-                  const totalRemoved = aiResult.removedChunks.length;
-                  const savedBytes = Math.max(0, aiResult.removedBytes);
-                  return (
-                    <div className="p-3 rounded-xl bg-[var(--st-elev)] border border-[var(--st-border)] space-y-2.5">
-                      {aiPreviewUrl && (
-                        <div className="flex items-center gap-2.5">
-                          <img
-                            src={aiPreviewUrl}
-                            alt="Preview"
-                            className="w-11 h-11 rounded-lg object-cover bg-black/40 shrink-0"
-                          />
-                          <div className="min-w-0 flex-1">
-                            <div className="font-medium text-[var(--st-text)] truncate text-[11.5px]">
-                              {aiFile?.name || 'image'}
-                            </div>
-                            <div className="text-[10.5px] text-[var(--st-text-muted)] tabular-nums">
-                              {formatBytesCompact(aiResult.originalBytes)} →{' '}
-                              {formatBytesCompact(aiResult.cleanBytes)}
-                              {savedBytes > 0 ? ` (−${formatBytesCompact(savedBytes)})` : ''}
-                            </div>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={handleClearAiCleaner}
-                            title={lang === 'bn' ? 'মুছে ফেলুন' : 'Clear'}
-                            className="w-7 h-7 rounded-md bg-[var(--st-surface)] border border-[var(--st-border)] flex items-center justify-center text-[var(--st-text-muted)] hover:text-[var(--st-text)] cursor-pointer shrink-0"
-                          >
-                            <X className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      )}
-
-                      <div className="flex items-center justify-between gap-2 flex-wrap">
-                        <div
-                          className={`flex items-center gap-1.5 font-medium text-[11px] ${
-                            aiResult.verifiedClean ? 'text-emerald-400' : 'text-amber-400'
-                          }`}
-                        >
-                          <CheckCircle2 className="w-4 h-4 shrink-0" />
-                          <span>
-                            {aiResult.verifiedClean
-                              ? lang === 'bn'
-                                ? '১০০% পরিষ্কার যাচাইকৃত'
-                                : '100% Verified Clean'
-                              : lang === 'bn'
-                                ? `${aiResult.remainingChunks}টি চাঙ্ক বাকি — ডীপ ক্লিন চালান`
-                                : `${aiResult.remainingChunks} left — try Deep Clean`}
-                          </span>
-                        </div>
-                        <span className="px-2 py-0.5 rounded bg-[var(--st-surface)] border border-[var(--st-border)] text-[9.5px] font-medium text-[var(--st-text-muted)] uppercase">
-                          {aiResult.mode === 'deep'
-                            ? lang === 'bn'
-                              ? 'ডীপ ক্লিন'
-                              : 'Deep'
-                            : lang === 'bn'
-                              ? 'লসলেস'
-                              : 'Lossless'}
-                        </span>
-                      </div>
-
-                      <div className="text-[10.5px] text-[var(--st-text-soft)]">
-                        {totalRemoved > 0
-                          ? lang === 'bn'
-                            ? `${totalRemoved}টি মেটাডেটা/AI ট্যাগ সরানো হয়েছে`
-                            : `Removed ${totalRemoved} metadata/AI tag(s)`
-                          : lang === 'bn'
-                            ? 'কোনো লুকানো AI/মেটাডেটা ট্যাগ পাওয়া যায়নি'
-                            : 'No hidden AI/metadata tags found'}
-                      </div>
-
-                      {formattedTags.length > 0 && (
-                        <div className="text-[10px] text-[var(--st-text-muted)] max-h-20 overflow-y-auto leading-relaxed bg-[var(--st-surface)]/70 rounded-lg p-2 border border-[var(--st-border)]">
-                          {formattedTags.join(' · ')}
-                        </div>
-                      )}
-
-                      {!aiResult.verifiedClean && aiMode === 'lossless' && (
-                        <button
-                          type="button"
-                          onClick={() => handleAiModeSwitch('deep')}
-                          className="w-full h-8 rounded-lg bg-amber-500/20 border border-amber-500/40 text-amber-300 font-semibold text-[10.5px] cursor-pointer"
-                        >
-                          {lang === 'bn' ? 'ডীপ ক্লিন চালিয়ে সম্পূর্ণ পরিষ্কার করুন' : 'Run Deep Clean Now'}
-                        </button>
-                      )}
-
-                      <div className="grid grid-cols-2 gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => void handleDownloadAiClean()}
-                          className="h-9 rounded-lg bg-[#166241] hover:bg-[#1C754E] text-white font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer"
-                        >
-                          <Download className="w-3.5 h-3.5" />
-                          <span>{lang === 'bn' ? 'ক্লিন সেভ' : 'Download'}</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void handleUseAiCleanInStudio()}
-                          className="h-9 rounded-lg bg-[var(--st-surface)] hover:bg-[var(--st-elev-hover)] border border-[var(--st-border)] text-[var(--st-text)] font-medium cursor-pointer"
-                        >
-                          {lang === 'bn' ? 'স্টুডিওতে আনুন' : 'Add Layer'}
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })()}
-              </div>
-            )}
           </div>
           </aside>
         )}
@@ -6332,7 +6021,7 @@ export const PhotoStudioPage: React.FC = () => {
                   { id: 'photo-fx', bn: 'ফিল্টার/আলো', en: 'adjust', Icon: SlidersHorizontal, active: sheetOpen && activeTab === 'image', onClick: () => openSheetTool('image') },
                   { id: 'loupe', bn: 'লুপ জুম', en: 'loupe', Icon: Search, active: sheetOpen && activeTab === 'magnifier', onClick: () => openSheetTool('magnifier') },
                   { id: 'arrange', bn: 'অ্যালাইন', en: 'arrange', Icon: Move, active: sheetOpen && activeTab === 'position', onClick: () => openSheetTool('position') },
-                  { id: 'ai-clean', bn: 'AI ক্লিনার', en: 'AI clean', Icon: ShieldCheck, active: sheetOpen && activeTab === 'ai-clean', onClick: () => openSheetTool('ai-clean') },
+                  { id: 'ai-clean', bn: 'AI ক্লিনার', en: 'AI clean', Icon: ShieldCheck, active: false, onClick: () => navigate('/ai-cleaner') },
                   { id: 'export', bn: 'HD সেভ', en: 'export', Icon: Download, active: false, onClick: () => setShowExportModal(true) },
                 ].map(({ id, bn, en, Icon, active, onClick }) => (
                   <button
