@@ -16,6 +16,11 @@ import {
   resolveEffectiveOrderStatus,
   toLegacyStatusFallback,
 } from '@/lib/orderStatus';
+import {
+  filterAndSortOrdersBySearch,
+  parseOrderSearch,
+  sanitizePostgrestToken,
+} from '@/lib/orderSearch';
 import { useAuth } from './useAuth';
 import { useToast } from './useToast';
 import { useI18n } from '@/i18n';
@@ -885,11 +890,10 @@ export function filterOrdersLocally(
   params: OrdersQueryParams,
   authScope?: OrdersAuthScope,
 ): Order[] {
-  const q = params.search.trim().toLowerCase();
   const { from } = getDateRangeIso(params.dateFilter);
   const fromMs = from ? new Date(from).getTime() : 0;
 
-  return orders.filter((o) => {
+  const base = orders.filter((o) => {
     if (o.deleted_at) return false;
     if (authScope) {
       if (!authScope.isOwner) {
@@ -901,15 +905,11 @@ export function filterOrdersLocally(
     if (params.statusFilter !== 'all' && normalizeOrderStatus(o.status) !== params.statusFilter) return false;
     if (params.sourceFilter !== 'all' && o.source !== params.sourceFilter) return false;
     if (fromMs > 0 && new Date(o.created_at).getTime() < fromMs) return false;
-    if (q) {
-      const itemsText = (o.items || [])
-        .map((it) => `${it.name} ${it.short} ${it.variant} ${it.size}`)
-        .join(' ');
-      const haystack = `${o.order_no} #${o.order_no} ${o.name} ${o.phone} ${o.phone_norm} ${o.address} ${o.created_by_name} ${itemsText}`.toLowerCase();
-      if (!haystack.includes(q)) return false;
-    }
     return true;
   });
+
+  if (!params.search.trim()) return base;
+  return filterAndSortOrdersBySearch(base, params.search);
 }
 
 const PAGE_SIZE = 30;
@@ -1037,7 +1037,7 @@ async function fetchOrdersPage(
   pageParam: number,
   authScope: OrdersAuthScope,
 ): Promise<{ items: Order[]; nextPage?: number }> {
-  const normalizedSearch = params.search.trim().toLowerCase();
+  const parsedSearch = parseOrderSearch(params.search);
   const fromIdx = pageParam * PAGE_SIZE;
   const toIdx = fromIdx + PAGE_SIZE - 1;
   const { from } = getDateRangeIso(params.dateFilter);
@@ -1074,8 +1074,27 @@ async function fetchOrdersPage(
       }
     }
     if (params.sourceFilter !== 'all') q = q.eq('source', params.sourceFilter);
-    if (normalizedSearch) {
-      q = q.ilike('search_text', `%${normalizedSearch}%`);
+    if (parsedSearch.kind === 'order_no') {
+      q = q.eq('order_no', parsedSearch.orderNo);
+    } else if (parsedSearch.kind === 'digits') {
+      if (parsedSearch.digits.length >= 4) {
+        const d = sanitizePostgrestToken(parsedSearch.digits);
+        q = q.or(`order_no.eq.${parsedSearch.num},phone_norm.ilike.%${d}%,phone.ilike.%${d}%`);
+      } else {
+        q = q.eq('order_no', parsedSearch.num);
+      }
+    } else if (parsedSearch.kind === 'phone') {
+      const p = sanitizePostgrestToken(parsedSearch.digits);
+      if (p) {
+        q = q.or(`phone_norm.ilike.%${p}%,phone.ilike.%${p}%`);
+      }
+    } else if (parsedSearch.kind === 'text') {
+      for (const tok of parsedSearch.tokens) {
+        const safeTok = sanitizePostgrestToken(tok);
+        if (safeTok) {
+          q = q.ilike('search_text', `%${safeTok}%`);
+        }
+      }
     }
     return q;
   };
@@ -1105,10 +1124,14 @@ async function fetchOrdersPage(
       mergePageIntoOrdersMirror(authScope.userId, authScope.isOwner, itemsWithPending);
     }
 
-    const items =
+    const statusFiltered =
       params.statusFilter === 'all'
         ? itemsWithPending
         : itemsWithPending.filter((o) => normalizeOrderStatus(o.status) === params.statusFilter);
+    const items =
+      parsedSearch.kind === 'empty'
+        ? statusFiltered
+        : filterAndSortOrdersBySearch(statusFiltered, params.search);
 
     return {
       items,

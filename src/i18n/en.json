@@ -88,7 +88,7 @@
   "restore": "Restore",
   "undo": "Undo",
   "retry": "Retry",
-  "search_placeholder": "Search #order, name, phone, address, or product...",
+  "search_placeholder": "Search #order, name or phone...",
   "all_orders": "All",
   "today": "Today",
   "last_7_days": "7 Days",

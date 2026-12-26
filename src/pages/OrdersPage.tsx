@@ -6,6 +6,7 @@ import {
   Calendar,
   Check,
   FileSpreadsheet,
+  Loader2,
   Printer,
   Search,
   SlidersHorizontal,
@@ -83,6 +84,7 @@ export const OrdersPage: React.FC = () => {
 
   const [searchInput, setSearchInput] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
+  const isSearching = searchInput.trim().length > 0;
   const [dateFilter, setDateFilter] = useState<DateFilterKind>('all');
   const [statusFilter, setStatusFilter] = useState<OrderStatus | 'all'>('all');
   const [sourceFilter, setSourceFilter] = useState<OrderSource | 'all'>('all');
@@ -197,7 +199,11 @@ export const OrdersPage: React.FC = () => {
   }, [filterOpen]);
 
   useEffect(() => {
-    const id = window.setTimeout(() => setDebouncedSearch(searchInput), 120);
+    if (!searchInput.trim()) {
+      setDebouncedSearch('');
+      return;
+    }
+    const id = window.setTimeout(() => setDebouncedSearch(searchInput), 140);
     return () => window.clearTimeout(id);
   }, [searchInput]);
 
@@ -275,14 +281,17 @@ export const OrdersPage: React.FC = () => {
       !queueIds.has(o.id) && !(o.client_id && queueClientIds.has(o.client_id));
 
     if (data && searchInput === debouncedSearch && statusFilter !== 'partly_delivered') {
-      const list = serverItems.filter((o) => {
-        if (!notInQueue(o)) return false;
-        if (statusFilter !== 'all' && normalizeOrderStatus(o.status) !== statusFilter) return false;
-        if (!canViewAllOrders) return Boolean(userId) && o.created_by === userId;
-        if (staffFilter !== 'all') return o.created_by === staffFilter;
-        return true;
-      });
-      return list;
+      return filterOrdersLocally(
+        serverItems.filter(notInQueue),
+        {
+          search: searchInput,
+          dateFilter,
+          statusFilter,
+          sourceFilter,
+          staffFilter: canViewAllOrders ? staffFilter : 'all',
+        },
+        { userId, isOwner: canViewAllOrders },
+      );
     }
 
     const defaultCached = userId
@@ -810,268 +819,337 @@ export const OrdersPage: React.FC = () => {
         </div>
       )}
 
-      {/* Glass Search + Filter Button + Excel + Direct Print + Trash Header */}
-      <div className="flex items-center gap-1.5">
+      {/* Enlarged Smart Search Bar + Unified 3-Box Smart Action Dock */}
+      <div className="flex items-center gap-2">
         <div className="relative flex-1 min-w-0">
-          <Search className="w-4 h-4 text-[var(--text-soft)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <Search
+            className={`w-[18px] h-[18px] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none transition-colors ${
+              isSearching ? 'text-[var(--primary)]' : 'text-[var(--text-soft)]'
+            }`}
+          />
           <input
             type="search"
+            inputMode="search"
             value={searchInput}
             onChange={(e) => setSearchInput(e.target.value)}
             placeholder={t('search_placeholder')}
-            className="w-full pl-9 pr-7 py-2.5 rounded-2xl glass-input text-xs sm:text-sm text-[var(--text)]"
+            aria-label={t('search_placeholder')}
+            className={`w-full h-11 sm:h-12 pl-10 rounded-2xl glass-input text-[13.5px] sm:text-sm font-medium text-[var(--text)] placeholder:text-[var(--text-soft)]/80 focus:outline-none focus:ring-2 focus:ring-[var(--primary)]/25 focus:border-[var(--primary)]/50 transition-all ${
+              searchInput ? 'pr-10' : 'pr-3.5'
+            }`}
           />
           {searchInput && (
             <button
               type="button"
-              onClick={() => setSearchInput('')}
-              className="absolute right-2 top-1/2 -translate-y-1/2 text-[var(--text-soft)] cursor-pointer"
+              onClick={() => {
+                triggerHaptic('light');
+                setSearchInput('');
+                setDebouncedSearch('');
+              }}
+              aria-label={lang === 'bn' ? 'সার্চ মুছুন' : 'Clear search'}
+              className="w-7 h-7 rounded-full bg-[var(--surface-2)] hover:bg-[var(--primary)]/15 text-[var(--text-soft)] hover:text-[var(--primary)] flex items-center justify-center absolute right-2 top-1/2 -translate-y-1/2 cursor-pointer transition-colors"
             >
               <X className="w-4 h-4" />
             </button>
           )}
         </div>
 
-        {/* Compact Filter Button with Active Filter Count Badge */}
-        <button
-          ref={filterBtnRef}
-          type="button"
-          aria-expanded={filterOpen}
-          aria-haspopup="dialog"
-          onClick={() => {
-            triggerHaptic('light');
-            setFilterOpen((prev) => !prev);
-          }}
-          className={`h-10 px-2.5 sm:px-3 rounded-2xl text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer tactile shrink-0 border ${
-            filterOpen || activeFilterCount > 0
-              ? 'bg-[var(--primary)]/14 border-[var(--primary)]/45 text-[var(--primary)]'
-              : 'glass-card border-transparent text-[var(--text)]'
+        {/* Unified 3-Action Smart Dock (Filter · Excel · Print) */}
+        <div
+          className={`h-11 sm:h-12 p-1 rounded-2xl glass-card flex items-center gap-1 shrink-0 ${
+            canExportPrint ? '' : 'px-1'
           }`}
         >
-          <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
-          <span>{lang === 'bn' ? 'ফিল্টার' : 'Filter'}</span>
-          {activeFilterCount > 0 && (
-            <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-[var(--primary)] text-white text-[10px] font-extrabold inline-flex items-center justify-center tabular-nums shadow-xs">
-              {activeFilterCount}
-            </span>
-          )}
-        </button>
-
-        {canExportPrint && (
-          <>
-            <button
-              type="button"
-              disabled={exportingAll}
-              onClick={handleExportExcel}
-              title={lang === 'bn' ? 'Excel এক্সপোর্ট' : 'Export Excel'}
-              aria-label={lang === 'bn' ? 'Excel এক্সপোর্ট' : 'Export Excel'}
-              className="h-10 w-9 sm:w-auto sm:px-3 rounded-2xl glass-card text-emerald-700 dark:text-emerald-400 text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer tactile shrink-0 disabled:opacity-50"
-            >
-              <FileSpreadsheet className="w-4 h-4 shrink-0" />
-              <span className="hidden sm:inline">
-                {exportingAll ? (lang === 'bn' ? 'লোড হচ্ছে...' : 'Loading...') : lang === 'bn' ? 'Excel' : 'Export Excel'}
-              </span>
-            </button>
-
-            <button
-              type="button"
-              disabled={exportingAll}
-              onClick={handleDirectPrint}
-              title={t('print_list')}
-              aria-label={t('print_list')}
-              className="h-10 w-9 sm:w-auto sm:px-3 rounded-2xl glass-card text-[var(--text)] text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer tactile shrink-0 disabled:opacity-50"
-            >
-              <Printer className="w-4 h-4 text-[var(--primary)] shrink-0" />
-              <span className="hidden sm:inline">
-                {exportingAll ? (lang === 'bn' ? 'লোড হচ্ছে...' : 'Loading...') : t('print_list')}
-              </span>
-            </button>
-          </>
-        )}
-      </div>
-
-      {/* Smart Status Filter Strip with Counts (Direct Horizontal Touch-Scroll) */}
-      <div data-no-swipe="true" className="glass-panel rounded-2xl p-1.5">
-        <div
-          ref={statusScrollRef}
-          className="flex items-center gap-1.5 overflow-x-auto no-scrollbar touch-pan-x py-0.5 px-0.5"
-        >
+          {/* 1. Smart Filter Box */}
           <button
-            ref={(el) => {
-              statusChipRefs.current['all'] = el;
-            }}
+            ref={filterBtnRef}
             type="button"
+            aria-expanded={filterOpen}
+            aria-haspopup="dialog"
+            title={lang === 'bn' ? 'ফিল্টার' : 'Filter'}
+            aria-label={lang === 'bn' ? 'ফিল্টার' : 'Filter'}
             onClick={() => {
               triggerHaptic('light');
-              selectStatusFilter('all');
+              setFilterOpen((prev) => !prev);
             }}
-            className={`h-8 px-3 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
-              statusFilter === 'all'
+            className={`relative h-9 sm:h-10 w-9 sm:w-auto sm:px-3 rounded-xl text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer tactile shrink-0 border transition-colors ${
+              filterOpen || activeFilterCount > 0
                 ? 'bg-[var(--primary)] text-white border-[var(--primary)] shadow-xs'
-                : 'bg-[var(--surface-2)] border-[var(--border-subtle)] text-[var(--text-soft)] hover:text-[var(--text)]'
+                : 'bg-[var(--surface-2)]/80 hover:bg-[var(--primary)]/10 border-transparent text-[var(--text)]'
             }`}
           >
-            {statusFilter === 'all' && <Check className="w-3 h-3 shrink-0 stroke-[3]" />}
-            <span>{lang === 'bn' ? 'সব' : 'All'}</span>
-            <span
-              className={`tabular-nums text-[10.5px] font-extrabold ${
-                statusFilter === 'all' ? 'text-white/90' : 'text-[var(--text-soft)]'
-              }`}
-            >
-              ({statusCounts.all ?? 0})
-            </span>
+            <SlidersHorizontal className="w-4 h-4 shrink-0" />
+            <span className="hidden sm:inline">{lang === 'bn' ? 'ফিল্টার' : 'Filter'}</span>
+            {activeFilterCount > 0 && (
+              <>
+                <span className="sm:hidden absolute -top-1 -right-1 min-w-[16px] h-[16px] px-1 rounded-full bg-rose-500 text-white text-[9.5px] font-extrabold inline-flex items-center justify-center tabular-nums ring-2 ring-[var(--surface)]">
+                  {activeFilterCount}
+                </span>
+                <span className="hidden sm:inline-flex min-w-[18px] h-[18px] px-1 rounded-full bg-white/25 text-white text-[10px] font-extrabold items-center justify-center tabular-nums">
+                  {activeFilterCount}
+                </span>
+              </>
+            )}
           </button>
 
-          {ORDER_STATUSES.map((st) => {
-            const isActive = statusFilter === st.value;
-            const count = statusCounts[st.value] ?? 0;
-            return (
+          {canExportPrint && (
+            <>
+              {/* 2. Smart Excel Export Box */}
               <button
-                key={st.value}
-                ref={(el) => {
-                  statusChipRefs.current[st.value] = el;
-                }}
                 type="button"
-                onClick={() => {
-                  triggerHaptic('light');
-                  selectStatusFilter(st.value);
-                }}
-                className={`h-8 px-3 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
-                  isActive
-                    ? `${st.activeClass} ring-1 ring-black/10 dark:ring-white/20`
-                    : st.pillClass
-                }`}
+                disabled={exportingAll}
+                onClick={handleExportExcel}
+                title={lang === 'bn' ? 'Excel এক্সপোর্ট' : 'Export Excel'}
+                aria-label={lang === 'bn' ? 'Excel এক্সপোর্ট' : 'Export Excel'}
+                className="h-9 sm:h-10 w-9 sm:w-auto sm:px-3 rounded-xl bg-emerald-500/12 hover:bg-emerald-500/20 border border-emerald-500/25 text-emerald-700 dark:text-emerald-300 text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer tactile shrink-0 transition-colors disabled:opacity-55"
               >
-                {isActive ? (
-                  <Check className="w-3 h-3 shrink-0 stroke-[3]" />
+                {exportingAll ? (
+                  <Loader2 className="w-4 h-4 shrink-0 animate-spin" />
                 ) : (
-                  <span className={`w-2 h-2 rounded-full shrink-0 ${st.dotClass}`} />
+                  <FileSpreadsheet className="w-4 h-4 shrink-0" />
                 )}
-                <span>{lang === 'bn' ? st.labelBn : st.labelEn}</span>
-                <span className="tabular-nums text-[10.5px] font-extrabold opacity-85">
-                  ({count})
+                <span className="hidden sm:inline">
+                  {exportingAll ? (lang === 'bn' ? 'লোড...' : 'Busy...') : 'Excel'}
                 </span>
               </button>
-            );
-          })}
+
+              {/* 3. Smart Print Box */}
+              <button
+                type="button"
+                disabled={exportingAll}
+                onClick={handleDirectPrint}
+                title={t('print_list')}
+                aria-label={t('print_list')}
+                className="h-9 sm:h-10 w-9 sm:w-auto sm:px-3 rounded-xl bg-[var(--primary)]/12 hover:bg-[var(--primary)]/20 border border-[var(--primary)]/25 text-[var(--primary)] text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer tactile shrink-0 transition-colors disabled:opacity-55"
+              >
+                {exportingAll ? (
+                  <Loader2 className="w-4 h-4 shrink-0 animate-spin" />
+                ) : (
+                  <Printer className="w-4 h-4 shrink-0" />
+                )}
+                <span className="hidden sm:inline">
+                  {exportingAll ? (lang === 'bn' ? 'লোড...' : 'Busy...') : t('print_list')}
+                </span>
+              </button>
+            </>
+          )}
         </div>
       </div>
 
-      {/* Status Content Viewport */}
-      <div className="relative w-full space-y-2.5">
-          {/* Live Filtered Orders Summary Strip (Single-Line Compact) */}
-          {combinedVisibleOrders.length > 0 && (
-            <div
-              data-no-swipe="true"
-              className="px-1 py-0.5 flex items-center justify-between gap-2 text-[11px] font-semibold text-[var(--text-soft)] tabular-nums whitespace-nowrap"
+      {/* Smart Status Filter Strip with Counts (hides zero-count tabs while searching) */}
+      {(!isSearching || (statusCounts.all ?? 0) > 0 || statusFilter !== 'all') && (
+        <div data-no-swipe="true" className="glass-panel rounded-2xl p-1.5">
+          <div
+            ref={statusScrollRef}
+            className="flex items-center gap-1.5 overflow-x-auto no-scrollbar touch-pan-x py-0.5 px-0.5"
+          >
+            <button
+              ref={(el) => {
+                statusChipRefs.current['all'] = el;
+              }}
+              type="button"
+              onClick={() => {
+                triggerHaptic('light');
+                selectStatusFilter('all');
+              }}
+              className={`h-8 px-3 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
+                statusFilter === 'all'
+                  ? 'bg-[var(--primary)] text-white border-[var(--primary)] shadow-xs'
+                  : 'bg-[var(--surface-2)] border-[var(--border-subtle)] text-[var(--text-soft)] hover:text-[var(--text)]'
+              }`}
             >
-              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar min-w-0 flex-1">
-                {statusFilter === 'order_cancelled' ? (
-                  <>
-                    <span className="font-bold text-rose-600 dark:text-rose-400 shrink-0">
-                      {lang === 'bn'
-                        ? `আগে: ${filteredSummary.preCancelledCount}টি (${fmtBDT(filteredSummary.preCancelledAmount)})`
-                        : `Pre: ${filteredSummary.preCancelledCount} (${fmtBDT(filteredSummary.preCancelledAmount)})`}
-                    </span>
-                    <span className="shrink-0">·</span>
-                    <span className="font-bold text-orange-600 dark:text-orange-400 shrink-0">
-                      {lang === 'bn'
-                        ? `পরে: ${filteredSummary.postCancelledCount}টি (${fmtBDT(filteredSummary.postCancelledAmount)})`
-                        : `Post: ${filteredSummary.postCancelledCount} (${fmtBDT(filteredSummary.postCancelledAmount)})`}
-                    </span>
-                    <span className="text-[10px] opacity-80 shrink-0">
-                      ({lang === 'bn' ? 'মোট' : 'Total'} {fmtBDT(filteredSummary.cancelledAmount)})
-                    </span>
-                  </>
-                ) : statusFilter === 'order_returned' ? (
-                  <>
-                    <span className="font-bold text-slate-600 dark:text-slate-300 shrink-0">
-                      {lang === 'bn'
-                        ? `${filteredSummary.returnedCount}টি রিটার্ন`
-                        : `${filteredSummary.returnedCount} returned`}
-                    </span>
-                    <span className="shrink-0">·</span>
-                    <span className="shrink-0">
-                      {lang === 'bn' ? 'মোট' : 'Total'}{' '}
-                      <strong className="text-[var(--text)]">
-                        {fmtBDT(filteredSummary.returnedAmount)}
-                      </strong>
-                    </span>
-                  </>
-                ) : (
-                  <>
-                    <span className="font-bold text-[var(--text)] shrink-0">
-                      {lang === 'bn'
-                        ? `${filteredSummary.totalCount} অর্ডার`
-                        : `${filteredSummary.totalCount} orders`}
-                    </span>
-                    <span className="shrink-0">·</span>
-                    <span className="shrink-0">
-                      {statusFilter === 'partly_delivered'
-                        ? lang === 'bn'
-                          ? 'আদায়'
-                          : 'Collected'
-                        : lang === 'bn'
-                          ? 'বিক্রি'
-                          : 'Sales'}{' '}
-                      <strong className="text-[var(--text)]">{fmtBDT(filteredSummary.activeAmount)}</strong>
-                    </span>
-                    {filteredSummary.activeDue > 0 && (
-                      <>
-                        <span className="shrink-0">·</span>
-                        <span className="text-amber-700 dark:text-amber-400 shrink-0">
-                          {lang === 'bn' ? 'বাকি' : 'Due'}{' '}
-                          <strong>{fmtBDT(filteredSummary.activeDue)}</strong>
-                        </span>
-                      </>
-                    )}
-                    {filteredSummary.cancelledCount > 0 && (
-                      <>
-                        <span className="shrink-0">·</span>
-                        <span className="text-rose-600 dark:text-rose-400 shrink-0">
-                          {lang === 'bn' ? 'ক্যানসেল' : 'Cancel'}{' '}
-                          <strong>
-                            {filteredSummary.cancelledCount} ({fmtBDT(filteredSummary.cancelledAmount)})
-                          </strong>
-                        </span>
-                      </>
-                    )}
-                    {filteredSummary.returnedCount > 0 && (
-                      <>
-                        <span className="shrink-0">·</span>
-                        <span className="text-[var(--text-muted)] shrink-0">
-                          {lang === 'bn' ? 'রিটার্ন' : 'Return'}{' '}
-                          <strong>
-                            {filteredSummary.returnedCount} ({fmtBDT(filteredSummary.returnedAmount)})
-                          </strong>
-                        </span>
-                      </>
-                    )}
-                  </>
-                )}
-              </div>
-              {activeFilterCount > 0 && (
+              {statusFilter === 'all' && <Check className="w-3 h-3 shrink-0 stroke-[3]" />}
+              <span>{lang === 'bn' ? 'সব' : 'All'}</span>
+              <span
+                className={`tabular-nums text-[10.5px] font-extrabold ${
+                  statusFilter === 'all' ? 'text-white/90' : 'text-[var(--text-soft)]'
+                }`}
+              >
+                ({statusCounts.all ?? 0})
+              </span>
+            </button>
+
+            {ORDER_STATUSES.map((st) => {
+              const isActive = statusFilter === st.value;
+              const count = statusCounts[st.value] ?? 0;
+              if (isSearching && count === 0 && !isActive) return null;
+              return (
                 <button
+                  key={st.value}
+                  ref={(el) => {
+                    statusChipRefs.current[st.value] = el;
+                  }}
                   type="button"
                   onClick={() => {
                     triggerHaptic('light');
-                    setDateFilter('all');
-                    selectStatusFilter('all');
-                    setSourceFilter('all');
-                    setStaffFilter('all');
+                    selectStatusFilter(st.value);
                   }}
-                  className="text-[11px] font-bold text-[var(--primary)] hover:underline cursor-pointer shrink-0 whitespace-nowrap"
+                  className={`h-8 px-3 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
+                    isActive
+                      ? `${st.activeClass} ring-1 ring-black/10 dark:ring-white/20`
+                      : st.pillClass
+                  }`}
                 >
-                  {lang === 'bn' ? 'মুছুন' : 'Clear'}
+                  {isActive ? (
+                    <Check className="w-3 h-3 shrink-0 stroke-[3]" />
+                  ) : (
+                    <span className={`w-2 h-2 rounded-full shrink-0 ${st.dotClass}`} />
+                  )}
+                  <span>{lang === 'bn' ? st.labelBn : st.labelEn}</span>
+                  <span className="tabular-nums text-[10.5px] font-extrabold opacity-85">
+                    ({count})
+                  </span>
                 </button>
-              )}
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* Status Content Viewport */}
+      <div className="relative w-full space-y-2.5">
+          {/* Focused Search Result Header OR Live Summary Strip */}
+          {isSearching ? (
+            <div
+              data-no-swipe="true"
+              className="px-2.5 py-1.5 rounded-xl bg-[var(--primary)]/8 border border-[var(--primary)]/20 flex items-center justify-between gap-2 text-[11.5px] font-bold"
+            >
+              <div className="flex items-center gap-1.5 min-w-0">
+                <Search className="w-3.5 h-3.5 text-[var(--primary)] shrink-0" />
+                <span className="text-[var(--text)] tabular-nums shrink-0">
+                  {lang === 'bn'
+                    ? `${combinedVisibleOrders.length}টি ফলাফল`
+                    : `${combinedVisibleOrders.length} match${combinedVisibleOrders.length === 1 ? '' : 'es'}`}
+                </span>
+                <span className="text-[var(--text-soft)] truncate">
+                  · “{searchInput.trim()}”
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  triggerHaptic('light');
+                  setSearchInput('');
+                  setDebouncedSearch('');
+                }}
+                className="text-[11px] font-bold text-[var(--primary)] hover:underline cursor-pointer shrink-0 whitespace-nowrap"
+              >
+                {lang === 'bn' ? 'সার্চ মুছুন' : 'Clear'}
+              </button>
             </div>
+          ) : (
+            combinedVisibleOrders.length > 0 && (
+              <div
+                data-no-swipe="true"
+                className="px-1 py-0.5 flex items-center justify-between gap-2 text-[11px] font-semibold text-[var(--text-soft)] tabular-nums whitespace-nowrap"
+              >
+                <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar min-w-0 flex-1">
+                  {statusFilter === 'order_cancelled' ? (
+                    <>
+                      <span className="font-bold text-rose-600 dark:text-rose-400 shrink-0">
+                        {lang === 'bn'
+                          ? `আগে: ${filteredSummary.preCancelledCount}টি (${fmtBDT(filteredSummary.preCancelledAmount)})`
+                          : `Pre: ${filteredSummary.preCancelledCount} (${fmtBDT(filteredSummary.preCancelledAmount)})`}
+                      </span>
+                      <span className="shrink-0">·</span>
+                      <span className="font-bold text-orange-600 dark:text-orange-400 shrink-0">
+                        {lang === 'bn'
+                          ? `পরে: ${filteredSummary.postCancelledCount}টি (${fmtBDT(filteredSummary.postCancelledAmount)})`
+                          : `Post: ${filteredSummary.postCancelledCount} (${fmtBDT(filteredSummary.postCancelledAmount)})`}
+                      </span>
+                      <span className="text-[10px] opacity-80 shrink-0">
+                        ({lang === 'bn' ? 'মোট' : 'Total'} {fmtBDT(filteredSummary.cancelledAmount)})
+                      </span>
+                    </>
+                  ) : statusFilter === 'order_returned' ? (
+                    <>
+                      <span className="font-bold text-slate-600 dark:text-slate-300 shrink-0">
+                        {lang === 'bn'
+                          ? `${filteredSummary.returnedCount}টি রিটার্ন`
+                          : `${filteredSummary.returnedCount} returned`}
+                      </span>
+                      <span className="shrink-0">·</span>
+                      <span className="shrink-0">
+                        {lang === 'bn' ? 'মোট' : 'Total'}{' '}
+                        <strong className="text-[var(--text)]">
+                          {fmtBDT(filteredSummary.returnedAmount)}
+                        </strong>
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <span className="font-bold text-[var(--text)] shrink-0">
+                        {lang === 'bn'
+                          ? `${filteredSummary.totalCount} অর্ডার`
+                          : `${filteredSummary.totalCount} orders`}
+                      </span>
+                      <span className="shrink-0">·</span>
+                      <span className="shrink-0">
+                        {statusFilter === 'partly_delivered'
+                          ? lang === 'bn'
+                            ? 'আদায়'
+                            : 'Collected'
+                          : lang === 'bn'
+                            ? 'বিক্রি'
+                            : 'Sales'}{' '}
+                        <strong className="text-[var(--text)]">{fmtBDT(filteredSummary.activeAmount)}</strong>
+                      </span>
+                      {filteredSummary.activeDue > 0 && (
+                        <>
+                          <span className="shrink-0">·</span>
+                          <span className="text-amber-700 dark:text-amber-400 shrink-0">
+                            {lang === 'bn' ? 'বাকি' : 'Due'}{' '}
+                            <strong>{fmtBDT(filteredSummary.activeDue)}</strong>
+                          </span>
+                        </>
+                      )}
+                      {filteredSummary.cancelledCount > 0 && (
+                        <>
+                          <span className="shrink-0">·</span>
+                          <span className="text-rose-600 dark:text-rose-400 shrink-0">
+                            {lang === 'bn' ? 'ক্যানসেল' : 'Cancel'}{' '}
+                            <strong>
+                              {filteredSummary.cancelledCount} ({fmtBDT(filteredSummary.cancelledAmount)})
+                            </strong>
+                          </span>
+                        </>
+                      )}
+                      {filteredSummary.returnedCount > 0 && (
+                        <>
+                          <span className="shrink-0">·</span>
+                          <span className="text-[var(--text-muted)] shrink-0">
+                            {lang === 'bn' ? 'রিটার্ন' : 'Return'}{' '}
+                            <strong>
+                              {filteredSummary.returnedCount} ({fmtBDT(filteredSummary.returnedAmount)})
+                            </strong>
+                          </span>
+                        </>
+                      )}
+                    </>
+                  )}
+                </div>
+                {activeFilterCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      triggerHaptic('light');
+                      setDateFilter('all');
+                      selectStatusFilter('all');
+                      setSourceFilter('all');
+                      setStaffFilter('all');
+                    }}
+                    className="text-[11px] font-bold text-[var(--primary)] hover:underline cursor-pointer shrink-0 whitespace-nowrap"
+                  >
+                    {lang === 'bn' ? 'মুছুন' : 'Clear'}
+                  </button>
+                )}
+              </div>
+            )
           )}
 
-          {/* Smart Partly Delivered Auto-Detector lives strictly on the Order Delivered tab so Partly Delivered matches every other tab cleanly */}
-
-          {/* Smart Partly Delivered Auto-Detector (shown exclusively on Order Delivered tab) */}
-          {statusFilter === 'order_delivered' &&
+          {/* Smart Partly Delivered Auto-Detector (shown exclusively on Order Delivered tab, hidden while searching) */}
+          {!isSearching &&
+            statusFilter === 'order_delivered' &&
             partlyDeliveredCandidates.length > 0 &&
             perms.change_order_status && (
               <div
@@ -1209,9 +1287,34 @@ export const OrdersPage: React.FC = () => {
                 </button>
               </div>
             ) : combinedVisibleOrders.length === 0 ? (
-              <div className="glass-panel rounded-2xl p-8 text-center">
-                <div className="text-sm font-bold text-[var(--text)]">{t('no_orders')}</div>
-                <div className="text-xs text-[var(--text-soft)] mt-1">{t('no_orders_helper')}</div>
+              <div className="glass-panel rounded-2xl p-8 text-center space-y-2">
+                <div className="text-sm font-bold text-[var(--text)]">
+                  {isSearching
+                    ? lang === 'bn'
+                      ? `“${searchInput.trim()}” এর সাথে কোনো অর্ডার মেলেনি`
+                      : `No orders match “${searchInput.trim()}”`
+                    : t('no_orders')}
+                </div>
+                <div className="text-xs text-[var(--text-soft)]">
+                  {isSearching
+                    ? lang === 'bn'
+                      ? 'সঠিক #অর্ডার নম্বর, ফোন নম্বর অথবা নাম দিয়ে আবার খুঁজুন'
+                      : 'Try an exact #order number, phone number, or customer name'
+                    : t('no_orders_helper')}
+                </div>
+                {isSearching && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      triggerHaptic('light');
+                      setSearchInput('');
+                      setDebouncedSearch('');
+                    }}
+                    className="mt-1 px-4 py-1.5 rounded-full bg-[var(--primary)]/12 text-[var(--primary)] text-xs font-bold cursor-pointer tactile"
+                  >
+                    {lang === 'bn' ? 'সার্চ মুছুন' : 'Clear search'}
+                  </button>
+                )}
               </div>
             ) : (
               <>

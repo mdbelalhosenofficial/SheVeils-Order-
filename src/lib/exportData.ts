@@ -15,6 +15,11 @@ import {
   normalizeOrderStatus,
 } from './orderStatus';
 import { maskPhoneNumber } from './permissions';
+import {
+  filterAndSortOrdersBySearch,
+  parseOrderSearch,
+  sanitizePostgrestToken,
+} from './orderSearch';
 import type { Order } from '@/types';
 
 /**
@@ -78,18 +83,23 @@ export async function fetchAllOrdersForPrint(params: {
     if (params.statusFilter && params.statusFilter !== 'all') {
       query = query.eq('status', params.statusFilter);
     }
-    const q = (params.search || '').trim();
-    if (q) {
-      const cleanQ = q.replace(/[,()]/g, ' ').trim();
-      const digits = cleanQ.replace(/\D/g, '');
-      if (digits && /^\d+$/.test(cleanQ.replace(/^#/, ''))) {
-        query = query.or(
-          `order_no.eq.${Number(digits) || -1},phone.ilike.%${digits}%,name.ilike.%${cleanQ}%,address.ilike.%${cleanQ}%`,
-        );
+    const parsed = parseOrderSearch(params.search || '');
+    if (parsed.kind === 'order_no') {
+      query = query.eq('order_no', parsed.orderNo);
+    } else if (parsed.kind === 'digits') {
+      if (parsed.digits.length >= 4) {
+        const d = sanitizePostgrestToken(parsed.digits);
+        query = query.or(`order_no.eq.${parsed.num},phone_norm.ilike.%${d}%,phone.ilike.%${d}%`);
       } else {
-        query = query.or(
-          `name.ilike.%${cleanQ}%,phone.ilike.%${cleanQ}%,address.ilike.%${cleanQ}%,search_text.ilike.%${cleanQ}%`,
-        );
+        query = query.eq('order_no', parsed.num);
+      }
+    } else if (parsed.kind === 'phone') {
+      const p = sanitizePostgrestToken(parsed.digits);
+      if (p) query = query.or(`phone_norm.ilike.%${p}%,phone.ilike.%${p}%`);
+    } else if (parsed.kind === 'text') {
+      for (const tok of parsed.tokens) {
+        const safeTok = sanitizePostgrestToken(tok);
+        if (safeTok) query = query.ilike('search_text', `%${safeTok}%`);
       }
     }
 
@@ -144,6 +154,9 @@ export async function fetchAllOrdersForPrint(params: {
     from += pageSize;
   }
 
+  if ((params.search || '').trim()) {
+    return filterAndSortOrdersBySearch(all, params.search || '');
+  }
   return all;
 }
 
