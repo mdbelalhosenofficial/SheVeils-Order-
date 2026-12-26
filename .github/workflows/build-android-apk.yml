@@ -186,16 +186,52 @@ jobs:
           "$ZIPALIGN" -c -p 4 ../apk-out/SheVeils.apk
           "$APKSIGNER" verify --verbose --print-certs ../apk-out/SheVeils.apk
 
+      - name: Generate version.json update manifest
+        env:
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+          RESOLVED_APP_VERSION: ${{ env.RESOLVED_APP_VERSION }}
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const crypto = require("node:crypto");
+            const apkPath = "apk-out/SheVeils.apk";
+            const buf = fs.readFileSync(apkPath);
+            const sha256 = crypto.createHash("sha256").update(buf).digest("hex");
+            let versionCode = 0;
+            for (const f of ["android/app/build.gradle", "android/app/build.gradle.kts"]) {
+              if (!fs.existsSync(f)) continue;
+              const m = fs.readFileSync(f, "utf8").match(/versionCode\s*=?\s*(\d+)/);
+              if (m) { versionCode = Number.parseInt(m[1], 10) || 0; break; }
+            }
+            const pkgVer = JSON.parse(fs.readFileSync("package.json", "utf8")).version || "3.2.1";
+            const ver = (process.env.RESOLVED_APP_VERSION || pkgVer).replace(/^[vV\s]+/, "").trim();
+            const tag = (process.env.GITHUB_REF_NAME || ("v" + ver)).trim();
+            const manifest = {
+              version: ver,
+              versionCode,
+              tag,
+              apkName: "SheVeils.apk",
+              apkSize: buf.length,
+              sha256,
+              publishedAt: new Date().toISOString()
+            };
+            fs.writeFileSync("apk-out/version.json", JSON.stringify(manifest, null, 2) + "\n");
+            console.log("Generated apk-out/version.json:", manifest);
+          '
+
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: SheVeils-Android-APK
-          path: apk-out/*.apk
+          path: apk-out/*
           retention-days: 30
 
-      - name: Attach APK to GitHub Release on Tag Push
+      - name: Attach APK & version.json to GitHub Release on Tag Push
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
-          files: apk-out/*.apk
+          files: |
+            apk-out/SheVeils.apk
+            apk-out/version.json
+          make_latest: "true"
           generate_release_notes: true

@@ -159,22 +159,29 @@ const LayoutWorkers: React.FC<{
     const runUpdateCheck = () => {
       checkForAppUpdateSmart(false).then((info) => {
         if (!mounted || !info) return;
-        const ready = Boolean(info.hasUpdate && (!native || info.apkUrl));
-        onUpdateFound(ready ? info : null);
-        if (ready) {
+        onUpdateFound(info.hasUpdate ? info : null);
+        if (info.hasUpdate) {
           void sendAppUpdateSystemNotification(info.latestVersion, info.releaseNotes || '', lang);
         }
       });
     };
 
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        runUpdateCheck();
+      }
+    };
+
     if (typeof win.requestIdleCallback === 'function') {
-      idleId = win.requestIdleCallback(runUpdateCheck, { timeout: 2500 });
+      idleId = win.requestIdleCallback(runUpdateCheck, { timeout: 2200 });
     } else {
-      updateTimer = window.setTimeout(runUpdateCheck, 1500);
+      updateTimer = window.setTimeout(runUpdateCheck, 1200);
     }
+    document.addEventListener('visibilitychange', handleVisibility);
 
     return () => {
       mounted = false;
+      document.removeEventListener('visibilitychange', handleVisibility);
       if (idleId !== null && typeof win.cancelIdleCallback === 'function') {
         win.cancelIdleCallback(idleId);
       }
@@ -340,11 +347,11 @@ export const Layout: React.FC = () => {
   const [syncModalOpen, setSyncModalOpen] = useState(false);
   const [keyboardOpen, setKeyboardOpen] = useState(false);
   const [availableUpdate, setAvailableUpdate] = useState<AppUpdateInfo | null>(null);
-  const [updateBannerDismissed, setUpdateBannerDismissed] = useState<boolean>(() => {
+  const [updateBannerDismissedVersion, setUpdateBannerDismissedVersion] = useState<string>(() => {
     try {
-      return sessionStorage.getItem('sheveils_update_banner_dismissed') === '1';
+      return sessionStorage.getItem('sheveils_update_banner_dismissed_ver') || '';
     } catch {
-      return false;
+      return '';
     }
   });
   const [bannerDownloading, setBannerDownloading] = useState(false);
@@ -357,6 +364,9 @@ export const Layout: React.FC = () => {
   const { data: settings } = useSettings();
   const sync = useSyncStore();
   const updateReady = Boolean(availableUpdate);
+  const updateBannerDismissed = Boolean(
+    availableUpdate && updateBannerDismissedVersion === availableUpdate.latestVersion,
+  );
 
   useEffect(() => {
     const unsub = subscribeNativeUpdateEvents((ev) => {
@@ -378,9 +388,10 @@ export const Layout: React.FC = () => {
   }, []);
 
   const handleDismissUpdateBanner = () => {
-    setUpdateBannerDismissed(true);
+    if (!availableUpdate) return;
+    setUpdateBannerDismissedVersion(availableUpdate.latestVersion);
     try {
-      sessionStorage.setItem('sheveils_update_banner_dismissed', '1');
+      sessionStorage.setItem('sheveils_update_banner_dismissed_ver', availableUpdate.latestVersion);
     } catch {
       // ignore
     }
@@ -393,17 +404,26 @@ export const Layout: React.FC = () => {
     setBannerProgress(5);
     try {
       const mode = await applyAppUpdate(availableUpdate);
-      if (mode === 'native_bridge') {
+      if (mode === 'native_cached') {
+        setBannerDownloading(false);
+        setBannerProgress(100);
         showToast(
           lang === 'bn'
-            ? 'ব্যাকগ্রাউন্ডে আপডেট ডাউনলোড হচ্ছে — আপনি কাজ চালিয়ে যেতে পারেন'
-            : 'Downloading update in background — keep working normally',
+            ? 'ইনস্টলার খোলা হচ্ছে — "Update" চাপুন'
+            : 'Opening installer — tap Update',
+          { variant: 'success' },
+        );
+      } else if (mode === 'native_bridge') {
+        showToast(
+          lang === 'bn'
+            ? 'অ্যাপের ভেতরেই আপডেট ডাউনলোড হচ্ছে — কাজ চালিয়ে যেতে পারেন'
+            : 'Downloading update inside app — keep working normally',
           { variant: 'info' },
         );
       } else if (mode === 'apk_download') {
         setBannerDownloading(false);
         showToast(
-          lang === 'bn' ? 'APK ডাউনলোড শুরু হয়েছে' : 'APK download started',
+          lang === 'bn' ? 'APK ডাউনলোড শুরু হয়েছে' : 'APK download started',
           { variant: 'info' },
         );
       }
@@ -411,7 +431,7 @@ export const Layout: React.FC = () => {
       setBannerDownloading(false);
       showToast(
         (err as Error)?.message ||
-          (lang === 'bn' ? 'আপডেট শুরু করা যায়নি' : 'Update failed to start'),
+          (lang === 'bn' ? 'আপডেট শুরু করা যায়নি' : 'Update failed to start'),
         { variant: 'error' },
       );
     }

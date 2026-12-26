@@ -96,9 +96,12 @@ import {
   APP_VERSION,
   GITHUB_LATEST_RELEASE_PAGE,
   applyAppUpdate,
+  canInstallPendingApkForVersion,
   checkForAppUpdate,
   checkForAppUpdateSmart,
   getInstalledAppVersion,
+  getInstalledVersionCode,
+  openInstallPermissionSettingsNative,
   openLatestReleaseInBrowser,
   readCachedUpdateCheck,
   subscribeNativeUpdateEvents,
@@ -216,6 +219,9 @@ export const SettingsPage: React.FC<{ topSlot?: React.ReactNode }> = ({ topSlot 
 
   // App Update Checker state
   const [currentVersion, setCurrentVersion] = useState<string>(APP_VERSION);
+  const [currentVersionCode, setCurrentVersionCode] = useState<number>(() =>
+    getInstalledVersionCode(),
+  );
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(() =>
     readCachedUpdateCheck(APP_VERSION),
@@ -223,8 +229,10 @@ export const SettingsPage: React.FC<{ topSlot?: React.ReactNode }> = ({ topSlot 
   const [downloadingUpdate, setDownloadingUpdate] = useState(false);
   const [verifyingUpdate, setVerifyingUpdate] = useState(false);
   const [downloadProgress, setDownloadProgress] = useState<number>(0);
+  const [downloadBytesLabel, setDownloadBytesLabel] = useState<string>('');
   const [updateFallbackModalOpen, setUpdateFallbackModalOpen] = useState(false);
   const [updateIssueReason, setUpdateIssueReason] = useState<string | null>(null);
+  const [pendingApkCached, setPendingApkCached] = useState(false);
   const [aboutModalOpen, setAboutModalOpen] = useState(false);
   const [dutyModalOpen, setDutyModalOpen] = useState(false);
   const [editingStaffDutyId, setEditingStaffDutyId] = useState<string | null>(null);
@@ -254,12 +262,20 @@ export const SettingsPage: React.FC<{ topSlot?: React.ReactNode }> = ({ topSlot 
     getInstalledAppVersion().then((ver) => {
       if (!mounted || !ver) return;
       setCurrentVersion(ver);
+      setCurrentVersionCode(getInstalledVersionCode());
       const cached = readCachedUpdateCheck(ver);
-      if (cached) setUpdateInfo(cached);
+      if (cached) {
+        setUpdateInfo(cached);
+        setPendingApkCached(cached.hasUpdate && canInstallPendingApkForVersion(cached.latestVersion));
+      }
       checkForAppUpdateSmart(false).then((smartRes) => {
         if (mounted && smartRes) {
           setCurrentVersion(smartRes.currentVersion);
+          setCurrentVersionCode(getInstalledVersionCode());
           setUpdateInfo(smartRes);
+          setPendingApkCached(
+            smartRes.hasUpdate && canInstallPendingApkForVersion(smartRes.latestVersion),
+          );
         }
       });
     });
@@ -274,14 +290,25 @@ export const SettingsPage: React.FC<{ topSlot?: React.ReactNode }> = ({ topSlot 
         setVerifyingUpdate(false);
         setDownloadingUpdate(true);
         setDownloadProgress(ev.progress || 0);
+        if (ev.downloadedBytes && ev.totalBytes && ev.totalBytes > 0) {
+          const dMb = (ev.downloadedBytes / (1024 * 1024)).toFixed(1);
+          const tMb = (ev.totalBytes / (1024 * 1024)).toFixed(1);
+          setDownloadBytesLabel(`${dMb} / ${tMb} MB`);
+        } else {
+          setDownloadBytesLabel('');
+        }
       } else if (ev.state === 'verifying') {
         setDownloadingUpdate(true);
         setVerifyingUpdate(true);
         setDownloadProgress(100);
+        setDownloadBytesLabel('');
       } else if (ev.state === 'installing') {
         setVerifyingUpdate(false);
         setDownloadingUpdate(false);
         setDownloadProgress(100);
+        setDownloadBytesLabel('');
+        setPendingApkCached(true);
+        setUpdateIssueReason(null);
         showToast(
           lang === 'bn'
             ? 'ইনস্টলার খোলা হচ্ছে — "Update" চাপুন'
@@ -291,43 +318,56 @@ export const SettingsPage: React.FC<{ topSlot?: React.ReactNode }> = ({ topSlot 
         setVerifyingUpdate(false);
         setDownloadingUpdate(false);
         setDownloadProgress(100);
-        showToast(lang === 'bn' ? 'আপডেট সম্পন্ন হয়েছে!' : 'Update installed!', {
+        setDownloadBytesLabel('');
+        setPendingApkCached(false);
+        setUpdateIssueReason(null);
+        showToast(lang === 'bn' ? 'আপডেট সম্পন্ন হয়েছে!' : 'Update installed!', {
           variant: 'success',
         });
       } else if (ev.state === 'cancelled') {
         setVerifyingUpdate(false);
         setDownloadingUpdate(false);
-        showToast(lang === 'bn' ? 'আপডেট বাতিল করা হয়েছে' : 'Update cancelled', {
-          variant: 'info',
-        });
+        setDownloadBytesLabel('');
+        setPendingApkCached(true);
+        showToast(
+          lang === 'bn'
+            ? 'ডাউনলোড করা আছে — চাইলে আবার এক ট্যাপেই ইনস্টল করতে পারবেন'
+            : 'Update kept ready — tap Install anytime without re-downloading',
+          { variant: 'info' },
+        );
       } else if (ev.state === 'permission_required') {
         setVerifyingUpdate(false);
         setDownloadingUpdate(false);
+        setDownloadBytesLabel('');
+        setPendingApkCached(true);
+        setUpdateIssueReason('permission_required');
         showToast(
           lang === 'bn'
-            ? 'সেটিংস থেকে "Install unknown apps" অনুমতি দিন'
-            : 'Please allow "Install unknown apps" to update',
-          { variant: 'info', durationMs: 5000 },
+            ? 'সেটিংস থেকে "Install unknown apps" চালু করে ফিরলেই আপডেট শুরু হবে'
+            : 'Enable "Install unknown apps" and return — install resumes automatically',
+          { variant: 'info', durationMs: 5500 },
         );
       } else if (ev.state === 'signature_mismatch') {
         setVerifyingUpdate(false);
         setDownloadingUpdate(false);
+        setDownloadBytesLabel('');
         setUpdateIssueReason('signature_mismatch');
         showToast(
           lang === 'bn'
-            ? 'পুরোনো ভার্সনের সিগনেচার আলাদা — একবার আনইনস্টল করে নতুন APK ইনস্টল করুন'
-            : 'App signature differs from installed build — uninstall once and reinstall cleanly',
+            ? 'পুরোনো অ্যাপের সিগনেচার আলাদা — একবার আনইনস্টল করে নতুনটি ইনস্টল করুন (ডেটা নিরাপদ আছে)'
+            : 'Installed build uses a different signing key — uninstall once and reinstall cleanly',
           { variant: 'error', durationMs: 6000 },
         );
       } else if (ev.state === 'error') {
         setVerifyingUpdate(false);
         setDownloadingUpdate(false);
+        setDownloadBytesLabel('');
         const rawErr = String(ev.message || '');
         const msg = rawErr.includes('404')
           ? lang === 'bn'
-            ? 'এই রিলিজে APK ফাইল এখনো যুক্ত হয়নি, কয়েক মিনিট পর আবার চেষ্টা করুন'
+            ? 'এই রিলিজে APK ফাইল এখনো যুক্ত হয়নি, কয়েক মিনিট পর আবার চেষ্টা করুন'
             : 'APK file is not ready on this release yet — please retry shortly'
-          : rawErr || (lang === 'bn' ? 'আপডেট ডাউনলোড ব্যর্থ হয়েছে' : 'Update download failed');
+          : rawErr || (lang === 'bn' ? 'আপডেট ডাউনলোড ব্যর্থ হয়েছে' : 'Update download failed');
         setUpdateIssueReason(msg);
         showToast(msg, { variant: 'error', durationMs: 4500 });
       }
@@ -379,7 +419,16 @@ export const SettingsPage: React.FC<{ topSlot?: React.ReactNode }> = ({ topSlot 
     setDownloadProgress(0);
     try {
       const mode = await applyAppUpdate(updateInfo);
-      if (mode === 'apk_download') {
+      if (mode === 'native_cached') {
+        setDownloadingUpdate(false);
+        setDownloadProgress(100);
+        showToast(
+          lang === 'bn'
+            ? 'ডাউনলোড করা APK ইনস্টল শুরু হচ্ছে...'
+            : 'Launching downloaded update installer...',
+          { variant: 'success' },
+        );
+      } else if (mode === 'apk_download') {
         setDownloadingUpdate(false);
         showToast(
           lang === 'bn'
@@ -3197,7 +3246,7 @@ export const SettingsPage: React.FC<{ topSlot?: React.ReactNode }> = ({ topSlot 
                       ? lang === 'bn'
                         ? `নতুন আপডেট v${updateInfo.latestVersion} প্রস্তুত`
                         : `Update v${updateInfo.latestVersion} available`
-                      : `v${currentVersion}`}
+                      : `v${currentVersion}${currentVersionCode > 0 ? ` (${currentVersionCode})` : ''}`}
                 </span>
               </span>
             </span>
@@ -3251,14 +3300,14 @@ export const SettingsPage: React.FC<{ topSlot?: React.ReactNode }> = ({ topSlot 
                           ? 'APK যাচাই করা হচ্ছে...'
                           : 'Verifying APK...'
                         : lang === 'bn'
-                          ? 'ডাউনলোড হচ্ছে...'
-                          : 'Downloading update...'}
+                          ? `অ্যাপের ভেতরেই ডাউনলোড হচ্ছে${downloadBytesLabel ? ` (${downloadBytesLabel})` : '...'}`
+                          : `Downloading in app${downloadBytesLabel ? ` (${downloadBytesLabel})` : '...'}`}
                     </span>
                     <span>{downloadProgress}%</span>
                   </div>
                   <div className="h-2 rounded-full bg-[var(--surface)] border border-[var(--border)] overflow-hidden">
                     <div
-                      className="h-full rounded-full bg-[var(--primary)]"
+                      className="h-full rounded-full bg-[var(--primary)] transition-all duration-150"
                       style={{ width: `${Math.max(8, downloadProgress)}%` }}
                     />
                   </div>
@@ -3266,14 +3315,27 @@ export const SettingsPage: React.FC<{ topSlot?: React.ReactNode }> = ({ topSlot 
               )}
 
               {updateIssueReason && !downloadingUpdate && (
-                <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-[11px] font-semibold text-amber-800 dark:text-amber-200 space-y-1">
+                <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-[11px] font-semibold text-amber-800 dark:text-amber-200 space-y-2">
                   <p className="m-0 leading-relaxed">
                     {updateIssueReason === 'signature_mismatch'
                       ? lang === 'bn'
-                        ? 'ফোনের বর্তমান অ্যাপের সিগনেচার ও নতুন APK-এর সিগনেচার আলাদা। আগে বর্তমান অ্যাপটি একবার আনইনস্টল করে নতুনটি ইনস্টল করুন (সকল ডেটা ক্লাউডে নিরাপদ আছে)।'
-                        : 'Installed build uses a different signing key than the update APK. Uninstall the current app once, then install the new APK (cloud data stays safe).'
-                      : updateIssueReason}
+                        ? 'ফোনের পুরোনো অ্যাপের সিগনেচার ও নতুন APK-এর সিগনেচার আলাদা। অ্যান্ড্রয়েডের নিয়মে আলাদা সিগনেচারে ওভাররাইট করা যায় না—তাই শুধু একবার পুরোনো অ্যাপটি আনইনস্টল করে নতুনটি ইনস্টল করুন (আপনার সব অর্ডার ও ডেটা ক্লাউডে ১০০% নিরাপদ আছে)। এরপর থেকে সব আপডেট সরাসরি অ্যাপ থেকেই ইনস্টল হবে।'
+                        : 'Installed build uses a different signing key than the new APK. Uninstall once and install the new build cleanly (all orders & data stay 100% safe in the cloud).'
+                      : updateIssueReason === 'permission_required'
+                        ? lang === 'bn'
+                          ? 'APK ডাউনলোড সম্পন্ন হয়েছে! নিচের বাটনে চাপ দিয়ে "Install unknown apps" চালু করুন—ফিরে এলেই আপডেট সরাসরি ইনস্টল হবে।'
+                          : 'APK is downloaded! Enable "Install unknown apps" below and return to install automatically.'
+                        : updateIssueReason}
                   </p>
+                  {updateIssueReason === 'permission_required' && (
+                    <button
+                      type="button"
+                      onClick={() => openInstallPermissionSettingsNative()}
+                      className="h-8 px-3 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold cursor-pointer tactile"
+                    >
+                      {lang === 'bn' ? 'অনুমতি সেটিংস খুলুন' : 'Open Permission Settings'}
+                    </button>
+                  )}
                 </div>
               )}
 
@@ -3284,7 +3346,7 @@ export const SettingsPage: React.FC<{ topSlot?: React.ReactNode }> = ({ topSlot 
                 className="w-full py-2.5 rounded-xl bg-[var(--primary)] hover:bg-[var(--primary-dark)] text-white text-xs font-bold flex items-center justify-center gap-2 cursor-pointer tactile disabled:opacity-60"
               >
                 {downloadingUpdate ? (
-                  <Loader2 className="w-4 h-4" />
+                  <Loader2 className="w-4 h-4 animate-spin" />
                 ) : isNativeApp() ? (
                   <Download className="w-4 h-4" />
                 ) : (
@@ -3299,17 +3361,21 @@ export const SettingsPage: React.FC<{ topSlot?: React.ReactNode }> = ({ topSlot 
                       : lang === 'bn'
                         ? `ডাউনলোড হচ্ছে (${downloadProgress}%)...`
                         : `Downloading (${downloadProgress}%)...`
-                    : updateIssueReason
+                    : pendingApkCached && isNativeApp()
                       ? lang === 'bn'
-                        ? `আবার ডাউনলোড ও ইনস্টল করুন (v${updateInfo.latestVersion})`
-                        : `Retry In-App Update (v${updateInfo.latestVersion})`
-                      : isNativeApp()
+                        ? `এখনই ইনস্টল করুন (v${updateInfo.latestVersion} প্রস্তুত)`
+                        : `Install Now (v${updateInfo.latestVersion} ready)`
+                      : updateIssueReason
                         ? lang === 'bn'
-                          ? `v${updateInfo.latestVersion} ডাউনলোড ও ইনস্টল করুন`
-                          : `Download & Install v${updateInfo.latestVersion}`
-                        : lang === 'bn'
-                          ? 'এখনই আপডেট ও রিলোড করুন'
-                          : 'Update & Reload Now'}
+                          ? `আবার চেষ্টা করুন (v${updateInfo.latestVersion})`
+                          : `Retry In-App Update (v${updateInfo.latestVersion})`
+                        : isNativeApp()
+                          ? lang === 'bn'
+                            ? `v${updateInfo.latestVersion} ডাউনলোড ও ইনস্টল করুন`
+                            : `Download & Install v${updateInfo.latestVersion}`
+                          : lang === 'bn'
+                            ? 'এখনই আপডেট ও রিলোড করুন'
+                            : 'Update & Reload Now'}
                 </span>
               </button>
             </div>
