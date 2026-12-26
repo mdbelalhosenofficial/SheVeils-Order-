@@ -27,6 +27,7 @@ import {
 } from '@/lib/phone';
 import { maskPhoneNumber } from '@/lib/permissions';
 import {
+  formatCancelReasonClean,
   getCancelStageBadgeClass,
   getCancelStageLabel,
   getOrderCancelStage,
@@ -78,6 +79,12 @@ export const OrderCard = React.memo<OrderCardProps>(({
   };
   const cancelStage =
     statusMeta.value === 'order_cancelled' ? getOrderCancelStage(order) : null;
+  const rawCleanReason = cancelStage ? formatCancelReasonClean(order.cancel_reason) : '';
+  const displayCancelReason =
+    rawCleanReason === 'কুরিয়ারে যাওয়ার পর ক্যানসেল' ||
+    rawCleanReason === 'কুরিয়ারের আগে ক্যানসেল'
+      ? ''
+      : rawCleanReason;
 
   const payPill = {
     unpaid: {
@@ -179,9 +186,9 @@ export const OrderCard = React.memo<OrderCardProps>(({
         selected ? 'ring-2 ring-[var(--primary)] border-[var(--primary)]/60' : ''
       }`}
     >
-      {/* Line 1: [Checkbox] #OrderNo + Status + Creator (+ Exchange) | Total + Payment */}
-      <div className="flex items-center justify-between gap-1.5 min-w-0">
-        <div className="flex items-center gap-1 min-w-0 flex-1">
+      {/* Line 1: [Checkbox] #OrderNo + Status + SourceIcon + Creator (+ Exchange) | Total + Payment */}
+      <div className="flex items-center justify-between gap-2 min-w-0">
+        <div className="flex items-center gap-1 min-w-0 flex-1 overflow-hidden">
           {selectionMode && (
             <span
               className={`w-4.5 h-4.5 rounded-md border flex items-center justify-center shrink-0 ${
@@ -204,27 +211,20 @@ export const OrderCard = React.memo<OrderCardProps>(({
             <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${statusMeta.dotClass}`} />
             <span>{statusPill.label}</span>
           </span>
-          {cancelStage && (
-            <span
-              className={`inline-flex items-center px-1.5 py-0.5 rounded-full border text-[9px] sm:text-[9.5px] font-bold leading-none shrink-0 whitespace-nowrap ${getCancelStageBadgeClass(cancelStage)}`}
-            >
-              {getCancelStageLabel(cancelStage, lang)}
-            </span>
-          )}
-
-          {resolvedCreator && (
-            <span className="inline-flex items-center gap-0.5 text-[10px] sm:text-[10.5px] font-semibold text-[var(--text-soft)] flex-1 min-w-[40px] max-w-[136px]">
-              <User className="w-2.5 h-2.5 shrink-0 text-[var(--primary)]" />
-              <span className="truncate">{resolvedCreator}</span>
-            </span>
-          )}
 
           <span
             className="inline-flex items-center shrink-0"
             title={getSourceLabel(order.source, lang)}
           >
-            <SourceIcon source={order.source} className="w-3.5 h-3.5 shrink-0" />
+            <SourceIcon source={order.source} className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
           </span>
+
+          {resolvedCreator && (
+            <span className="inline-flex items-center gap-0.5 text-[10px] sm:text-[10.5px] font-semibold text-[var(--text-soft)] min-w-0 max-w-[128px]">
+              <User className="w-2.5 h-2.5 shrink-0 text-[var(--primary)]" />
+              <span className="truncate">{resolvedCreator}</span>
+            </span>
+          )}
 
           {order.is_exchange && (
             <span className="text-[10px] font-bold text-indigo-600 dark:text-indigo-400 shrink-0 whitespace-nowrap">
@@ -244,6 +244,22 @@ export const OrderCard = React.memo<OrderCardProps>(({
           </span>
         </div>
       </div>
+
+      {/* Dedicated cancel stage badge row for cancelled orders */}
+      {cancelStage && (
+        <div className="flex items-center gap-1.5 min-w-0">
+          <span
+            className={`inline-flex items-center px-2 py-0.5 rounded-full border text-[9.5px] sm:text-[10px] font-bold leading-none shrink-0 whitespace-nowrap ${getCancelStageBadgeClass(cancelStage)}`}
+          >
+            {getCancelStageLabel(cancelStage, lang)}
+          </span>
+          {displayCancelReason && (
+            <span className="text-[10.5px] font-medium text-[var(--text-soft)] truncate min-w-0 flex-1">
+              {displayCancelReason}
+            </span>
+          )}
+        </div>
+      )}
 
       {/* Compact Collected / Due breakdown for Partial Payment & Partly Delivered */}
       {showPaymentBreakdown && (
