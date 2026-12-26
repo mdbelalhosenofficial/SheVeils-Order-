@@ -14,10 +14,15 @@ const BN_DIGIT_MAP: Record<string, string> = {
 };
 
 /**
- * Converts Bengali numerals (০-৯) to ASCII (0-9), collapses whitespace, lowercases.
+ * Converts Bengali numerals (০-৯) to ASCII (0-9), canonicalizes Bengali Unicode forms
+ * (so Ridmik/Gboard/Avro keyboards match identically), collapses whitespace, lowercases.
  */
 export function normalizeSearchInput(raw: string): string {
   return String(raw || '')
+    .normalize('NFC')
+    .replace(/\u09AF\u09BC/g, '\u09DF') // য + ় -> য়
+    .replace(/\u09A1\u09BC/g, '\u09DC') // ড + ় -> ড়
+    .replace(/\u09A2\u09BC/g, '\u09DD') // ঢ + ় -> ঢ়
     .replace(/[০-৯]/g, (ch) => BN_DIGIT_MAP[ch] ?? ch)
     .replace(/\s+/g, ' ')
     .trim()

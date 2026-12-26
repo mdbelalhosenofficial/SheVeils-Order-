@@ -830,6 +830,10 @@ export const OrdersPage: React.FC = () => {
           <input
             type="search"
             inputMode="search"
+            enterKeyHint="search"
+            autoComplete="off"
+            autoCorrect="off"
+            spellCheck={false}
             value={searchInput}
             onChange={(e) => setSearchInput(e.target.value)}
             placeholder={t('search_placeholder')}
@@ -1017,9 +1021,15 @@ export const OrdersPage: React.FC = () => {
               <div className="flex items-center gap-1.5 min-w-0">
                 <Search className="w-3.5 h-3.5 text-[var(--primary)] shrink-0" />
                 <span className="text-[var(--text)] tabular-nums shrink-0">
-                  {lang === 'bn'
-                    ? `${combinedVisibleOrders.length}টি ফলাফল`
-                    : `${combinedVisibleOrders.length} match${combinedVisibleOrders.length === 1 ? '' : 'es'}`}
+                  {(() => {
+                    const shownCount =
+                      statusFilter === 'order_cancelled' && cancelStageFilter !== 'all'
+                        ? combinedVisibleOrders.filter((o) => getOrderCancelStage(o) === cancelStageFilter).length
+                        : combinedVisibleOrders.length;
+                    return lang === 'bn'
+                      ? `${shownCount}টি ফলাফল`
+                      : `${shownCount} match${shownCount === 1 ? '' : 'es'}`;
+                  })()}
                 </span>
                 <span className="text-[var(--text-soft)] truncate">
                   · “{searchInput.trim()}”

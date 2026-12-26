@@ -18,6 +18,7 @@ import {
 } from '@/lib/orderStatus';
 import {
   filterAndSortOrdersBySearch,
+  normalizeSearchInput,
   parseOrderSearch,
   sanitizePostgrestToken,
 } from '@/lib/orderSearch';
@@ -1162,7 +1163,7 @@ export function useOrdersInfinite(params: OrdersQueryParams) {
   const { user, staff, canViewAllOrders } = useResolvedAccess();
   const qc = useQueryClient();
   const userId = user?.id || '';
-  const normalizedSearch = params.search.trim().toLowerCase();
+  const normalizedSearch = normalizeSearchInput(params.search);
   const effectiveStaffFilter = canViewAllOrders ? params.staffFilter || 'all' : userId;
   const isDefault =
     !normalizedSearch &&

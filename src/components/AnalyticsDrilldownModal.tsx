@@ -28,6 +28,7 @@ import type {
 } from '@/types';
 import type { Lang } from '@/i18n';
 import type { AdGuideCard } from '@/lib/adGuide';
+import { filterAndSortOrdersBySearch } from '@/lib/orderSearch';
 import {
   filterExpensesByRange,
   fmtBDT,
@@ -830,14 +831,8 @@ const DrilldownSheet: React.FC<
   ]);
 
   const filteredMatchingOrders = useMemo(() => {
-    const q = orderQuery.trim().toLowerCase();
-    if (!q) return model.matchingOrders;
-    return model.matchingOrders.filter(
-      (ord) =>
-        ord.name.toLowerCase().includes(q) ||
-        ord.phone.toLowerCase().includes(q) ||
-        String(ord.order_no).includes(q),
-    );
+    if (!orderQuery.trim()) return model.matchingOrders;
+    return filterAndSortOrdersBySearch(model.matchingOrders, orderQuery);
   }, [model.matchingOrders, orderQuery]);
 
   const visibleOrders =
@@ -982,12 +977,17 @@ const DrilldownSheet: React.FC<
                   <Search className="w-3.5 h-3.5 text-[var(--text-soft)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
                     type="search"
+                    inputMode="search"
+                    enterKeyHint="search"
+                    autoComplete="off"
+                    autoCorrect="off"
+                    spellCheck={false}
                     value={orderQuery}
                     onChange={(e) => setOrderQuery(e.target.value)}
                     placeholder={
-                      isBn ? 'নাম, ফোন বা অর্ডার # দিয়ে খুঁজুন...' : 'Filter by name, phone, or #...'
+                      isBn ? '#অর্ডার, নাম বা ফোন খুঁজুন...' : 'Filter #order, name or phone...'
                     }
-                    className="w-full pl-8 pr-7 py-2 rounded-2xl glass-input text-xs text-[var(--text)]"
+                    className="w-full pl-8 pr-8 py-2 rounded-2xl glass-input text-xs text-[var(--text)]"
                   />
                   {orderQuery && (
                     <button
