@@ -1,7 +1,13 @@
 import type { CompanySettings, Order } from '@/types';
 import type { Lang } from '@/i18n';
 import { formatCompactItemCode, getPaymentBreakdown } from './format';
-import { ORDER_STATUSES, getOrderStatusLabel, normalizeOrderStatus } from './orderStatus';
+import {
+  ORDER_STATUSES,
+  getCancelStageLabel,
+  getOrderCancelStage,
+  getOrderStatusLabel,
+  normalizeOrderStatus,
+} from './orderStatus';
 import { saveTextFileNativeOrWeb } from './native';
 import { maskPhoneNumber } from './permissions';
 import { CATALOG_BRAND_SLOGAN } from './catalogExporter';
@@ -109,7 +115,14 @@ export function buildOrdersPrintHtml(params: {
           ${codCollected > 0 ? `<div class="sub">COD: ৳${codCollected}</div>` : ''}
           ${dueAmount > 0 ? `<div class="sub bold">Due: ৳${dueAmount}</div>` : ''}
         </td>
-        <td class="center bold col-status"><div>${esc(statusText(o.status))}</div><div class="sub">${esc(payText(o))}</div></td>
+        <td class="center bold col-status"><div>${esc(statusText(o.status))}</div>${
+          normalizeOrderStatus(o.status) === 'order_cancelled'
+            ? (() => {
+                const stg = getOrderCancelStage(o);
+                return stg ? `<div class="sub">${esc(getCancelStageLabel(stg, lang))}</div>` : '';
+              })()
+            : ''
+        }<div class="sub">${esc(payText(o))}</div></td>
       </tr>`;
     })
     .join('');

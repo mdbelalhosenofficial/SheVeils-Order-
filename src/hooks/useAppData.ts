@@ -11,6 +11,7 @@ import { isSupabaseConfigured, supabase } from '@/lib/supabase';
 import { normalizeBdPhone } from '@/lib/phone';
 import {
   getOrderStatusLabel,
+  hasShippedEvent,
   normalizeOrderStatus,
   resolveEffectiveOrderStatus,
   toLegacyStatusFallback,
@@ -350,6 +351,7 @@ function mapOrderRow(
     original_advance: originalAdvance,
     status: resolveEffectiveOrderStatus(row.status, rawEvents),
     cancel_reason: (row.cancel_reason as string | null) ?? null,
+    _wasShipped: hasShippedEvent(rawEvents),
     review_requested:
       Boolean(row.review_requested) || ctx.reviewSet.has(String(row.id)),
     review_requested_at: (row.review_requested_at as string | null) ?? null,

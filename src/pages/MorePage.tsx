@@ -10,6 +10,8 @@ import {
   MessageSquareWarning,
   NotebookPen,
   Plus,
+  Scissors,
+  ShieldCheck,
   ShoppingBag,
   TableProperties,
   Wand2,
@@ -86,11 +88,35 @@ export const MorePage: React.FC = () => {
     });
 
     items.push({
+      id: 'bg_remove',
+      titleBn: 'ব্যাকগ্রাউন্ড রিমুভ',
+      titleEn: 'BG Remove',
+      subBn: 'স্বচ্ছ PNG ও সাদা ব্যাকগ্রাউন্ড',
+      subEn: 'Instant transparent cutout',
+      icon: Scissors,
+      iconBg: 'bg-emerald-500/14',
+      iconFg: 'text-emerald-700 dark:text-emerald-300',
+      onClick: () => navigate('/bg-remove'),
+    });
+
+    items.push({
+      id: 'ai_cleaner',
+      titleBn: 'AI ক্লিনার',
+      titleEn: 'AI Cleaner',
+      subBn: 'AI যাচাই ও গোপন ডাটা মুছুন',
+      subEn: 'Inspect AI & strip metadata',
+      icon: ShieldCheck,
+      iconBg: 'bg-teal-500/14',
+      iconFg: 'text-teal-700 dark:text-teal-300',
+      onClick: () => navigate('/ai-cleaner'),
+    });
+
+    items.push({
       id: 'photo_studio',
       titleBn: 'ফটো স্টুডিও',
       titleEn: 'Photo Studio',
-      subBn: 'ইরেজার, প্রাইস ব্যাজ ও AI ক্লিন',
-      subEn: 'Eraser, badges & AI clean',
+      subBn: 'ডিজাইন, প্রাইস ব্যাজ ও টেক্সট',
+      subEn: 'Design, badges & templates',
       icon: Wand2,
       iconBg: 'bg-[#B88435]/15',
       iconFg: 'text-[#9A6B1F] dark:text-[#E8C27A]',

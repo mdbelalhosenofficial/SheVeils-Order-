@@ -6,7 +6,14 @@ import {
   getPaymentBreakdown,
 } from './format';
 import { saveTextFileNativeOrWeb } from './native';
-import { getOrderStatusLabel, normalizeOrderStatus } from './orderStatus';
+import {
+  formatCancelReasonClean,
+  getCancelStageLabel,
+  getOrderCancelStage,
+  getOrderStatusLabel,
+  hasShippedEvent,
+  normalizeOrderStatus,
+} from './orderStatus';
 import { maskPhoneNumber } from './permissions';
 import type { Order } from '@/types';
 
@@ -123,6 +130,7 @@ export async function fetchAllOrdersForPrint(params: {
       all.push({
         ...(row as Order),
         status: normalizeOrderStatus(r.status),
+        _wasShipped: hasShippedEvent(rawEvents),
         advance_amount: advAmount,
         original_advance: originalAdvance,
         cod_collected: codCollected,
@@ -162,6 +170,8 @@ export async function exportOrdersCSV(
     'Payment Method',
     'Payment Status',
     'Order Status',
+    'Cancel Stage',
+    'Cancel Reason',
     'Source',
     'Added By (Staff)',
     'Notes',
@@ -194,6 +204,11 @@ export async function exportOrdersCSV(
       capitalizeMethod(o.advance_method || (advancePaid === 0 ? 'cod' : '')),
       o.payment_status,
       getOrderStatusLabel(o.status, 'en'),
+      (() => {
+        const stg = getOrderCancelStage(o);
+        return stg ? getCancelStageLabel(stg, 'en') : '';
+      })(),
+      sanitizeCsvCell(formatCancelReasonClean(o.cancel_reason)),
       o.source,
       sanitizeCsvCell(o.created_by_name || ''),
       sanitizeCsvCell(o.notes || ''),

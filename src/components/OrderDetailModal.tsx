@@ -38,9 +38,15 @@ import { copyTextNativeOrWeb } from '@/lib/native';
 import { triggerHaptic } from '@/lib/haptics';
 import {
   ORDER_STATUSES,
+  formatCancelReasonClean,
+  getCancelStageBadgeClass,
+  getCancelStageLabel,
+  getOrderCancelStage,
   getOrderStatusLabel,
   getOrderStatusMeta,
   normalizeOrderStatus,
+  tagCancelReasonWithStage,
+  type CancelStage,
 } from '@/lib/orderStatus';
 import {
   useOrderEvents,
@@ -126,6 +132,7 @@ const OrderDetailSheet: React.FC<{
   });
   const [editingAdv, setEditingAdv] = useState(false);
   const [showCancelPicker, setShowCancelPicker] = useState(false);
+  const [cancelStage, setCancelStage] = useState<CancelStage>('pre_courier');
   const [statusError, setStatusError] = useState<string | null>(null);
 
   // Smart Delivery / Payment Settlement Prompt state
@@ -192,6 +199,14 @@ const OrderDetailSheet: React.FC<{
     if (next === 'order_cancelled') {
       triggerHaptic('warning');
       setSettlementTrigger(null);
+      const alreadyShipped =
+        normalizedStatus === 'order_shipped' ||
+        normalizedStatus === 'partly_delivered' ||
+        normalizedStatus === 'order_delivered' ||
+        normalizedStatus === 'order_completed' ||
+        Boolean(order._wasShipped) ||
+        getOrderCancelStage(order) === 'post_courier';
+      setCancelStage(alreadyShipped ? 'post_courier' : 'pre_courier');
       setShowCancelPicker((v) => !v);
       return;
     }
@@ -235,23 +250,57 @@ const OrderDetailSheet: React.FC<{
     setShowCancelPicker(false);
     setStatusError(null);
     triggerHaptic('warning');
+    const taggedReason = tagCancelReasonWithStage(reasonLabel, cancelStage);
     updateStatus.mutate(
       {
         orderId: order.id,
         status: 'order_cancelled',
-        cancelReason: reasonLabel,
+        cancelReason: taggedReason,
         expectedUpdatedAt: order._offlinePending ? null : order.updated_at,
       },
       {
         onSuccess: () => {
           setStatusError(null);
-          showToast(lang === 'bn' ? 'অর্ডার ক্যানসেল হয়েছে' : 'Order cancelled');
+          showToast(
+            lang === 'bn'
+              ? `অর্ডার ক্যানসেল (${getCancelStageLabel(cancelStage, lang)})`
+              : `Order cancelled (${getCancelStageLabel(cancelStage, lang)})`,
+          );
         },
         onError: (err) => {
           const msg = (err as Error).message;
           setStatusError(msg);
           showToast(msg, { variant: 'error' });
         },
+      },
+    );
+  };
+
+  const currentCancelStage =
+    normalizedStatus === 'order_cancelled' ? getOrderCancelStage(order) : null;
+
+  const handleToggleCancelStage = () => {
+    if (!canChangeStatus || normalizedStatus !== 'order_cancelled') return;
+    const nextStage: CancelStage =
+      currentCancelStage === 'post_courier' ? 'pre_courier' : 'post_courier';
+    const nextReason = tagCancelReasonWithStage(order.cancel_reason || '', nextStage);
+    triggerHaptic('light');
+    updateStatus.mutate(
+      {
+        orderId: order.id,
+        status: 'order_cancelled',
+        cancelReason: nextReason,
+        expectedUpdatedAt: order._offlinePending ? null : order.updated_at,
+      },
+      {
+        onSuccess: () => {
+          showToast(
+            lang === 'bn'
+              ? `ক্যানসেলের ধরন আপডেট হয়েছে: ${getCancelStageLabel(nextStage, lang)}`
+              : `Updated cancel stage: ${getCancelStageLabel(nextStage, lang)}`,
+          );
+        },
+        onError: (err) => showToast((err as Error).message, { variant: 'error' }),
       },
     );
   };
@@ -735,11 +784,44 @@ const OrderDetailSheet: React.FC<{
                 </div>
               </div>
 
-              {/* Inline Cancel Reason Picker */}
+              {/* Current Cancelled Stage Badge & 1-Tap Reclassify */}
+              {normalizedStatus === 'order_cancelled' && currentCancelStage && !showCancelPicker && (
+                <div className="p-2.5 rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-2)]/60 flex items-center justify-between gap-2 flex-wrap">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span
+                      className={`px-2 py-0.5 rounded-full border text-[10.5px] font-bold shrink-0 ${getCancelStageBadgeClass(currentCancelStage)}`}
+                    >
+                      {getCancelStageLabel(currentCancelStage, lang)}
+                    </span>
+                    {order.cancel_reason && (
+                      <span className="text-[11px] text-[var(--text-soft)] truncate">
+                        {formatCancelReasonClean(order.cancel_reason)}
+                      </span>
+                    )}
+                  </div>
+                  {canChangeStatus && (
+                    <button
+                      type="button"
+                      onClick={handleToggleCancelStage}
+                      className="text-[10.5px] font-bold text-[var(--primary)] hover:underline cursor-pointer shrink-0"
+                    >
+                      {currentCancelStage === 'post_courier'
+                        ? lang === 'bn'
+                          ? 'কুরিয়ারের আগে করুন'
+                          : 'Set Pre-Courier'
+                        : lang === 'bn'
+                          ? 'কুরিয়ারের পর করুন'
+                          : 'Set Post-Courier'}
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {/* Inline Cancel Stage + Reason Picker */}
               {showCancelPicker && (
                 <div
                   ref={cancelPickerRef}
-                  className="p-3 rounded-2xl bg-red-500/10 border border-red-500/30 space-y-2"
+                  className="p-3 rounded-2xl bg-red-500/10 border border-red-500/30 space-y-2.5"
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-xs font-bold text-[var(--danger)]">
@@ -753,6 +835,43 @@ const OrderDetailSheet: React.FC<{
                       {t('cancel')}
                     </button>
                   </div>
+
+                  {/* Pre-Courier vs Post-Courier Stage Selector */}
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setCancelStage('pre_courier')}
+                      className={`py-2 px-2 rounded-xl border text-left transition-all cursor-pointer ${
+                        cancelStage === 'pre_courier'
+                          ? 'bg-rose-600 text-white border-rose-600 shadow-sm'
+                          : 'bg-[var(--surface)] text-[var(--text)] border-[var(--border)]'
+                      }`}
+                    >
+                      <div className="text-[11.5px] font-extrabold leading-tight">
+                        {lang === 'bn' ? 'কুরিয়ারের আগে' : 'Pre-Courier'}
+                      </div>
+                      <div className={`text-[9.5px] mt-0.5 ${cancelStage === 'pre_courier' ? 'text-white/85' : 'text-[var(--text-soft)]'}`}>
+                        {lang === 'bn' ? 'কোনো কুরিয়ার খরচ নেই' : 'No courier fee'}
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setCancelStage('post_courier')}
+                      className={`py-2 px-2 rounded-xl border text-left transition-all cursor-pointer ${
+                        cancelStage === 'post_courier'
+                          ? 'bg-orange-600 text-white border-orange-600 shadow-sm'
+                          : 'bg-[var(--surface)] text-[var(--text)] border-[var(--border)]'
+                      }`}
+                    >
+                      <div className="text-[11.5px] font-extrabold leading-tight">
+                        {lang === 'bn' ? 'কুরিয়ারের পর' : 'Post-Courier'}
+                      </div>
+                      <div className={`text-[9.5px] mt-0.5 ${cancelStage === 'post_courier' ? 'text-white/85' : 'text-[var(--text-soft)]'}`}>
+                        {lang === 'bn' ? 'কুরিয়ারে দেওয়ার পর বাতিল' : 'Cancelled after handover'}
+                      </div>
+                    </button>
+                  </div>
+
                   <div className="grid grid-cols-2 gap-1.5">
                     {CANCEL_REASONS.map((r) => (
                       <button

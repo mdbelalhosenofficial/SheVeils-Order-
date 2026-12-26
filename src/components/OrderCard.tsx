@@ -26,7 +26,13 @@ import {
   getWhatsAppBusinessHref,
 } from '@/lib/phone';
 import { maskPhoneNumber } from '@/lib/permissions';
-import { getOrderStatusLabel, getOrderStatusMeta } from '@/lib/orderStatus';
+import {
+  getCancelStageBadgeClass,
+  getCancelStageLabel,
+  getOrderCancelStage,
+  getOrderStatusLabel,
+  getOrderStatusMeta,
+} from '@/lib/orderStatus';
 import { SourceIcon, getSourceLabel } from './SourceBadge';
 
 interface OrderCardProps {
@@ -70,6 +76,8 @@ export const OrderCard = React.memo<OrderCardProps>(({
     cls: statusMeta.pillClass,
     label: getOrderStatusLabel(order.status, lang),
   };
+  const cancelStage =
+    statusMeta.value === 'order_cancelled' ? getOrderCancelStage(order) : null;
 
   const payPill = {
     unpaid: {
@@ -196,6 +204,13 @@ export const OrderCard = React.memo<OrderCardProps>(({
             <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${statusMeta.dotClass}`} />
             <span>{statusPill.label}</span>
           </span>
+          {cancelStage && (
+            <span
+              className={`inline-flex items-center px-1.5 py-0.5 rounded-full border text-[9px] sm:text-[9.5px] font-bold leading-none shrink-0 whitespace-nowrap ${getCancelStageBadgeClass(cancelStage)}`}
+            >
+              {getCancelStageLabel(cancelStage, lang)}
+            </span>
+          )}
 
           {resolvedCreator && (
             <span className="inline-flex items-center gap-0.5 text-[10px] sm:text-[10.5px] font-semibold text-[var(--text-soft)] flex-1 min-w-[40px] max-w-[136px]">

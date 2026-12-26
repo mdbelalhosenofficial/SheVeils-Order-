@@ -12,6 +12,8 @@ import {
   NotebookPen,
   Plus,
   Printer,
+  Scissors,
+  ShieldCheck,
   ShoppingBag,
   TableProperties,
   TrendingUp,
@@ -681,6 +683,38 @@ export const HomePage: React.FC = () => {
             </span>
             <span className="text-[11px] font-bold text-[var(--text)] whitespace-nowrap">
               {lang === 'bn' ? 'প্রোডাক্ট কার্ড' : 'Product Cards'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              triggerHaptic('light');
+              navigate('/bg-remove');
+            }}
+            className="min-w-[74px] flex-1 rounded-xl py-2 px-2 flex flex-col items-center justify-center gap-1.5 text-center cursor-pointer hover:bg-[var(--surface-2)]"
+          >
+            <span className="w-9 h-9 rounded-full bg-emerald-500/14 text-emerald-700 dark:text-emerald-300 flex items-center justify-center">
+              <Scissors className="w-4 h-4" />
+            </span>
+            <span className="text-[11px] font-bold text-[var(--text)] whitespace-nowrap">
+              {lang === 'bn' ? 'BG রিমুভ' : 'BG Remove'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              triggerHaptic('light');
+              navigate('/ai-cleaner');
+            }}
+            className="min-w-[74px] flex-1 rounded-xl py-2 px-2 flex flex-col items-center justify-center gap-1.5 text-center cursor-pointer hover:bg-[var(--surface-2)]"
+          >
+            <span className="w-9 h-9 rounded-full bg-teal-500/14 text-teal-700 dark:text-teal-300 flex items-center justify-center">
+              <ShieldCheck className="w-4 h-4" />
+            </span>
+            <span className="text-[11px] font-bold text-[var(--text)] whitespace-nowrap">
+              {lang === 'bn' ? 'AI ক্লিনার' : 'AI Cleaner'}
             </span>
           </button>
 

@@ -173,6 +173,7 @@ export interface Order {
   original_advance?: number;
   status: OrderStatus;
   cancel_reason?: string | null;
+  _wasShipped?: boolean;
   review_requested?: boolean;
   review_requested_at?: string | null;
   delivered_at?: string | null;

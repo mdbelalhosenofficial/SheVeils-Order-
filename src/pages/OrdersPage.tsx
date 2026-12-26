@@ -37,8 +37,10 @@ import { fmtBDT, getPaymentBreakdown } from '@/lib/format';
 import {
   ORDER_STATUSES,
   detectPartlyDeliveredSignal,
+  getOrderCancelStage,
   isExcludedFromRevenueStatus,
   normalizeOrderStatus,
+  type CancelStage,
 } from '@/lib/orderStatus';
 import {
   isMirrorReadyForLocalAnalytics,
@@ -85,6 +87,7 @@ export const OrdersPage: React.FC = () => {
   const [statusFilter, setStatusFilter] = useState<OrderStatus | 'all'>('all');
   const [sourceFilter, setSourceFilter] = useState<OrderSource | 'all'>('all');
   const [staffFilter, setStaffFilter] = useState<string>('all');
+  const [cancelStageFilter, setCancelStageFilter] = useState<'all' | CancelStage>('all');
 
   const statusOrder = useMemo<Array<OrderStatus | 'all'>>(
     () => ['all', ...ORDER_STATUSES.map((s) => s.value)],
@@ -387,6 +390,10 @@ export const OrdersPage: React.FC = () => {
     let activeDue = 0;
     let cancelledCount = 0;
     let cancelledAmount = 0;
+    let preCancelledCount = 0;
+    let preCancelledAmount = 0;
+    let postCancelledCount = 0;
+    let postCancelledAmount = 0;
     let returnedCount = 0;
     let returnedAmount = 0;
 
@@ -397,6 +404,14 @@ export const OrdersPage: React.FC = () => {
       if (st === 'order_cancelled') {
         cancelledCount += 1;
         cancelledAmount += tot;
+        const stage = getOrderCancelStage(o);
+        if (stage === 'post_courier') {
+          postCancelledCount += 1;
+          postCancelledAmount += tot;
+        } else {
+          preCancelledCount += 1;
+          preCancelledAmount += tot;
+        }
       } else if (st === 'order_returned') {
         returnedCount += 1;
         returnedAmount += tot;
@@ -424,6 +439,10 @@ export const OrdersPage: React.FC = () => {
         activeDue,
         cancelledCount,
         cancelledAmount,
+        preCancelledCount,
+        preCancelledAmount,
+        postCancelledCount,
+        postCancelledAmount,
         returnedCount,
         returnedAmount,
       },
@@ -951,18 +970,17 @@ export const OrdersPage: React.FC = () => {
                   <>
                     <span className="font-bold text-rose-600 dark:text-rose-400 shrink-0">
                       {lang === 'bn'
-                        ? `${filteredSummary.cancelledCount}টি ক্যানসেল`
-                        : `${filteredSummary.cancelledCount} cancelled`}
+                        ? `আগে: ${filteredSummary.preCancelledCount}টি (${fmtBDT(filteredSummary.preCancelledAmount)})`
+                        : `Pre: ${filteredSummary.preCancelledCount} (${fmtBDT(filteredSummary.preCancelledAmount)})`}
                     </span>
                     <span className="shrink-0">·</span>
-                    <span className="shrink-0">
-                      {lang === 'bn' ? 'মোট' : 'Total'}{' '}
-                      <strong className="text-rose-600 dark:text-rose-400">
-                        {fmtBDT(filteredSummary.cancelledAmount)}
-                      </strong>
+                    <span className="font-bold text-orange-600 dark:text-orange-400 shrink-0">
+                      {lang === 'bn'
+                        ? `পরে: ${filteredSummary.postCancelledCount}টি (${fmtBDT(filteredSummary.postCancelledAmount)})`
+                        : `Post: ${filteredSummary.postCancelledCount} (${fmtBDT(filteredSummary.postCancelledAmount)})`}
                     </span>
                     <span className="text-[10px] opacity-80 shrink-0">
-                      ({lang === 'bn' ? 'বিক্রিতে যুক্ত নয়' : 'excluded'})
+                      ({lang === 'bn' ? 'মোট' : 'Total'} {fmtBDT(filteredSummary.cancelledAmount)})
                     </span>
                   </>
                 ) : statusFilter === 'order_returned' ? (
@@ -1197,8 +1215,59 @@ export const OrdersPage: React.FC = () => {
               </div>
             ) : (
               <>
+                {statusFilter === 'order_cancelled' && (
+                  <div className="flex items-center gap-1.5 flex-wrap pb-2">
+                    {(
+                      [
+                        {
+                          id: 'all',
+                          label: lang === 'bn' ? `সব ক্যানসেল (${filteredSummary.cancelledCount})` : `All (${filteredSummary.cancelledCount})`,
+                        },
+                        {
+                          id: 'pre_courier',
+                          label:
+                            lang === 'bn'
+                              ? `কুরিয়ারের আগে (${filteredSummary.preCancelledCount})`
+                              : `Pre-Courier (${filteredSummary.preCancelledCount})`,
+                        },
+                        {
+                          id: 'post_courier',
+                          label:
+                            lang === 'bn'
+                              ? `কুরিয়ারের পর (${filteredSummary.postCancelledCount})`
+                              : `Post-Courier (${filteredSummary.postCancelledCount})`,
+                        },
+                      ] as const
+                    ).map((chip) => {
+                      const active = cancelStageFilter === chip.id;
+                      return (
+                        <button
+                          key={chip.id}
+                          type="button"
+                          onClick={() => {
+                            triggerHaptic('light');
+                            setCancelStageFilter(chip.id);
+                          }}
+                          className={`h-7 px-2.5 rounded-full border text-[11px] font-bold cursor-pointer transition-colors ${
+                            active
+                              ? chip.id === 'post_courier'
+                                ? 'bg-orange-600 text-white border-orange-600'
+                                : 'bg-rose-600 text-white border-rose-600'
+                              : 'bg-[var(--surface)] text-[var(--text-soft)] border-[var(--border)] hover:text-[var(--text)]'
+                          }`}
+                        >
+                          {chip.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-2">
-                  {orders.map((order) => (
+                  {(statusFilter === 'order_cancelled' && cancelStageFilter !== 'all'
+                    ? orders.filter((o) => getOrderCancelStage(o) === cancelStageFilter)
+                    : orders
+                  ).map((order) => (
                     <OrderCard
                       key={order.id}
                       order={order}

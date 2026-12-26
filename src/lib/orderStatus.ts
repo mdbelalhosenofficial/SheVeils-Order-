@@ -305,3 +305,99 @@ export function isExcludedFromRevenueStatus(status: unknown): boolean {
   const norm = normalizeOrderStatus(status);
   return norm === 'order_cancelled' || norm === 'order_returned';
 }
+
+export type CancelStage = 'pre_courier' | 'post_courier';
+
+const PRE_COURIER_PREFIX_RE =
+  /^\[(?:কুরিয়ারের\s*আগে|কুরিয়ারের\s*আগে|pre[- ]?courier|before\s*courier)\]\s*/i;
+const POST_COURIER_PREFIX_RE =
+  /^\[(?:কুরিয়ারের\s*পর|কুরিয়ারের\s*পর|post[- ]?courier|after\s*courier)\]\s*/i;
+const COURIER_CANCEL_HINT_RE =
+  /কুরিয়ার|কুরিয়ার|courier|steadfast|pathao|redx|rider|রাইডার|delivery\s*fail|ডেলিভারি\s*ফেইল|রিসিভ\s*করেনি|did\s*not\s*receive|refused|return|রিটার্ন|ফেরত|ফিরিয়ে/i;
+const SHIPPED_STATUSES = new Set<string>([
+  'order_shipped',
+  'shipped',
+  'partly_delivered',
+  'partial_delivered',
+  'order_delivered',
+  'delivered',
+  'order_completed',
+  'completed',
+]);
+
+/** Returns true if order event history shows the parcel was ever handed over to courier / shipped. */
+export function hasShippedEvent(
+  orderEvents?: Array<Record<string, unknown>> | null,
+): boolean {
+  if (!Array.isArray(orderEvents) || orderEvents.length === 0) return false;
+  for (const ev of orderEvents) {
+    if (ev?.action !== 'status_changed') continue;
+    const det =
+      typeof ev.detail === 'object' && ev.detail !== null
+        ? (ev.detail as Record<string, unknown>)
+        : null;
+    if (!det) continue;
+    const to = String(det.to || '').trim().toLowerCase();
+    const from = String(det.from || '').trim().toLowerCase();
+    if (SHIPPED_STATUSES.has(to) || SHIPPED_STATUSES.has(from)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Classifies a cancelled/returned order as cancelled BEFORE courier handover (`pre_courier`)
+ * or AFTER courier handover (`post_courier`), with zero database schema migration required.
+ */
+export function getOrderCancelStage(order: {
+  status?: unknown;
+  cancel_reason?: string | null;
+  notes?: string | null;
+  _wasShipped?: boolean;
+  order_events?: Array<Record<string, unknown>> | null;
+}): CancelStage | null {
+  const st = normalizeOrderStatus(order.status);
+  if (st === 'order_returned') return 'post_courier';
+  if (st !== 'order_cancelled') return null;
+
+  const reason = String(order.cancel_reason || '').trim();
+  if (POST_COURIER_PREFIX_RE.test(reason)) return 'post_courier';
+  if (PRE_COURIER_PREFIX_RE.test(reason)) return 'pre_courier';
+
+  if (order._wasShipped || hasShippedEvent(order.order_events)) {
+    return 'post_courier';
+  }
+  if (reason && COURIER_CANCEL_HINT_RE.test(reason)) {
+    return 'post_courier';
+  }
+  return 'pre_courier';
+}
+
+export function formatCancelReasonClean(raw: string | null | undefined): string {
+  return String(raw || '')
+    .replace(PRE_COURIER_PREFIX_RE, '')
+    .replace(POST_COURIER_PREFIX_RE, '')
+    .trim();
+}
+
+export function tagCancelReasonWithStage(reason: string, stage: CancelStage): string {
+  const clean = formatCancelReasonClean(reason) || (stage === 'post_courier' ? 'কুরিয়ারে যাওয়ার পর ক্যানসেল' : 'কুরিয়ারের আগে ক্যানসেল');
+  const tag = stage === 'post_courier' ? '[কুরিয়ারের পর]' : '[কুরিয়ারের আগে]';
+  return `${tag} ${clean}`;
+}
+
+export function getCancelStageLabel(stage: CancelStage, lang: Lang): string {
+  if (stage === 'post_courier') {
+    return lang === 'bn' ? 'কুরিয়ারের পর' : 'Post-Courier';
+  }
+  return lang === 'bn' ? 'কুরিয়ারের আগে' : 'Pre-Courier';
+}
+
+export function getCancelStageBadgeClass(stage: CancelStage): string {
+  if (stage === 'post_courier') {
+    return 'bg-orange-500/15 text-orange-700 dark:text-orange-300 border-orange-500/35';
+  }
+  return 'bg-rose-500/12 text-rose-700 dark:text-rose-300 border-rose-500/30';
+}
+

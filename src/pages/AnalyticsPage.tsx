@@ -33,7 +33,12 @@ import {
 } from '@/hooks/useAppData';
 import { buildAutoAdGuide } from '@/lib/adGuide';
 import { filterExpensesByRange, fmtBDT, formatDateShort, getDhakaTodayStr } from '@/lib/format';
-import { ORDER_STATUSES, getOrderStatusLabel, normalizeOrderStatus } from '@/lib/orderStatus';
+import {
+  ORDER_STATUSES,
+  getOrderCancelStage,
+  getOrderStatusLabel,
+  normalizeOrderStatus,
+} from '@/lib/orderStatus';
 import { SourceIcon, getSourceLabel } from '@/components/SourceBadge';
 import {
   AnalyticsDrilldownModal,
@@ -262,21 +267,37 @@ export const AnalyticsPage: React.FC = () => {
   const cancelledTotals = useMemo(() => {
     let localCancelCnt = 0;
     let localCancelAmt = 0;
+    let preCancelCnt = 0;
+    let preCancelAmt = 0;
+    let postCancelCnt = 0;
+    let postCancelAmt = 0;
     let localReturnCnt = 0;
     let localReturnAmt = 0;
     for (const o of rangedOrders) {
       const st = normalizeOrderStatus(o.status);
+      const amt = Number(o.total) || 0;
       if (st === 'order_cancelled') {
         localCancelCnt += 1;
-        localCancelAmt += Number(o.total) || 0;
+        localCancelAmt += amt;
+        if (getOrderCancelStage(o) === 'post_courier') {
+          postCancelCnt += 1;
+          postCancelAmt += amt;
+        } else {
+          preCancelCnt += 1;
+          preCancelAmt += amt;
+        }
       } else if (st === 'order_returned') {
         localReturnCnt += 1;
-        localReturnAmt += Number(o.total) || 0;
+        localReturnAmt += amt;
       }
     }
     return {
       cancelledCount: sales?.totals.cancelled_orders ?? localCancelCnt,
       cancelledAmount: sales?.totals.cancelled_amount ?? localCancelAmt,
+      preCancelledCount: preCancelCnt,
+      preCancelledAmount: preCancelAmt,
+      postCancelledCount: postCancelCnt,
+      postCancelledAmount: postCancelAmt,
       returnedCount: sales?.totals.returned_orders ?? localReturnCnt,
       returnedAmount: sales?.totals.returned_amount ?? localReturnAmt,
     };
@@ -475,10 +496,10 @@ export const AnalyticsPage: React.FC = () => {
               </button>
             </div>
 
-            {/* Cancelled & Returned Value Strip (Excluded from Active Sales & Profit) */}
+            {/* Pre-Courier Cancel vs Post-Courier Cancel vs Returned Strip */}
             {(cancelledTotals.cancelledCount > 0 || cancelledTotals.returnedCount > 0) && (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                {cancelledTotals.cancelledCount > 0 && (
+              <div className="space-y-2">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                   <button
                     type="button"
                     onClick={() =>
@@ -488,32 +509,49 @@ export const AnalyticsPage: React.FC = () => {
                         count: cancelledTotals.cancelledCount,
                       })
                     }
-                    className={`px-3 py-2.5 rounded-2xl border border-rose-500/30 bg-rose-500/8 hover:border-rose-500/50 flex items-center justify-between gap-2 text-left cursor-pointer tactile ${
-                      cancelledTotals.returnedCount === 0 ? 'sm:col-span-2' : ''
-                    }`}
+                    className="px-3 py-2.5 rounded-2xl border border-rose-500/30 bg-rose-500/8 hover:border-rose-500/50 flex items-center justify-between gap-2 text-left cursor-pointer tactile"
                   >
                     <div className="min-w-0">
                       <div className="text-[11px] font-bold text-rose-700 dark:text-rose-300">
                         {lang === 'bn'
-                          ? `ক্যানসেল অর্ডার (${cancelledTotals.cancelledCount}টি)`
-                          : `Cancelled Orders (${cancelledTotals.cancelledCount})`}
+                          ? `কুরিয়ারের আগে (${cancelledTotals.preCancelledCount}টি)`
+                          : `Pre-Courier (${cancelledTotals.preCancelledCount})`}
                       </div>
                       <div className="text-[10px] text-[var(--text-soft)]">
-                        {lang === 'bn'
-                          ? 'মোট বিক্রি ও লাভে যুক্ত হয়নি · বিস্তারিত দেখুন'
-                          : 'Excluded from sales & profit · Tap to view'}
+                        {lang === 'bn' ? 'কোনো কুরিয়ার খরচ নেই' : 'No courier fee'}
                       </div>
                     </div>
-                    <div className="flex items-center gap-1 shrink-0 tabular-nums">
-                      <span className="text-sm font-extrabold text-rose-600 dark:text-rose-400">
-                        {fmtBDT(cancelledTotals.cancelledAmount)}
-                      </span>
-                      <ChevronRight className="w-3.5 h-3.5 text-rose-500 opacity-70" />
-                    </div>
+                    <span className="text-sm font-extrabold text-rose-600 dark:text-rose-400 tabular-nums shrink-0">
+                      {fmtBDT(cancelledTotals.preCancelledAmount)}
+                    </span>
                   </button>
-                )}
 
-                {cancelledTotals.returnedCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      openDrilldown({
+                        kind: 'status',
+                        status: 'order_cancelled',
+                        count: cancelledTotals.cancelledCount,
+                      })
+                    }
+                    className="px-3 py-2.5 rounded-2xl border border-orange-500/35 bg-orange-500/10 hover:border-orange-500/55 flex items-center justify-between gap-2 text-left cursor-pointer tactile"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-[11px] font-bold text-orange-700 dark:text-orange-300">
+                        {lang === 'bn'
+                          ? `কুরিয়ারের পর (${cancelledTotals.postCancelledCount}টি)`
+                          : `Post-Courier (${cancelledTotals.postCancelledCount})`}
+                      </div>
+                      <div className="text-[10px] text-[var(--text-soft)]">
+                        {lang === 'bn' ? 'কুরিয়ারে যাওয়ার পর বাতিল' : 'Cancelled after handover'}
+                      </div>
+                    </div>
+                    <span className="text-sm font-extrabold text-orange-600 dark:text-orange-400 tabular-nums shrink-0">
+                      {fmtBDT(cancelledTotals.postCancelledAmount)}
+                    </span>
+                  </button>
+
                   <button
                     type="button"
                     onClick={() =>
@@ -523,29 +561,30 @@ export const AnalyticsPage: React.FC = () => {
                         count: cancelledTotals.returnedCount,
                       })
                     }
-                    className={`px-3 py-2.5 rounded-2xl border border-[var(--border-subtle)] glass-sub hover:border-[var(--primary)]/40 flex items-center justify-between gap-2 text-left cursor-pointer tactile ${
-                      cancelledTotals.cancelledCount === 0 ? 'sm:col-span-2' : ''
-                    }`}
+                    className="px-3 py-2.5 rounded-2xl border border-[var(--border-subtle)] glass-sub hover:border-[var(--primary)]/40 flex items-center justify-between gap-2 text-left cursor-pointer tactile"
                   >
                     <div className="min-w-0">
                       <div className="text-[11px] font-bold text-[var(--text)]">
                         {lang === 'bn'
-                          ? `রিটার্ন অর্ডার (${cancelledTotals.returnedCount}টি)`
-                          : `Returned Orders (${cancelledTotals.returnedCount})`}
+                          ? `রিটার্ন (${cancelledTotals.returnedCount}টি)`
+                          : `Returned (${cancelledTotals.returnedCount})`}
                       </div>
                       <div className="text-[10px] text-[var(--text-soft)]">
-                        {lang === 'bn'
-                          ? 'মোট বিক্রি ও লাভে যুক্ত হয়নি'
-                          : 'Excluded from sales & profit'}
+                        {lang === 'bn' ? 'বিক্রি ও লাভে যুক্ত নয়' : 'Excluded from sales'}
                       </div>
                     </div>
-                    <div className="flex items-center gap-1 shrink-0 tabular-nums">
-                      <span className="text-sm font-extrabold text-[var(--text)]">
-                        {fmtBDT(cancelledTotals.returnedAmount)}
-                      </span>
-                      <ChevronRight className="w-3.5 h-3.5 opacity-60" />
-                    </div>
+                    <span className="text-sm font-extrabold text-[var(--text)] tabular-nums shrink-0">
+                      {fmtBDT(cancelledTotals.returnedAmount)}
+                    </span>
                   </button>
+                </div>
+
+                {(cancelledTotals.postCancelledCount > 0 || cancelledTotals.returnedCount > 0) && (
+                  <div className="px-2 text-[10.5px] font-semibold text-orange-700 dark:text-orange-300 tabular-nums">
+                    {lang === 'bn'
+                      ? `কুরিয়ার-প্রভাবিত মোট (পরের ক্যানসেল + রিটার্ন): ${cancelledTotals.postCancelledCount + cancelledTotals.returnedCount}টি · ${fmtBDT(cancelledTotals.postCancelledAmount + cancelledTotals.returnedAmount)}`
+                      : `Courier-affected total (Post-Courier + Returned): ${cancelledTotals.postCancelledCount + cancelledTotals.returnedCount} · ${fmtBDT(cancelledTotals.postCancelledAmount + cancelledTotals.returnedAmount)}`}
+                  </div>
                 )}
               </div>
             )}
