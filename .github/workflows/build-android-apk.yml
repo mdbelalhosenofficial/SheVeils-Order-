@@ -168,11 +168,12 @@ jobs:
               --out ../apk-out/SheVeils.apk \
               "$ALIGNED_APK"
             rm -f release.keystore "$ALIGNED_APK"
-          elif [[ "${GITHUB_REF:-}" == refs/tags/* ]]; then
-            echo "ERROR: Release tag build requires ANDROID_KEYSTORE_BASE64 secret to avoid publishing a debug-signed APK."
-            exit 1
           else
-            echo "Building debug APK..."
+            if [[ "${GITHUB_REF:-}" == refs/tags/* ]]; then
+              echo "WARN: ANDROID_KEYSTORE_BASE64 is not set; signing release tag APK with the consistent cached debug keystore (sheveils-android-debug-keystore-v1) so existing installs stay compatible."
+            else
+              echo "Building debug APK with consistent cached keystore..."
+            fi
             ./gradlew assembleDebug --no-daemon --max-workers=2 --build-cache --console=plain --stacktrace
             cp app/build/outputs/apk/debug/app-debug.apk ../apk-out/SheVeils.apk
           fi
