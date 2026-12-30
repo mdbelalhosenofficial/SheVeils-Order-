@@ -131,7 +131,71 @@ if (fs.existsSync(path.resolve(process.cwd(), 'android/app/src/main/res'))) {
   console.log('[patch-android] Wrote res/xml/sheveils_file_paths.xml and file_paths.xml.');
 }
 
-// 3. Patch variables.gradle & android/app/build.gradle(.kts) for versionCode, versionName, minSdk >= 24, and ML Kit Subject Segmentation
+// 3. Patch gradle-wrapper.properties, gradle.properties, proguard-rules.pro, variables.gradle & android/app/build.gradle(.kts)
+const wrapperPropsPath = path.resolve(
+  process.cwd(),
+  'android/gradle/wrapper/gradle-wrapper.properties',
+);
+if (fs.existsSync(wrapperPropsPath)) {
+  let wrapperProps = fs.readFileSync(wrapperPropsPath, 'utf8');
+  wrapperProps = wrapperProps
+    .replace(/-all\.zip/g, '-bin.zip')
+    .replace(/networkTimeout\s*=\s*\d+/, 'networkTimeout=60000')
+    .replace(/retries\s*=\s*\d+/, 'retries=3');
+  if (!/networkTimeout=/.test(wrapperProps)) wrapperProps += '\nnetworkTimeout=60000\n';
+  if (!/retries=/.test(wrapperProps)) wrapperProps += 'retries=3\n';
+  fs.writeFileSync(wrapperPropsPath, wrapperProps, 'utf8');
+  console.log('[patch-android] Switched gradle wrapper to -bin.zip with 60s timeout and 3 retries.');
+}
+
+const gradlePropsPath = path.resolve(process.cwd(), 'android/gradle.properties');
+if (fs.existsSync(path.resolve(process.cwd(), 'android'))) {
+  const existingProps = fs.existsSync(gradlePropsPath)
+    ? fs.readFileSync(gradlePropsPath, 'utf8')
+    : '';
+  const propLines = existingProps
+    .split(/\r?\n/)
+    .filter(
+      (line) =>
+        line.trim() &&
+        !/^(org\.gradle\.jvmargs|org\.gradle\.parallel|org\.gradle\.caching|org\.gradle\.daemon)\s*=/.test(
+          line.trim(),
+        ),
+    );
+  propLines.push(
+    'org.gradle.jvmargs=-Xmx3g -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8',
+    'org.gradle.parallel=true',
+    'org.gradle.caching=true',
+    'org.gradle.daemon=false',
+  );
+  if (!propLines.some((l) => /^android\.useAndroidX\s*=/.test(l.trim()))) {
+    propLines.push('android.useAndroidX=true');
+  }
+  fs.writeFileSync(gradlePropsPath, `${propLines.join('\n')}\n`, 'utf8');
+  console.log('[patch-android] Tuned android/gradle.properties for fast, low-memory CI builds.');
+}
+
+const proguardPath = path.resolve(process.cwd(), 'android/app/proguard-rules.pro');
+if (fs.existsSync(path.dirname(proguardPath))) {
+  const existingProguard = fs.existsSync(proguardPath)
+    ? fs.readFileSync(proguardPath, 'utf8')
+    : '';
+  if (!existingProguard.includes('com.sheveils.orders')) {
+    const keepRules = `
+# SheVeils native WebView bridges & ML Kit keep rules
+-keepattributes *Annotation*,JavascriptInterface
+-keepclassmembers class * {
+    @android.webkit.JavascriptInterface <methods>;
+}
+-keep class com.sheveils.orders.** { *; }
+-keep class com.google.mlkit.** { *; }
+-dontwarn com.google.mlkit.**
+`;
+    fs.writeFileSync(proguardPath, `${existingProguard.trimEnd()}\n${keepRules}`, 'utf8');
+    console.log('[patch-android] Added ProGuard keep rules for JS bridges and ML Kit.');
+  }
+}
+
 const varsGradlePath = path.resolve(process.cwd(), 'android/variables.gradle');
 if (fs.existsSync(varsGradlePath)) {
   let varsGradle = fs.readFileSync(varsGradlePath, 'utf8');
@@ -155,6 +219,8 @@ for (const gradleRel of ['android/app/build.gradle', 'android/app/build.gradle.k
   gradle = gradle
     .replace(/versionCode\s*=?\s*\d+/, isKts ? `versionCode = ${finalVersionCode}` : `versionCode ${finalVersionCode}`)
     .replace(/versionName\s*=?\s*["'][^"']*["']/, isKts ? `versionName = "${appVersion}"` : `versionName "${appVersion}"`)
+    .replace(/minifyEnabled\s*=?\s*true/g, isKts ? 'minifyEnabled = false' : 'minifyEnabled false')
+    .replace(/isMinifyEnabled\s*=\s*true/g, 'isMinifyEnabled = false')
     .replace(/minSdk(?:Version)?\s*=?\s*(\d+)/, (full, numStr) => {
       const cur = Number.parseInt(numStr, 10) || 0;
       if (cur >= 24) return full;
@@ -174,7 +240,7 @@ for (const gradleRel of ['android/app/build.gradle', 'android/app/build.gradle.k
 
   fs.writeFileSync(appGradlePath, gradle, 'utf8');
   console.log(
-    `[patch-android] Patched ${gradleRel} versionCode=${finalVersionCode}, versionName="${appVersion}", minSdk>=24, ML Kit Subject Segmentation.`,
+    `[patch-android] Patched ${gradleRel} versionCode=${finalVersionCode}, versionName="${appVersion}", minifyEnabled=false, minSdk>=24, ML Kit Subject Segmentation.`,
   );
 }
 

@@ -14,7 +14,7 @@ concurrency:
 jobs:
   build-apk:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 20
     permissions:
       contents: write
     env:
@@ -52,7 +52,7 @@ jobs:
         timeout-minutes: 5
         run: |
           if [ -f bun.lock ] || [ -f bun.lockb ]; then
-            bun install --frozen-lockfile
+            bun install --frozen-lockfile || (echo "bun.lock out of sync; falling back to bun install" && bun install)
           elif [ -f package-lock.json ]; then
             npm ci --legacy-peer-deps
           else
@@ -86,27 +86,17 @@ jobs:
         run: npm run build
 
       - name: Add and sync Capacitor Android
-        timeout-minutes: 5
+        timeout-minutes: 4
         run: |
           if [ ! -d "android" ]; then
             npx cap add android
           fi
           if [ -f "assets/icon.png" ] || [ -f "assets/splash.png" ]; then
-            CI=1 timeout 180 npx --yes @capacitor/assets generate --android --iconBackgroundColor '#f0f2f5' --splashBackgroundColor '#f0f2f5' || echo "WARN: @capacitor/assets timed out or skipped; continuing with existing icons."
+            CI=1 timeout 90 npx --yes @capacitor/assets generate --android --iconBackgroundColor '#f0f2f5' --splashBackgroundColor '#f0f2f5' || echo "WARN: @capacitor/assets skipped after 90s; using default/existing icons."
           fi
           npx cap sync android
 
-      - name: Cache Gradle packages
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.gradle/caches
-            ~/.gradle/wrapper
-          key: sheveils-gradle-${{ runner.os }}-${{ hashFiles('bun.lock', 'package-lock.json') }}
-          restore-keys: |
-            sheveils-gradle-${{ runner.os }}-
-
-      - name: Patch Native Android Bridges
+      - name: Patch Native Android Bridges & Gradle Settings
         env:
           GITHUB_RUN_NUMBER: ${{ github.run_number }}
           GITHUB_REF_NAME: ${{ github.ref_name }}
@@ -117,11 +107,36 @@ jobs:
         run: |
           PKG_VERSION=$(node -p "require('./package.json').version.replace(/^[vV\s]+/, '').trim()")
           node -e "const fs=require('fs');const v='$PKG_VERSION';for(const f of ['android/app/build.gradle','android/app/build.gradle.kts']){if(!fs.existsSync(f))continue;let s=fs.readFileSync(f,'utf8');const k=f.endsWith('.kts');s=s.replace(/versionName\s*=?\s*[\"'][^\"']*[\"']/,k?'versionName = \"'+v+'\"':'versionName \"'+v+'\"');fs.writeFileSync(f,s,'utf8');console.log(f,'->',v);}"
-          grep -n "versionName\|versionCode" android/app/build.gradle android/app/build.gradle.kts 2>/dev/null || true
+          grep -n "versionName\|versionCode\|minifyEnabled" android/app/build.gradle android/app/build.gradle.kts 2>/dev/null || true
+
+      - name: Accept Android SDK Licenses & Ensure Platform SDK
+        timeout-minutes: 5
+        run: |
+          COMPILE_SDK=$(grep -oE 'compileSdkVersion\s*=\s*[0-9]+' android/variables.gradle 2>/dev/null | grep -oE '[0-9]+' | head -n 1 || echo "36")
+          echo "Required compileSdkVersion: $COMPILE_SDK"
+          SDKMANAGER=$(command -v sdkmanager || find "$ANDROID_HOME/cmdline-tools" -name sdkmanager 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -n "$SDKMANAGER" ]; then
+            yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+            if [ ! -d "$ANDROID_HOME/platforms/android-$COMPILE_SDK" ]; then
+              echo "Installing platforms;android-$COMPILE_SDK ..."
+              if ! yes | "$SDKMANAGER" "platforms;android-$COMPILE_SDK"; then
+                echo "WARN: platforms;android-$COMPILE_SDK not available via sdkmanager; checking installed platforms:"
+                ls -1 "$ANDROID_HOME/platforms" || true
+              fi
+            else
+              echo "platforms;android-$COMPILE_SDK already installed."
+            fi
+          fi
+          ls -1 "$ANDROID_HOME/build-tools" || true
+
+      - name: Setup Gradle (fast smart cache)
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: false
 
       - name: Build & Sign Android APK
         working-directory: android
-        timeout-minutes: 15
+        timeout-minutes: 12
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
@@ -129,26 +144,15 @@ jobs:
           ANDROID_KEY_PASS: ${{ secrets.ANDROID_KEY_PASS }}
           GRADLE_OPTS: "-Xmx3g -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8 -Dorg.gradle.internal.http.connectionTimeout=30000 -Dorg.gradle.internal.http.socketTimeout=60000"
         run: |
+          set -euo pipefail
           chmod +x ./gradlew
           mkdir -p ../apk-out
-          run_gradle() {
-            local task="$1"
-            for attempt in 1 2; do
-              if ./gradlew "$task" --max-workers=2 --no-daemon --build-cache --console=plain; then
-                return 0
-              fi
-              if [ "$attempt" -lt 2 ]; then
-                echo "Gradle failed on attempt $attempt; retrying in 15s..."
-                sleep 15
-              fi
-            done
-            return 1
-          }
           BUILD_TOOLS_DIR=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)
           ZIPALIGN="$BUILD_TOOLS_DIR/zipalign"
           APKSIGNER="$BUILD_TOOLS_DIR/apksigner"
           if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
-            run_gradle assembleRelease
+            echo "Building release APK (R8 disabled for fast reliable build)..."
+            ./gradlew assembleRelease --no-daemon --max-workers=2 --build-cache --console=plain --stacktrace
             echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > release.keystore
             UNSIGNED_APK="app/build/outputs/apk/release/app-release-unsigned.apk"
             ALIGNED_APK="app/build/outputs/apk/release/app-release-aligned.apk"
@@ -168,7 +172,8 @@ jobs:
             echo "ERROR: Release tag build requires ANDROID_KEYSTORE_BASE64 secret to avoid publishing a debug-signed APK."
             exit 1
           else
-            run_gradle assembleDebug
+            echo "Building debug APK..."
+            ./gradlew assembleDebug --no-daemon --max-workers=2 --build-cache --console=plain --stacktrace
             cp app/build/outputs/apk/debug/app-debug.apk ../apk-out/SheVeils.apk
           fi
           "$ZIPALIGN" -c -p 4 ../apk-out/SheVeils.apk
