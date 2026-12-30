@@ -22,6 +22,8 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.print.PrintAttributes;
@@ -31,6 +33,8 @@ import android.provider.MediaStore;
 import android.provider.Settings;
 import android.util.Base64;
 import android.view.View;
+import android.view.ViewGroup;
+import android.widget.FrameLayout;
 import android.content.ComponentCallbacks2;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebSettings;
@@ -77,6 +81,10 @@ public class MainActivity extends BridgeActivity {
     private static final String KEY_PENDING_APK_VER = "pending_apk_version";
     private boolean bridgesAttached = false;
     private WebView activePrintWebView = null;
+    private FrameLayout activePrintHost = null;
+    private PrintDocumentAdapter activePrintAdapter = null;
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private Runnable pendingPrintTrigger = null;
     private File pendingInstallApk = null;
     private boolean awaitingInstallPermission = false;
     private final AtomicBoolean updateDownloadRunning = new AtomicBoolean(false);
@@ -225,14 +233,32 @@ public class MainActivity extends BridgeActivity {
     }
 
     private void destroyActivePrintWebView() {
+        if (pendingPrintTrigger != null) {
+            mainHandler.removeCallbacks(pendingPrintTrigger);
+            pendingPrintTrigger = null;
+        }
+        activePrintAdapter = null;
         WebView old = activePrintWebView;
         activePrintWebView = null;
+        FrameLayout oldHost = activePrintHost;
+        activePrintHost = null;
         if (old != null) {
             try {
                 old.stopLoading();
                 old.setWebViewClient(new WebViewClient());
                 old.loadUrl("about:blank");
+                if (old.getParent() instanceof ViewGroup) {
+                    ((ViewGroup) old.getParent()).removeView(old);
+                }
                 old.destroy();
+            } catch (Exception ignored) {
+            }
+        }
+        if (oldHost != null) {
+            try {
+                if (oldHost.getParent() instanceof ViewGroup) {
+                    ((ViewGroup) oldHost.getParent()).removeView(oldHost);
+                }
             } catch (Exception ignored) {
             }
         }
@@ -971,44 +997,105 @@ public class MainActivity extends BridgeActivity {
                     WebSettings settings = printView.getSettings();
                     settings.setJavaScriptEnabled(false);
                     settings.setBlockNetworkLoads(true);
-                    settings.setAllowFileAccess(false);
-                    settings.setAllowContentAccess(false);
                     settings.setLoadsImagesAutomatically(true);
                     settings.setUseWideViewPort(true);
                     settings.setLoadWithOverviewMode(true);
-                    layoutForA4(printView);
+                    settings.setDefaultTextEncodingName("UTF-8");
+                    printView.setBackgroundColor(0xFFFFFFFF);
+                    printView.setClickable(false);
+                    printView.setFocusable(false);
+                    printView.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+
+                    // Attach invisibly to the Activity window so Android 12-16 Chromium WebView
+                    // actually attaches its renderer/compositor and never drops print dialogs.
+                    FrameLayout host = new FrameLayout(MainActivity.this);
+                    host.setAlpha(0f);
+                    host.setTranslationX(-10000f);
+                    host.setClickable(false);
+                    host.setFocusable(false);
+                    host.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+                    host.addView(printView, new FrameLayout.LayoutParams(794, 1123));
+
+                    ViewGroup root = findViewById(android.R.id.content);
+                    if (root != null) {
+                        root.addView(host, new ViewGroup.LayoutParams(794, 1123));
+                        activePrintHost = host;
+                    } else {
+                        layoutForA4(printView);
+                    }
 
                     final AtomicBoolean printed = new AtomicBoolean(false);
+                    final Runnable firePrint = () -> {
+                        if (!printed.compareAndSet(false, true)) return;
+                        if (pendingPrintTrigger != null) {
+                            mainHandler.removeCallbacks(pendingPrintTrigger);
+                            pendingPrintTrigger = null;
+                        }
+                        try {
+                            if (isFinishing() || isDestroyed() || activePrintWebView != printView) {
+                                return;
+                            }
+                            if (printView.getWidth() <= 0 || printView.getHeight() <= 0) {
+                                layoutForA4(printView);
+                            }
+                            PrintManager printManager = (PrintManager) MainActivity.this.getSystemService(Context.PRINT_SERVICE);
+                            if (printManager == null) {
+                                emitPrintError("Print service is unavailable on this device");
+                                return;
+                            }
+                            PrintDocumentAdapter adapter = printView.createPrintDocumentAdapter(safeName);
+                            activePrintAdapter = adapter;
+                            try {
+                                PrintAttributes.Builder attrs = new PrintAttributes.Builder()
+                                        .setMediaSize(PrintAttributes.MediaSize.ISO_A4)
+                                        .setMinMargins(PrintAttributes.Margins.NO_MARGINS);
+                                printManager.print(safeName, adapter, attrs.build());
+                            } catch (Exception attrEx) {
+                                printManager.print(safeName, adapter, new PrintAttributes.Builder().build());
+                            }
+                        } catch (Exception ex) {
+                            emitPrintError(ex.getMessage() != null ? ex.getMessage() : "Android print failed");
+                        }
+                    };
+
                     printView.setWebViewClient(new WebViewClient() {
                         @Override
                         public void onPageFinished(WebView view, String url) {
                             if (printed.get()) return;
-                            view.post(() -> {
-                                if (!printed.compareAndSet(false, true)) return;
-                                try {
-                                    if (isFinishing() || isDestroyed()) {
-                                        destroyActivePrintWebView();
-                                        return;
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                                view.postVisualStateCallback(1L, new WebView.VisualStateCallback() {
+                                    @Override
+                                    public void onComplete(long requestId) {
+                                        mainHandler.postDelayed(firePrint, 120L);
                                     }
-                                    layoutForA4(view);
-                                    PrintManager printManager = (PrintManager) MainActivity.this.getSystemService(Context.PRINT_SERVICE);
-                                    if (printManager == null) {
-                                        emitPrintError("Print service is unavailable on this device");
-                                        return;
-                                    }
-                                    PrintDocumentAdapter adapter = view.createPrintDocumentAdapter(safeName);
-                                    PrintAttributes.Builder attrs = new PrintAttributes.Builder()
-                                            .setMediaSize(PrintAttributes.MediaSize.ISO_A4)
-                                            .setMinMargins(PrintAttributes.Margins.NO_MARGINS);
-                                    printManager.print(safeName, adapter, attrs.build());
-                                } catch (Exception ex) {
-                                    emitPrintError(ex.getMessage() != null ? ex.getMessage() : "Android print failed");
-                                }
-                            });
+                                });
+                            } else {
+                                mainHandler.postDelayed(firePrint, 250L);
+                            }
                         }
                     });
+
+                    // Safety net: if a WebView OEM build never fires onPageFinished, still launch print
+                    pendingPrintTrigger = firePrint;
+                    mainHandler.postDelayed(firePrint, 1800L);
+
                     activePrintWebView = printView;
-                    printView.loadDataWithBaseURL("about:blank", html, "text/html", "UTF-8", null);
+                    if (html.length() > 350000) {
+                        File printDir = new File(getCacheDir(), "prints");
+                        if (!printDir.exists()) printDir.mkdirs();
+                        File htmlFile = new File(printDir, "print_doc.html");
+                        try (FileOutputStream fos = new FileOutputStream(htmlFile)) {
+                            fos.write(html.getBytes(StandardCharsets.UTF_8));
+                            fos.flush();
+                        }
+                        settings.setAllowFileAccess(true);
+                        settings.setAllowContentAccess(false);
+                        printView.loadUrl("file://" + htmlFile.getAbsolutePath());
+                    } else {
+                        settings.setAllowFileAccess(false);
+                        settings.setAllowContentAccess(false);
+                        printView.loadDataWithBaseURL("https://localhost/", html, "text/html", "UTF-8", null);
+                    }
                 } catch (Exception ex) {
                     emitPrintError(ex.getMessage() != null ? ex.getMessage() : "Failed to prepare print view");
                 }
