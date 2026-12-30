@@ -1,6 +1,5 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
-import fs from 'fs';
 import path from 'path';
 import { defineConfig } from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
@@ -24,8 +23,8 @@ export default defineConfig(() => {
           name: 'SheVeils Order Manager',
           short_name: 'SheVeils',
           description: 'SheVeils দ্রুত অর্ডার ম্যানেজমেন্ট ও সেলস অ্যাপ',
-          theme_color: '#1a73e8',
-          background_color: '#f3f5f8',
+          theme_color: '#f0f2f5',
+          background_color: '#f0f2f5',
           display: 'standalone',
           orientation: 'portrait',
           scope: '/',
@@ -57,9 +56,6 @@ export default defineConfig(() => {
             'pwa-*.png',
             'apple-touch-icon.png',
             'assets/catalog/sheveils-logo-*.png',
-          ],
-          globIgnores: [
-            '**/assets/aistudio/**',
           ],
           maximumFileSizeToCacheInBytes: 1.5 * 1024 * 1024,
           navigateFallback: '/index.html',
@@ -97,19 +93,6 @@ export default defineConfig(() => {
           enabled: false,
         },
       }),
-      {
-        name: 'copy-unbundled-src-assets',
-        apply: 'build',
-        closeBundle(error?: Error): void {
-          if (error) return;
-          const distDir = path.resolve(import.meta.dirname, 'dist');
-          const srcAssets = path.resolve(import.meta.dirname, 'src/assets');
-          const distAssets = path.resolve(distDir, 'src/assets');
-          if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
-            fs.cpSync(srcAssets, distAssets, { recursive: true, force: true });
-          }
-        },
-      },
     ],
     resolve: {
       dedupe: ['react', 'react-dom', 'react/jsx-runtime'],
@@ -141,6 +124,9 @@ export default defineConfig(() => {
             }
             if (id.includes('node_modules/@supabase')) {
               return 'supabase-vendor';
+            }
+            if (id.includes('node_modules/lucide-react')) {
+              return 'icons-vendor';
             }
           },
         },

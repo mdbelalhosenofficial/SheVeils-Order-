@@ -51,9 +51,9 @@ import { ORDER_SOURCES, SourceIcon, getSourceLabel } from '@/components/SourceBa
 import { OrderCard } from '@/components/OrderCard';
 import {
   buildOrdersPrintHtml,
-  hasNativePrintBridge,
   printOrdersTable,
   shareOrdersPrintSheetNative,
+  shouldShowPrintPreviewModal,
 } from '@/lib/printOrders';
 import { exportOrdersCSV, fetchAllOrdersForPrint } from '@/lib/exportData';
 import { isNativeApp } from '@/lib/native';
@@ -85,7 +85,7 @@ export const OrdersPage: React.FC = () => {
   const [searchInput, setSearchInput] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const isSearching = searchInput.trim().length > 0;
-  const [dateFilter, setDateFilter] = useState<DateFilterKind>('all');
+  const [dateFilter, setDateFilter] = useState<DateFilterKind>('month');
   const [statusFilter, setStatusFilter] = useState<OrderStatus | 'all'>('all');
   const [sourceFilter, setSourceFilter] = useState<OrderSource | 'all'>('all');
   const [staffFilter, setStaffFilter] = useState<string>('all');
@@ -156,7 +156,7 @@ export const OrdersPage: React.FC = () => {
   } | null>(null);
 
   const activeFilterCount =
-    (dateFilter !== 'all' ? 1 : 0) +
+    (dateFilter !== 'month' ? 1 : 0) +
     (statusFilter !== 'all' ? 1 : 0) +
     (sourceFilter !== 'all' ? 1 : 0) +
     (canViewAllOrders && staffFilter !== 'all' ? 1 : 0);
@@ -687,7 +687,7 @@ export const OrdersPage: React.FC = () => {
         showToast(t('no_orders'), { variant: 'info' });
         return;
       }
-      if (isNativeApp() && !hasNativePrintBridge()) {
+      if (shouldShowPrintPreviewModal()) {
         const html = buildOrdersPrintHtml({
           orders: targetOrders,
           company,
@@ -699,14 +699,34 @@ export const OrdersPage: React.FC = () => {
         setNativePrintHtml(html);
         return;
       }
-      printOrdersTable({
+      const ok = printOrdersTable({
         orders: targetOrders,
         company,
         dateFilterLabel,
         searchQuery: searchInput,
         lang,
         maskPhone,
+        onError: (msg) => {
+          showToast(
+            lang === 'bn'
+              ? `প্রিন্ট করা যায়নি: ${msg}। শেয়ার করে চেষ্টা করুন।`
+              : `Print failed: ${msg}. Try Share instead.`,
+            { variant: 'error' },
+          );
+        },
       });
+      if (!ok) {
+        setNativePrintHtml(
+          buildOrdersPrintHtml({
+            orders: targetOrders,
+            company,
+            dateFilterLabel,
+            searchQuery: searchInput,
+            lang,
+            maskPhone,
+          }),
+        );
+      }
     } finally {
       setExportingAll(false);
     }
@@ -1088,6 +1108,14 @@ export const OrdersPage: React.FC = () => {
                     </>
                   ) : (
                     <>
+                      {dateFilter !== 'all' && (
+                        <>
+                          <span className="font-bold text-[var(--primary)] shrink-0">
+                            {dateFilterLabel}
+                          </span>
+                          <span className="shrink-0">·</span>
+                        </>
+                      )}
                       <span className="font-bold text-[var(--text)] shrink-0">
                         {lang === 'bn'
                           ? `${filteredSummary.totalCount} অর্ডার`
@@ -1143,7 +1171,7 @@ export const OrdersPage: React.FC = () => {
                     type="button"
                     onClick={() => {
                       triggerHaptic('light');
-                      setDateFilter('all');
+                      setDateFilter('month');
                       selectStatusFilter('all');
                       setSourceFilter('all');
                       setStaffFilter('all');
@@ -1464,7 +1492,7 @@ export const OrdersPage: React.FC = () => {
                       type="button"
                       onClick={() => {
                         triggerHaptic('light');
-                        setDateFilter('all');
+                        setDateFilter('month');
                         setStatusFilter('all');
                         setSourceFilter('all');
                         setStaffFilter('all');
@@ -1494,10 +1522,10 @@ export const OrdersPage: React.FC = () => {
                 <div className="grid grid-cols-2 gap-1.5">
                   {(
                     [
+                      ['month', t('this_month')],
                       ['all', t('all_orders')],
                       ['today', t('today')],
                       ['week', t('last_7_days')],
-                      ['month', t('this_month')],
                     ] as Array<[DateFilterKind, string]>
                   ).map(([df, label]) => {
                     const selected = dateFilter === df;

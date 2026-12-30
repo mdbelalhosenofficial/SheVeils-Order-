@@ -2,6 +2,7 @@ import React, { Suspense } from 'react';
 import { Navigate, Route, Routes } from 'react-router-dom';
 import { useAuth } from '@/hooks/useAuth';
 import { Layout } from '@/components/Layout';
+import { captureAppError } from '@/lib/errorMonitor';
 import LoginPage from '@/pages/LoginPage';
 import {
   AnalyticsPage,
@@ -15,6 +16,7 @@ const NewOrderPage = React.lazy(() => import('@/pages/NewOrderPage'));
 const PhotoStudioPage = React.lazy(() => import('@/pages/PhotoStudioPage'));
 const AiCleanerPage = React.lazy(() => import('@/pages/AiCleanerPage'));
 const BgRemovePage = React.lazy(() => import('@/pages/BgRemovePage'));
+const CustomersPage = React.lazy(() => import('@/pages/CustomersPage'));
 
 export function preloadRouteModule(path: string): void {
   if (path === '/new') void import('@/pages/NewOrderPage');
@@ -25,6 +27,7 @@ export function preloadRouteModule(path: string): void {
   else if (path === '/studio') void import('@/pages/PhotoStudioPage');
   else if (path === '/ai-cleaner') void import('@/pages/AiCleanerPage');
   else if (path === '/bg-remove') void import('@/pages/BgRemovePage');
+  else if (path === '/customers') void import('@/pages/CustomersPage');
 }
 
 export function preloadAllRouteModules(): void {
@@ -59,6 +62,14 @@ class AppErrorBoundary extends React.Component<
 
   static getDerivedStateFromError(error: Error): ErrorBoundaryState {
     return { hasError: true, message: error?.message || 'Unexpected UI error' };
+  }
+
+  componentDidCatch(error: Error, info: React.ErrorInfo): void {
+    captureAppError({
+      source: 'boundary',
+      error,
+      stack: info?.componentStack || error?.stack,
+    });
   }
 
   render() {
@@ -145,6 +156,14 @@ export default function App() {
             element={
               <ProtectedRoute>
                 <BgRemovePage />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/customers"
+            element={
+              <ProtectedRoute>
+                <CustomersPage />
               </ProtectedRoute>
             }
           />

@@ -3,7 +3,6 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import {
   AlertTriangle,
   ArrowLeftRight,
-  Calculator,
   Check,
   CheckCircle2,
   Copy,
@@ -20,6 +19,7 @@ import { useAuth } from '@/hooks/useAuth';
 import { usePermissions } from '@/hooks/usePermissions';
 import { useToast } from '@/hooks/useToast';
 import {
+  useAllCachedOrders,
   useCreateOrder,
   useCustomerLookup,
   useProducts,
@@ -31,7 +31,15 @@ import {
   checkAddressQuality,
   formatBdPhoneInput,
   isValidBdPhone,
+  normalizeBdPhone,
 } from '@/lib/phone';
+import { buildCustomerProfiles } from '@/lib/customerCrm';
+import {
+  CUSTOMER_NOTES_EVENT,
+  readCustomerNote,
+  type CustomerNoteRecord,
+} from '@/lib/customerNotes';
+import { triggerSmartNotification } from '@/lib/smartAlerts';
 import {
   analyzeAddressCompleteness,
   buildMissingAddressMessage,
@@ -54,7 +62,7 @@ import type { Order, OrderLocation, OrderSource, PendingOrderPayload } from '@/t
 
 import { PreSaveSummaryModal } from '@/components/PreSaveSummaryModal';
 import { SuccessModal } from '@/components/SuccessModal';
-import { QuotationModal, type QuoteToOrderPrefill } from '@/components/QuotationModal';
+import { InlineQuoteCard } from '@/components/InlineQuoteCard';
 
 interface DraftItem {
   kind: 'new' | 'return';
@@ -87,8 +95,6 @@ export const NewOrderPage: React.FC = () => {
   const activeProducts = useMemo(() => products.filter((p) => p.active !== false), [products]);
 
   const editOrder = (location.state as { editOrder?: Order } | null)?.editOrder ?? null;
-  const quotePrefill =
-    (location.state as { quotePrefill?: QuoteToOrderPrefill } | null)?.quotePrefill ?? null;
   const rawOrderText =
     (location.state as { rawOrderText?: string } | null)?.rawOrderText ?? null;
   const isEditMode = Boolean(editOrder);
@@ -109,11 +115,7 @@ export const NewOrderPage: React.FC = () => {
   const [receiptLink, setReceiptLink] = useState(() => editOrder?.receipt_link || '');
 
   const [isExchange, setIsExchange] = useState(() =>
-    editOrder
-      ? Boolean(editOrder.is_exchange)
-      : quotePrefill
-        ? Boolean(quotePrefill.isExchange)
-        : false,
+    editOrder ? Boolean(editOrder.is_exchange) : false,
   );
   const [exchangeKind, setExchangeKind] = useState<'new' | 'return'>('new');
   const [selectedProductId, setSelectedProductId] = useState<string>(
@@ -146,62 +148,31 @@ export const NewOrderPage: React.FC = () => {
         };
       });
     }
-    if (quotePrefill) {
-      return quotePrefill.items.map((it) => ({
-        kind: it.kind || 'new',
-        product_id: it.product_id ?? null,
-        name: it.name,
-        short: it.short || '',
-        variant: it.variant || '',
-        size: it.size || 'Free',
-        qty: Math.max(1, Number(it.qty) || 1),
-        unit_price: Math.max(0, Number(it.unit_price) || 0),
-      }));
-    }
     return [];
   });
 
   const [deliveryLoc, setDeliveryLoc] = useState<OrderLocation>(() =>
-    editOrder
-      ? editOrder.location || 'inside'
-      : quotePrefill
-        ? quotePrefill.location || 'inside'
-        : 'inside',
+    editOrder ? editOrder.location || 'inside' : 'inside',
   );
-  const [deliveryCharge, setDeliveryCharge] = useState<number>(() => {
-    if (editOrder) return Number(editOrder.delivery_charge) || 0;
-    if (quotePrefill) return Math.max(0, Number(quotePrefill.deliveryCharge) || 0);
-    return deliveryCfg.inside;
-  });
+  const [deliveryCharge, setDeliveryCharge] = useState<number>(() =>
+    editOrder ? Number(editOrder.delivery_charge) || 0 : deliveryCfg.inside,
+  );
   const [isFreeDelivery, setIsFreeDelivery] = useState(() =>
-    editOrder
-      ? Boolean(editOrder.is_free_delivery)
-      : quotePrefill
-        ? Boolean(quotePrefill.isFreeDelivery)
-        : false,
+    editOrder ? Boolean(editOrder.is_free_delivery) : false,
   );
-  const [discount, setDiscount] = useState<number>(() => {
-    if (editOrder) return Number(editOrder.discount) || 0;
-    if (quotePrefill) return Math.max(0, Number(quotePrefill.discount) || 0);
-    return 0;
-  });
-  const [advanceAmount, setAdvanceAmount] = useState<number>(() => {
-    if (editOrder) return Number(editOrder.advance_amount) || 0;
-    if (quotePrefill) return Math.max(0, Number(quotePrefill.advance) || 0);
-    return 0;
-  });
-  const [advanceMethod, setAdvanceMethod] = useState<string>(() => {
-    if (editOrder) {
-      return editOrder.advance_method || (Number(editOrder.advance_amount) > 0 ? '' : 'cod');
-    }
-    if (quotePrefill) {
-      return Math.max(0, Number(quotePrefill.advance) || 0) > 0 ? 'bkash' : 'cod';
-    }
-    return 'cod';
-  });
+  const [discount, setDiscount] = useState<number>(() =>
+    editOrder ? Number(editOrder.discount) || 0 : 0,
+  );
+  const [advanceAmount, setAdvanceAmount] = useState<number>(() =>
+    editOrder ? Number(editOrder.advance_amount) || 0 : 0,
+  );
+  const [advanceMethod, setAdvanceMethod] = useState<string>(() =>
+    editOrder
+      ? editOrder.advance_method || (Number(editOrder.advance_amount) > 0 ? '' : 'cod')
+      : 'cod',
+  );
 
   const [showReview, setShowReview] = useState(false);
-  const [showQuote, setShowQuote] = useState(false);
   const [isConfirming, setIsConfirming] = useState(false);
   const submittingLockRef = useRef(false);
   const [savedModal, setSavedModal] = useState<{
@@ -214,9 +185,6 @@ export const NewOrderPage: React.FC = () => {
     editOrder && products.length > 0 ? editOrder.id : null,
   );
   const syncedEditOrderIdRef = useRef<string | null>(editOrder?.id || null);
-  const appliedQuotePrefillRef = useRef<QuoteToOrderPrefill | null>(
-    !editOrder && quotePrefill ? quotePrefill : null,
-  );
 
   useEffect(() => {
     if (!selectedProductId && activeProducts.length > 0) {
@@ -226,36 +194,10 @@ export const NewOrderPage: React.FC = () => {
   }, [activeProducts, selectedProductId]);
 
   useEffect(() => {
-    if (!isEditMode && !quotePrefill) {
+    if (!isEditMode) {
       setDeliveryCharge(deliveryLoc === 'inside' ? deliveryCfg.inside : deliveryCfg.outside);
     }
-  }, [deliveryCfg.inside, deliveryCfg.outside, deliveryLoc, isEditMode, quotePrefill]);
-
-  useEffect(() => {
-    if (isEditMode || !quotePrefill) return;
-    if (appliedQuotePrefillRef.current === quotePrefill) return;
-    appliedQuotePrefillRef.current = quotePrefill;
-    setIsExchange(Boolean(quotePrefill.isExchange));
-    setDeliveryLoc(quotePrefill.location || 'inside');
-    setDeliveryCharge(Math.max(0, Number(quotePrefill.deliveryCharge) || 0));
-    setIsFreeDelivery(Boolean(quotePrefill.isFreeDelivery));
-    setDiscount(Math.max(0, Number(quotePrefill.discount) || 0));
-    const adv = Math.max(0, Number(quotePrefill.advance) || 0);
-    setAdvanceAmount(adv);
-    setAdvanceMethod(adv > 0 ? 'bkash' : 'cod');
-    setCart(
-      quotePrefill.items.map((it) => ({
-        kind: it.kind || 'new',
-        product_id: it.product_id ?? null,
-        name: it.name,
-        short: it.short || '',
-        variant: it.variant || '',
-        size: it.size || 'Free',
-        qty: Math.max(1, Number(it.qty) || 1),
-        unit_price: Math.max(0, Number(it.unit_price) || 0),
-      })),
-    );
-  }, [isEditMode, quotePrefill]);
+  }, [deliveryCfg.inside, deliveryCfg.outside, deliveryLoc, isEditMode]);
 
   // Apply pasted raw order form text (from DailyNotepad or Smart Paste box)
   const applyParsedOrderText = (raw: string) => {
@@ -375,7 +317,47 @@ export const NewOrderPage: React.FC = () => {
   }, [editOrder, products]);
 
   const lastWarnedPhoneRef = useRef<string>('');
+  const allCachedOrders = useAllCachedOrders();
   const { data: lookup } = useCustomerLookup(phone);
+  const [crmNoteVersion, setCrmNoteVersion] = useState(0);
+
+  useEffect(() => {
+    const onNotesChange = () => setCrmNoteVersion((v) => v + 1);
+    window.addEventListener(CUSTOMER_NOTES_EVENT, onNotesChange);
+    return () => window.removeEventListener(CUSTOMER_NOTES_EVENT, onNotesChange);
+  }, []);
+
+  const normTypedPhone = useMemo(() => normalizeBdPhone(phone), [phone]);
+  const matchedCustomerProfile = useMemo(() => {
+    if (!normTypedPhone || normTypedPhone.length < 10) return null;
+    const profiles = buildCustomerProfiles(allCachedOrders);
+    return profiles.find((p) => p.phoneNorm === normTypedPhone) || null;
+  }, [allCachedOrders, normTypedPhone]);
+
+  const savedCrmNote: CustomerNoteRecord | null = useMemo(() => {
+    if (!normTypedPhone || normTypedPhone.length < 10) return null;
+    void crmNoteVersion;
+    return readCustomerNote(normTypedPhone);
+  }, [crmNoteVersion, normTypedPhone]);
+
+  const duplicate24hOrders = useMemo(() => {
+    if (isEditMode || !lookup?.recent_7d_orders?.length) return [];
+    const cutoffMs = Date.now() - 24 * 60 * 60 * 1000;
+    return lookup.recent_7d_orders.filter((rec) => {
+      const ms = Date.parse(rec.created_at || '');
+      return Number.isFinite(ms) && ms >= cutoffMs;
+    });
+  }, [isEditMode, lookup?.recent_7d_orders]);
+
+  const duplicateOlder7dOrders = useMemo(() => {
+    if (isEditMode || !lookup?.recent_7d_orders?.length) return [];
+    const cutoffMs = Date.now() - 24 * 60 * 60 * 1000;
+    return lookup.recent_7d_orders.filter((rec) => {
+      const ms = Date.parse(rec.created_at || '');
+      return !Number.isFinite(ms) || ms < cutoffMs;
+    });
+  }, [isEditMode, lookup?.recent_7d_orders]);
+
   useEffect(() => {
     if (isEditMode || !lookup?.found) return;
     if (lookup.phone_norm && lookup.phone_norm === autoFilledPhone) return;
@@ -396,12 +378,27 @@ export const NewOrderPage: React.FC = () => {
   }, [address, autoFilledPhone, deliveryCfg.inside, deliveryCfg.outside, isEditMode, lookup, name, notes]);
 
   useEffect(() => {
-    if (isEditMode || !lookup?.recent_7d_orders?.length) return;
-    if (lookup.phone_norm && lastWarnedPhoneRef.current !== lookup.phone_norm) {
-      lastWarnedPhoneRef.current = lookup.phone_norm;
+    if (isEditMode) return;
+    const isRisky =
+      matchedCustomerProfile?.segment === 'risky' ||
+      (lookup?.cancelled_orders ?? 0) >= 2 ||
+      duplicate24hOrders.length > 0;
+    if (!isRisky) return;
+    const key = lookup?.phone_norm || normTypedPhone;
+    if (key && lastWarnedPhoneRef.current !== key) {
+      lastWarnedPhoneRef.current = key;
       triggerHaptic('warning');
+      if (matchedCustomerProfile?.segment === 'risky') {
+        triggerSmartNotification(
+          'highRiskOrder',
+          lang === 'bn' ? 'হাই-রিস্ক কাস্টমার সতর্কতা' : 'High-Risk Customer Alert',
+          lang === 'bn'
+            ? `${matchedCustomerProfile.name} (${normTypedPhone}) — আগে ${matchedCustomerProfile.cancelledOrders}টি ক্যানসেল/রিটার্ন রয়েছে।`
+            : `${matchedCustomerProfile.name} (${normTypedPhone}) has ${matchedCustomerProfile.cancelledOrders} past cancels/returns.`,
+        );
+      }
     }
-  }, [isEditMode, lookup]);
+  }, [duplicate24hOrders.length, isEditMode, lang, lookup?.cancelled_orders, lookup?.phone_norm, matchedCustomerProfile, normTypedPhone]);
 
   const selectedProduct = useMemo(
     () => activeProducts.find((p) => p.id === selectedProductId) || activeProducts[0],
@@ -429,29 +426,9 @@ export const NewOrderPage: React.FC = () => {
     setItemQty(1);
   };
 
-  const triggerSizeValidationError = () => {
-    setSizeError(true);
-    triggerHaptic('warning');
-    sizeSectionRef.current?.scrollIntoView({ behavior: 'auto', block: 'center' });
-    showToast(
-      lang === 'bn' ? 'দয়া করে সাইজ সিলেক্ট করুন!' : 'Please select a size!',
-      { variant: 'error' },
-    );
-  };
-
   const handleAddToCart = () => {
     if (!selectedProduct) return;
-    const variants = selectedProduct.variants || [];
-    if (variants.length > 0 && !selectedVariant) {
-      triggerHaptic('warning');
-      showToast(t('variant_required'), { variant: 'error' });
-      return;
-    }
-    if (productSizes.length > 0 && !selectedSize) {
-      triggerSizeValidationError();
-      return;
-    }
-    const sizeVal = selectedSize || 'Free';
+    const sizeVal = productSizes.length === 0 ? selectedSize || 'Free' : selectedSize;
     const kind: 'new' | 'return' = isExchange ? exchangeKind : 'new';
     const unitPrice = Number(selectedProduct.price) || 0;
 
@@ -656,6 +633,36 @@ export const NewOrderPage: React.FC = () => {
       triggerHaptic('warning');
       showToast(
         lang === 'bn' ? 'অন্তত ১টি প্রোডাক্ট অর্ডারে যোগ করুন' : 'Add at least 1 product item',
+        { variant: 'error' },
+      );
+      return;
+    }
+    const itemMissingVariant = cart.find((it) => {
+      const prod = products.find((p) => (it.product_id ? p.id === it.product_id : p.name === it.name));
+      return Boolean(prod && (prod.variants?.length || 0) > 0 && !it.variant);
+    });
+    if (itemMissingVariant) {
+      triggerHaptic('warning');
+      showToast(
+        lang === 'bn'
+          ? `অর্ডার কনফার্ম করতে "${itemMissingVariant.name}"-এর ভেরিয়েন্ট/রঙ সিলেক্ট করে আবার যোগ করুন`
+          : `Please select a variant for "${itemMissingVariant.name}" before confirming`,
+        { variant: 'error' },
+      );
+      return;
+    }
+    const itemMissingSize = cart.find((it) => {
+      const prod = products.find((p) => (it.product_id ? p.id === it.product_id : p.name === it.name));
+      const pSizes = prod ? getProductSizes(prod, settings, sizes) : sizes.map((s) => s.name);
+      return pSizes.length > 0 && !it.size;
+    });
+    if (itemMissingSize) {
+      setSizeError(true);
+      triggerHaptic('warning');
+      showToast(
+        lang === 'bn'
+          ? `অর্ডার কনফার্ম করতে "${itemMissingSize.name}"-এর সাইজ সিলেক্ট করে আবার যোগ করুন`
+          : `Please select a size for "${itemMissingSize.name}" before confirming`,
         { variant: 'error' },
       );
       return;
@@ -878,40 +885,27 @@ export const NewOrderPage: React.FC = () => {
         </div>
       )}
 
-      {/* Compact Top Header Strip with Standalone Quick Quote */}
+      {/* Compact Top Header Strip */}
       {!isEditMode && (
         <div className="space-y-2">
           <div className="flex items-center justify-between gap-2 px-0.5">
             <h1 className="text-sm font-extrabold text-[var(--text)] tracking-tight">
               {t('nav_new')}
             </h1>
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => {
-                  triggerHaptic('light');
-                  setShowPasteBox((v) => !v);
-                }}
-                className={`h-9 px-3 rounded-2xl text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer tactile ${
-                  showPasteBox
-                    ? 'bg-[#1877f2] text-white'
-                    : 'glass-panel text-[#1877f2]'
-                }`}
-              >
-                <span>{lang === 'bn' ? 'ফর্ম পেস্ট' : 'Smart Paste'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  triggerHaptic('light');
-                  setShowQuote(true);
-                }}
-                className="h-9 px-3 rounded-2xl glass-panel text-xs font-extrabold text-[var(--primary)] inline-flex items-center gap-1.5 cursor-pointer tactile"
-              >
-                <Calculator className="w-3.5 h-3.5" />
-                <span>{t('quick_quote')}</span>
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic('light');
+                setShowPasteBox((v) => !v);
+              }}
+              className={`h-9 px-3 rounded-2xl text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer tactile ${
+                showPasteBox
+                  ? 'bg-[#1877f2] text-white'
+                  : 'glass-panel text-[#1877f2]'
+              }`}
+            >
+              <span>{lang === 'bn' ? 'ফর্ম পেস্ট' : 'Smart Paste'}</span>
+            </button>
           </div>
 
           {showPasteBox && (
@@ -1023,47 +1017,120 @@ export const NewOrderPage: React.FC = () => {
 
       {/* Customer Info */}
       <section className="glass-panel rounded-3xl p-3.5 space-y-2.5">
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center justify-between gap-2 flex-wrap">
           <h2 className="text-[11px] font-bold text-[var(--text-soft)] uppercase tracking-wider">
             {t('customer_info')}
           </h2>
-          {lookup?.found && (
-            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[var(--primary)]/12 text-[var(--primary)] text-[11px] font-bold">
-              <History className="w-3 h-3" />
-              {t('customer_history_badge', {
-                total: lookup.total_orders,
-                cancelled: lookup.cancelled_orders,
-              })}
-            </span>
-          )}
+          <div className="flex items-center gap-1.5 flex-wrap">
+            {matchedCustomerProfile && (
+              <span
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-extrabold border ${
+                  matchedCustomerProfile.segment === 'vip'
+                    ? 'bg-amber-500/15 text-amber-800 dark:text-amber-300 border-amber-500/35'
+                    : matchedCustomerProfile.segment === 'risky'
+                      ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/35'
+                      : matchedCustomerProfile.segment === 'repeat'
+                        ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border-emerald-500/30'
+                        : 'bg-sky-500/12 text-sky-700 dark:text-sky-300 border-sky-500/25'
+                }`}
+              >
+                {matchedCustomerProfile.segment === 'vip'
+                  ? 'VIP'
+                  : matchedCustomerProfile.segment === 'risky'
+                    ? lang === 'bn' ? 'ঝুঁকিপূর্ণ' : 'Risky'
+                    : matchedCustomerProfile.segment === 'repeat'
+                      ? lang === 'bn' ? 'রিপিট' : 'Repeat'
+                      : lang === 'bn' ? 'নতুন' : 'New'}
+                {matchedCustomerProfile.totalOrders > 0 && ` · ${matchedCustomerProfile.totalOrders}`}
+              </span>
+            )}
+            {lookup?.found && (
+              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[var(--primary)]/12 text-[var(--primary)] text-[11px] font-bold">
+                <History className="w-3 h-3" />
+                {t('customer_history_badge', {
+                  total: lookup.total_orders,
+                  cancelled: lookup.cancelled_orders,
+                })}
+              </span>
+            )}
+          </div>
         </div>
 
-        {/* Cancel / Return Risk Warning */}
-        {!isEditMode && lookup && lookup.cancelled_orders > 0 && (
-          <div className="p-3 rounded-2xl bg-rose-500/12 border border-rose-500/40 text-rose-900 dark:text-rose-200 text-xs flex items-start gap-2">
-            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600 dark:text-rose-400" />
+        {/* Saved Private CRM Note & Tags Warning */}
+        {!isEditMode && savedCrmNote && (savedCrmNote.tags.length > 0 || savedCrmNote.note) && (
+          <div className="p-3 rounded-2xl bg-rose-500/10 border border-rose-500/35 text-rose-900 dark:text-rose-200 text-xs space-y-1">
+            <div className="font-extrabold flex items-center gap-1.5">
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-rose-600 dark:text-rose-400" />
+              <span>{lang === 'bn' ? 'কাস্টমার CRM নোট ও ট্যাগ' : 'Customer CRM Note & Tags'}</span>
+            </div>
+            {savedCrmNote.tags.length > 0 && (
+              <div className="flex flex-wrap gap-1.5 text-[10.5px] font-bold">
+                {savedCrmNote.tags.map((tag) => (
+                  <span key={tag} className="px-2 py-0.5 rounded-md bg-rose-500/15 border border-rose-500/30">
+                    {tag}
+                  </span>
+                ))}
+              </div>
+            )}
+            {savedCrmNote.note && (
+              <div className="text-[11.5px] opacity-95 leading-snug">{savedCrmNote.note}</div>
+            )}
+          </div>
+        )}
+
+        {/* Cancel / Return Risk Warning with Pre vs Post Courier Breakdown */}
+        {!isEditMode &&
+          ((lookup && lookup.cancelled_orders > 0) ||
+            (matchedCustomerProfile && matchedCustomerProfile.cancelledOrders > 0)) && (
+            <div className="p-3 rounded-2xl bg-rose-500/12 border border-rose-500/40 text-rose-900 dark:text-rose-200 text-xs flex items-start gap-2">
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600 dark:text-rose-400" />
+              <div className="space-y-0.5">
+                <div className="font-extrabold">
+                  {lang === 'bn'
+                    ? `সতর্কতা: এই নম্বরে আগে ${Math.max(lookup?.cancelled_orders || 0, matchedCustomerProfile?.cancelledOrders || 0)}টি ক্যানসেল/রিটার্ন অর্ডার আছে!`
+                    : `Warning: ${Math.max(lookup?.cancelled_orders || 0, matchedCustomerProfile?.cancelledOrders || 0)} previous cancelled/returned order(s)!`}
+                </div>
+                <div className="text-[11px] opacity-90 tabular-nums">
+                  {matchedCustomerProfile
+                    ? lang === 'bn'
+                      ? `মোট ${matchedCustomerProfile.totalOrders}টি · কুরিয়ারের আগে: ${matchedCustomerProfile.preCourierCancels}টি · কুরিয়ারের পর: ${matchedCustomerProfile.postCourierCancels}টি${matchedCustomerProfile.successRate !== null ? ` · সাফল্য ${matchedCustomerProfile.successRate}%` : ''}`
+                      : `Total ${matchedCustomerProfile.totalOrders} · Pre-courier: ${matchedCustomerProfile.preCourierCancels} · Post-courier: ${matchedCustomerProfile.postCourierCancels}${matchedCustomerProfile.successRate !== null ? ` · Success ${matchedCustomerProfile.successRate}%` : ''}`
+                    : lang === 'bn'
+                      ? `মোট পূর্বের অর্ডার: ${lookup?.total_orders || 0}টি — কনফার্ম করার আগে কল করে বা অগ্রিম নিশ্চিত করুন।`
+                      : `Total past orders: ${lookup?.total_orders || 0} — confirm carefully or request advance.`}
+                </div>
+              </div>
+            </div>
+          )}
+
+        {/* Prominent 24-Hour Duplicate Order Alert */}
+        {!isEditMode && duplicate24hOrders.length > 0 && (
+          <div className="p-3 rounded-2xl bg-red-600/15 border border-red-500/50 text-red-900 dark:text-red-200 text-xs flex items-start gap-2">
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-red-600 dark:text-red-400" />
             <div className="space-y-0.5">
               <div className="font-extrabold">
                 {lang === 'bn'
-                  ? `সতর্কতা: এই নম্বরে আগে ${lookup.cancelled_orders}টি ক্যানসেল/রিটার্ন অর্ডার আছে!`
-                  : `Warning: ${lookup.cancelled_orders} previous cancelled/returned order(s)!`}
+                  ? `ডুপ্লিকেট সতর্কতা: গত ২৪ ঘণ্টার মধ্যে এই নম্বরে ${duplicate24hOrders.length}টি অর্ডার হয়েছে!`
+                  : `Duplicate Alert: ${duplicate24hOrders.length} order(s) placed within the last 24 hours!`}
               </div>
-              <div className="text-[11px] opacity-90">
-                {lang === 'bn'
-                  ? `মোট পূর্বের অর্ডার: ${lookup.total_orders}টি — কনফার্ম করার আগে কল করে বা অগ্রিম নিশ্চিত করুন।`
-                  : `Total past orders: ${lookup.total_orders} — confirm carefully or request advance.`}
-              </div>
+              {duplicate24hOrders.slice(0, 3).map((rec) => (
+                <div key={rec.id} className="tabular-nums text-[11px]">
+                  #{rec.order_no} · {rec.created_by_name || (lang === 'bn' ? 'সদস্য' : 'Member')} ·{' '}
+                  {formatDateShort(rec.created_at, lang)} · {fmtBDT(rec.total)} (
+                  {getOrderStatusLabel(rec.status, lang)})
+                </div>
+              ))}
             </div>
           </div>
         )}
 
-        {/* 7-Day Duplicate Order Warning */}
-        {!isEditMode && lookup && lookup.recent_7d_orders?.length > 0 && (
+        {/* Older 7-Day Duplicate Order Warning */}
+        {!isEditMode && duplicateOlder7dOrders.length > 0 && (
           <div className="p-3 rounded-2xl bg-amber-500/15 border border-amber-500/40 text-amber-900 dark:text-amber-200 text-xs flex items-start gap-2">
             <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
             <div className="space-y-0.5">
               <div className="font-bold">{t('duplicate_warning_title')}</div>
-              {lookup.recent_7d_orders.slice(0, 3).map((rec) => (
+              {duplicateOlder7dOrders.slice(0, 3).map((rec) => (
                 <div key={rec.id} className="tabular-nums">
                   #{rec.order_no} · {rec.created_by_name || (lang === 'bn' ? 'সদস্য' : 'Member')} ·{' '}
                   {formatDateShort(rec.created_at, lang)} · {fmtBDT(rec.total)} (
@@ -1340,19 +1407,19 @@ export const NewOrderPage: React.FC = () => {
           })}
         </div>
 
-        {/* Mandatory Variant Pills */}
+        {/* Variant Pills (optional for price quote, required for confirming order) */}
         {selectedProduct && selectedProduct.variants?.length > 0 && (
           <div>
             <div className="flex items-center justify-between text-xs font-semibold text-[var(--text-soft)] mb-1.5">
-              <span>{t('variant')} *</span>
+              <span>{t('variant')}</span>
               {selectedVariant ? (
                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--primary)] text-white text-[10.5px] font-bold shadow-xs">
                   <Check className="w-2.5 h-2.5 stroke-[3]" />
                   <span>{selectedVariant}</span>
                 </span>
               ) : (
-                <span className="text-[11px] text-[var(--danger)] font-bold">
-                  {lang === 'bn' ? 'বাধ্যতামূলক' : 'Required'}
+                <span className="text-[11px] text-[var(--text-soft)] font-semibold">
+                  {lang === 'bn' ? 'দাম জানাতে ঐচ্ছিক' : 'Optional for quote'}
                 </span>
               )}
             </div>
@@ -1383,7 +1450,7 @@ export const NewOrderPage: React.FC = () => {
           </div>
         )}
 
-        {/* Size Pills — Unselected by default with mandatory validation */}
+        {/* Size Pills (optional for price quote, required for confirming order) */}
         <div
           ref={sizeSectionRef}
           className={`rounded-2xl p-2.5 -mx-1 ${
@@ -1394,7 +1461,7 @@ export const NewOrderPage: React.FC = () => {
         >
           <div className="flex items-center justify-between gap-2 mb-1.5">
             <span className="text-xs font-semibold text-[var(--text-soft)]">
-              {t('size')} *
+              {t('size')}
             </span>
             {selectedSize ? (
               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--primary)] text-white text-[10.5px] font-bold shadow-xs">
@@ -1403,11 +1470,17 @@ export const NewOrderPage: React.FC = () => {
               </span>
             ) : (
               <span
-                className={`text-[11px] font-bold ${
-                  sizeError ? 'text-[var(--danger)]' : 'text-rose-600 dark:text-rose-400'
+                className={`text-[11px] font-semibold ${
+                  sizeError ? 'text-[var(--danger)] font-bold' : 'text-[var(--text-soft)]'
                 }`}
               >
-                {lang === 'bn' ? 'সাইজ সিলেক্ট করুন *' : 'Select Size *'}
+                {sizeError
+                  ? lang === 'bn'
+                    ? 'অর্ডার কনফার্মে সাইজ লাগবে'
+                    : 'Size required to confirm'
+                  : lang === 'bn'
+                    ? 'দাম জানাতে ঐচ্ছিক'
+                    : 'Optional for quote'}
               </span>
             )}
           </div>
@@ -1505,8 +1578,22 @@ export const NewOrderPage: React.FC = () => {
                       </span>
                     )}
                   </div>
-                  <div className="text-[11px] text-[var(--text-soft)] tabular-nums">
-                    {t('size')} {it.size} ·{' '}
+                  <div className="text-[11px] text-[var(--text-soft)] tabular-nums flex items-center gap-1 flex-wrap">
+                    {it.size ? (
+                      <span>
+                        {t('size')} {it.size} ·
+                      </span>
+                    ) : (
+                      <span className="text-amber-600 dark:text-amber-400 font-semibold">
+                        {lang === 'bn' ? 'সাইজ বাকি' : 'No size'} ·
+                      </span>
+                    )}
+                    {!it.variant &&
+                      (products.find((p) => (it.product_id ? p.id === it.product_id : p.name === it.name))?.variants?.length || 0) > 0 && (
+                        <span className="text-amber-600 dark:text-amber-400 font-semibold">
+                          {lang === 'bn' ? 'রঙ বাকি' : 'No variant'} ·
+                        </span>
+                      )}
                     <span className={it.kind === 'return' ? 'text-amber-600 dark:text-amber-400 font-semibold' : ''}>
                       {fmtBDT(it.unit_price)} × {it.qty} ={' '}
                       {it.kind === 'return' ? `− ${fmtBDT(it.unit_price * it.qty)}` : fmtBDT(it.unit_price * it.qty)}
@@ -1809,10 +1896,22 @@ export const NewOrderPage: React.FC = () => {
           </div>
         </div>
 
-        {/* Primary Confirm CTA (Inline) */}
+        {/* Inline Live Quote Card (No Popup) */}
+        <InlineQuoteCard
+          items={quoteSeedItems}
+          location={deliveryLoc}
+          deliveryConfig={deliveryCfg}
+          deliveryCharge={effectiveDelivery}
+          isFreeDelivery={isFreeDelivery}
+          discount={effectiveDiscount}
+          advance={effectiveAdvance}
+          isExchange={isExchange}
+        />
+
+        {/* Primary Confirm CTA */}
         <button
           type="submit"
-          className="w-full py-3.5 rounded-2xl bg-[var(--primary)] hover:bg-[var(--primary-dark)] text-white font-bold text-sm flex items-center justify-center gap-2 cursor-pointer tactile shadow-md"
+          className="w-full h-12 rounded-2xl bg-[var(--primary)] hover:bg-[var(--primary-dark)] text-white font-bold text-sm flex items-center justify-center gap-2 cursor-pointer tactile shadow-md"
         >
           <CheckCircle2 className="w-4 h-4" />
           <span>
@@ -1847,22 +1946,6 @@ export const NewOrderPage: React.FC = () => {
           advanceAmount={effectiveAdvance}
           advanceMethod={advanceMethod}
           lookup={isEditMode ? null : lookup}
-        />
-      )}
-
-      {showQuote && (
-        <QuotationModal
-          open={showQuote}
-          onClose={() => setShowQuote(false)}
-          items={quoteSeedItems}
-          location={deliveryLoc}
-          deliveryConfig={deliveryCfg}
-          deliveryCharge={effectiveDelivery}
-          isFreeDelivery={isFreeDelivery}
-          discount={effectiveDiscount}
-          advance={effectiveAdvance}
-          isExchange={isExchange}
-          enableCreateOrder={false}
         />
       )}
 

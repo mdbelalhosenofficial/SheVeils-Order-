@@ -4,6 +4,7 @@ import { capitalizeMethod, getDueAmount, getPaidAmount } from './format';
 import { saveOrShareDataUrl } from './native';
 import { CATALOG_BRAND_SLOGAN } from './catalogExporter';
 import { PRINT_LOGO_DARK_DATA_URL } from './printLogo';
+import { printOrdersHtmlDirect } from './printOrders';
 
 function esc(s: unknown): string {
   return String(s ?? '').replace(/[&<>"']/g, (c) =>
@@ -221,18 +222,24 @@ export async function downloadReceiptImage(
   });
 }
 
-export function printSingleReceipt(order: Order, company: CompanySettings, lang: Lang): void {
+export function printSingleReceipt(
+  order: Order,
+  company: CompanySettings,
+  lang: Lang,
+  onError?: (message: string) => void,
+): boolean {
   const receiptMarkup = buildReceiptHtml(order, company, lang);
   const html = `<!doctype html>
-  <html>
+  <html lang="${lang === 'bn' ? 'bn' : 'en'}">
     <head>
       <meta charset="utf-8" />
       <title>Receipt #${esc(order.order_no)}</title>
       <style>
-        body { margin: 0; padding: 16px; background: #fff; font-family: 'Noto Sans Bengali', system-ui, sans-serif; }
+        * { box-sizing: border-box; }
+        body { margin: 0; padding: 16px; background: #fff; font-family: 'Noto Sans Bengali', 'SolaimanLipi', 'Kalpurush', system-ui, sans-serif; }
         #receipt-render-area { width: 100% !important; max-width: 760px; margin: 0 auto; padding: 16px !important; }
         @media print {
-          body { padding: 0; }
+          body { padding: 0; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
           @page { size: A4 portrait; margin: 10mm; }
         }
       </style>
@@ -240,63 +247,5 @@ export function printSingleReceipt(order: Order, company: CompanySettings, lang:
     <body>${receiptMarkup}</body>
   </html>`;
 
-  const iframe = document.createElement('iframe');
-  iframe.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0;';
-  document.body.appendChild(iframe);
-  const doc = iframe.contentWindow?.document;
-  if (!doc) {
-    iframe.remove();
-    return;
-  }
-  doc.open();
-  doc.write(html);
-  doc.close();
-
-  const imgs = Array.from(doc.querySelectorAll<HTMLImageElement>('img'));
-  imgs.forEach((img) => {
-    if (img.dataset.receiptLogo === '1') {
-      const showFallback = () => {
-        img.style.display = 'none';
-        const fallback = img.nextElementSibling as HTMLElement | null;
-        if (fallback) fallback.style.display = 'inline-block';
-      };
-      img.addEventListener('error', showFallback, { once: true });
-      if (img.complete && img.naturalWidth === 0) showFallback();
-    }
-  });
-
-  let printed = false;
-  const triggerPrint = () => {
-    if (printed) return;
-    printed = true;
-    iframe.contentWindow?.focus();
-    iframe.contentWindow?.print();
-    window.setTimeout(() => {
-      iframe.remove();
-    }, 1500);
-  };
-
-  if (imgs.length === 0) {
-    window.setTimeout(triggerPrint, 30);
-    return;
-  }
-
-  let pending = imgs.length;
-  const onSettled = () => {
-    pending -= 1;
-    if (pending <= 0) {
-      iframe.contentWindow?.requestAnimationFrame(() => {
-        window.setTimeout(triggerPrint, 30);
-      });
-    }
-  };
-  imgs.forEach((img) => {
-    if (img.complete) {
-      onSettled();
-    } else {
-      img.addEventListener('load', onSettled, { once: true });
-      img.addEventListener('error', onSettled, { once: true });
-    }
-  });
-  window.setTimeout(triggerPrint, 400);
+  return printOrdersHtmlDirect(html, `SheVeils-Receipt-${order.order_no || order.id}`, onError);
 }

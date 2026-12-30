@@ -1,7 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { createPortal } from 'react-dom';
 import {
-  Activity,
   AlertTriangle,
   BadgeCheck,
   Check,
@@ -9,11 +7,9 @@ import {
   ChevronRight,
   Clock,
   Download,
-  ExternalLink,
   Eye,
   GitMerge,
   Globe,
-  HardDrive,
   ImagePlus,
   Loader2,
   Lock,
@@ -22,14 +18,12 @@ import {
   Pencil,
   Plus,
   RefreshCw,
-  Ruler,
   Save,
   ShieldCheck,
   ShoppingBag,
   Smartphone,
   Sun,
   Trash2,
-  Truck,
   Users,
   Vibrate,
   Volume2,
@@ -89,20 +83,16 @@ import {
   uploadCatalogPhotoHD,
   uploadCompanyLogo,
 } from '@/lib/image';
-import { exportFullBackup } from '@/lib/exportData';
 import { triggerHaptic, useHapticSetting, useSoundSetting } from '@/lib/haptics';
-import { fmtBDT, formatDateShort, formatDateTime, getProductSizes } from '@/lib/format';
+import { fmtBDT, formatDateShort, getProductSizes } from '@/lib/format';
 import {
   APP_VERSION,
-  GITHUB_LATEST_RELEASE_PAGE,
   applyAppUpdate,
   canInstallPendingApkForVersion,
   checkForAppUpdate,
   checkForAppUpdateSmart,
   getInstalledAppVersion,
   getInstalledVersionCode,
-  openInstallPermissionSettingsNative,
-  openLatestReleaseInBrowser,
   readCachedUpdateCheck,
   subscribeNativeUpdateEvents,
   type AppUpdateInfo,
@@ -124,28 +114,15 @@ import type {
   WageItem,
 } from '@/types';
 
-function parseCommaList(raw: string): string[] {
-  return Array.from(
-    new Set(
-      raw
-        .split(',')
-        .map((v) => v.trim())
-        .filter(Boolean),
-    ),
-  );
-}
-
-const SwitchPill: React.FC<{ checked: boolean }> = ({ checked }) => (
-  <span
-    className={`w-10 h-5.5 rounded-full p-0.5 flex items-center shrink-0 ${
-      checked
-        ? 'bg-[var(--primary)] justify-end'
-        : 'bg-slate-300 dark:bg-slate-600 justify-start'
-    }`}
-  >
-    <span className="w-4.5 h-4.5 rounded-full bg-white shadow-xs" />
-  </span>
-);
+import { parseCommaList, SwitchPill } from '@/components/settings/SettingsPrimitives';
+import { DeliverySettingsSection } from '@/components/settings/DeliverySettingsSection';
+import { SizesSettingsSection } from '@/components/settings/SizesSettingsSection';
+import { BackupSettingsSection } from '@/components/settings/BackupSettingsSection';
+import { AlertsSettingsSection } from '@/components/settings/AlertsSettingsSection';
+import { AuditLogSection } from '@/components/settings/AuditLogSection';
+import { ConnectedDevicesSection } from '@/components/settings/ConnectedDevicesSection';
+import { ErrorMonitorSection } from '@/components/settings/ErrorMonitorSection';
+import { AppUpdateSection, UpdateFallbackModal } from '@/components/settings/AppUpdateCard';
 
 export const SettingsPage: React.FC<{ topSlot?: React.ReactNode }> = ({ topSlot }) => {
   const { lang, setLang, t } = useI18n();
@@ -161,7 +138,7 @@ export const SettingsPage: React.FC<{ topSlot?: React.ReactNode }> = ({ topSlot 
   const qc = useQueryClient();
 
   const [openSection, setOpenSection] = useState<
-    'duty' | 'delivery' | 'expenses' | 'products' | 'sizes' | 'backup' | 'audit' | null
+    'duty' | 'delivery' | 'expenses' | 'products' | 'sizes' | 'backup' | 'alerts' | 'audit' | 'devices' | 'errors' | null
   >(null);
 
   const { data: settings } = useSettings();
@@ -223,9 +200,7 @@ export const SettingsPage: React.FC<{ topSlot?: React.ReactNode }> = ({ topSlot 
     getInstalledVersionCode(),
   );
   const [checkingUpdate, setCheckingUpdate] = useState(false);
-  const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(() =>
-    readCachedUpdateCheck(APP_VERSION),
-  );
+  const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(null);
   const [downloadingUpdate, setDownloadingUpdate] = useState(false);
   const [verifyingUpdate, setVerifyingUpdate] = useState(false);
   const [downloadProgress, setDownloadProgress] = useState<number>(0);
@@ -251,7 +226,7 @@ export const SettingsPage: React.FC<{ topSlot?: React.ReactNode }> = ({ topSlot 
   const [mergeTargetStaffId, setMergeTargetStaffId] = useState<string>('');
 
   const toggleSection = (
-    id: 'duty' | 'delivery' | 'expenses' | 'products' | 'sizes' | 'backup' | 'audit',
+    id: 'duty' | 'delivery' | 'expenses' | 'products' | 'sizes' | 'backup' | 'alerts' | 'audit' | 'devices' | 'errors',
   ) => {
     triggerHaptic('light');
     setOpenSection((prev) => (prev === id ? null : id));
@@ -383,7 +358,9 @@ export const SettingsPage: React.FC<{ topSlot?: React.ReactNode }> = ({ topSlot 
     try {
       const info = await checkForAppUpdate();
       setCurrentVersion(info.currentVersion);
+      setCurrentVersionCode(getInstalledVersionCode());
       setUpdateInfo(info);
+      setPendingApkCached(info.hasUpdate && canInstallPendingApkForVersion(info.latestVersion));
       if (info.hasUpdate) {
         triggerHaptic('success');
         showToast(
@@ -2320,91 +2297,24 @@ export const SettingsPage: React.FC<{ topSlot?: React.ReactNode }> = ({ topSlot 
 
         {/* Delivery Management (Owner Only) */}
         {isOwner && (
-          <div>
-            <button
-              type="button"
-              aria-expanded={openSection === 'delivery'}
-              onClick={() => toggleSection('delivery')}
-              className="w-full min-h-[54px] px-3.5 py-2.5 flex items-center justify-between gap-3 cursor-pointer text-left"
-            >
-              <span className="flex items-center gap-3 min-w-0">
-                <span className="w-8 h-8 rounded-xl bg-[var(--surface-2)] text-[var(--primary)] flex items-center justify-center shrink-0">
-                  <Truck className="w-4 h-4" />
-                </span>
-                <span className="min-w-0">
-                  <span className="flex items-center gap-1.5 text-[13.5px] font-bold text-[var(--text)] truncate">
-                    <span className="truncate">{t('delivery_management')}</span>
-                    <Lock className="w-3 h-3 text-[var(--primary)] shrink-0" />
-                  </span>
-                  <span className="block text-[11px] text-[var(--text-soft)] tabular-nums truncate">
-                    {lang === 'bn'
-                      ? `ঢাকা ৳${delInside} · বাইরে ৳${delOutside}`
-                      : `Dhaka ৳${delInside} · Outside ৳${delOutside}`}
-                  </span>
-                </span>
-              </span>
-              <ChevronDown
-                className={`w-4 h-4 text-[var(--text-soft)] shrink-0 ${
-                  openSection === 'delivery' ? 'rotate-180 text-[var(--primary)]' : ''
-                }`}
-              />
-            </button>
-
-            {openSection === 'delivery' && (
-              <div className="px-3.5 pb-3.5 pt-2.5 border-t border-[var(--border-subtle)] space-y-3 bg-[var(--surface-2)]/35">
-                <label
-                  className={`flex items-center justify-between gap-2 p-2.5 rounded-xl border cursor-pointer ${
-                    teamVisible
-                      ? 'bg-blue-500/10 border-[var(--primary)]/40 text-[var(--text)]'
-                      : 'bg-[var(--surface)] border-[var(--border-subtle)] text-[var(--text)]'
-                  }`}
-                >
-                  <span className="text-xs font-semibold">{t('team_visibility')}</span>
-                  <input
-                    type="checkbox"
-                    checked={teamVisible}
-                    onChange={(e) => handleToggleTeamVisible(e.target.checked)}
-                    className="w-4 h-4 accent-[var(--primary)]"
-                  />
-                </label>
-
-                <div className="grid grid-cols-2 gap-2.5">
-                  <div>
-                    <label className="block text-[11px] font-semibold text-[var(--text-soft)] mb-1">
-                      {t('inside_dhaka')} (৳)
-                    </label>
-                    <input
-                      type="number"
-                      value={delInside}
-                      onChange={(e) => setDelInside(Math.max(0, Number(e.target.value) || 0))}
-                      className="w-full px-3 py-2 rounded-xl glass-input text-sm font-bold tabular-nums"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] font-semibold text-[var(--text-soft)] mb-1">
-                      {t('outside_dhaka')} (৳)
-                    </label>
-                    <input
-                      type="number"
-                      value={delOutside}
-                      onChange={(e) => setDelOutside(Math.max(0, Number(e.target.value) || 0))}
-                      className="w-full px-3 py-2 rounded-xl glass-input text-sm font-bold tabular-nums"
-                    />
-                  </div>
-                </div>
-
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={handleSaveDelivery}
-                  className="w-full py-2.5 rounded-xl bg-[var(--primary)] text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer tactile"
-                >
-                  <Save className="w-4 h-4" />
-                  <span>{t('save')}</span>
-                </button>
-              </div>
-            )}
-          </div>
+          <DeliverySettingsSection
+            expanded={openSection === 'delivery'}
+            onToggle={() => toggleSection('delivery')}
+            lang={lang}
+            title={t('delivery_management')}
+            teamVisibilityLabel={t('team_visibility')}
+            insideDhakaLabel={t('inside_dhaka')}
+            outsideDhakaLabel={t('outside_dhaka')}
+            saveLabel={t('save')}
+            teamVisible={teamVisible}
+            onToggleTeamVisible={handleToggleTeamVisible}
+            delInside={delInside}
+            delOutside={delOutside}
+            onChangeDelInside={setDelInside}
+            onChangeDelOutside={setDelOutside}
+            busy={busy}
+            onSave={handleSaveDelivery}
+          />
         )}
 
         {/* Expenses & Ad Spend */}
@@ -2922,465 +2832,95 @@ export const SettingsPage: React.FC<{ topSlot?: React.ReactNode }> = ({ topSlot 
 
         {/* Global Sizes */}
         {canManageProducts && (
-          <div>
-            <button
-              type="button"
-              aria-expanded={openSection === 'sizes'}
-              onClick={() => toggleSection('sizes')}
-              className="w-full min-h-[54px] px-3.5 py-2.5 flex items-center justify-between gap-3 cursor-pointer text-left"
-            >
-              <span className="flex items-center gap-3 min-w-0">
-                <span className="w-8 h-8 rounded-xl bg-[var(--surface-2)] text-[var(--primary)] flex items-center justify-center shrink-0">
-                  <Ruler className="w-4 h-4" />
-                </span>
-                <span className="min-w-0">
-                  <span className="flex items-center gap-1.5 text-[13.5px] font-bold text-[var(--text)] truncate">
-                    <span className="truncate">{t('size_management')}</span>
-                    <Lock className="w-3 h-3 text-[var(--primary)] shrink-0" />
-                  </span>
-                  <span className="block text-[11px] text-[var(--text-soft)] tabular-nums truncate">
-                    {sizes.length} {lang === 'bn' ? 'টি সাইজ' : 'sizes'}
-                  </span>
-                </span>
-              </span>
-              <ChevronDown
-                className={`w-4 h-4 text-[var(--text-soft)] shrink-0 ${
-                  openSection === 'sizes' ? 'rotate-180 text-[var(--primary)]' : ''
-                }`}
-              />
-            </button>
-
-            {openSection === 'sizes' && (
-              <div className="px-3.5 pb-3.5 pt-2.5 border-t border-[var(--border-subtle)] space-y-2.5 bg-[var(--surface-2)]/35">
-                <div className="flex flex-wrap gap-1.5">
-                  {sizes.map((sz) => (
-                    <span
-                      key={sz.name}
-                      className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[var(--surface)] border border-[var(--border)] text-xs font-bold"
-                    >
-                      <span>{sz.name}</span>
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteSize(sz.name)}
-                        className="text-[var(--danger)] cursor-pointer"
-                      >
-                        ×
-                      </button>
-                    </span>
-                  ))}
-                </div>
-
-                <form onSubmit={handleAddSize} className="flex gap-2">
-                  <input
-                    type="text"
-                    value={newSizeName}
-                    onChange={(e) => setNewSizeName(e.target.value)}
-                    placeholder={lang === 'bn' ? 'নতুন সাইজ (যেমন: 14")' : 'New size (e.g. 14")'}
-                    className="flex-1 px-3 py-2 rounded-xl glass-input text-xs"
-                  />
-                  <button
-                    type="submit"
-                    className="px-4 py-2 rounded-xl bg-[var(--primary)] text-white text-xs font-bold cursor-pointer tactile"
-                  >
-                    {lang === 'bn' ? 'যোগ' : 'Add'}
-                  </button>
-                </form>
-              </div>
-            )}
-          </div>
+          <SizesSettingsSection
+            expanded={openSection === 'sizes'}
+            onToggle={() => toggleSection('sizes')}
+            lang={lang}
+            title={t('size_management')}
+            sizes={sizes}
+            newSizeName={newSizeName}
+            onChangeNewSizeName={setNewSizeName}
+            onAddSize={handleAddSize}
+            onDeleteSize={handleDeleteSize}
+          />
         )}
 
         {/* Data Export & Backup */}
         {(isOwner || ownAccess.perms.export_print_orders) && (
-          <div>
-            <button
-              type="button"
-              aria-expanded={openSection === 'backup'}
-              onClick={() => toggleSection('backup')}
-              className="w-full min-h-[54px] px-3.5 py-2.5 flex items-center justify-between gap-3 cursor-pointer text-left"
-            >
-              <span className="flex items-center gap-3 min-w-0">
-                <span className="w-8 h-8 rounded-xl bg-[var(--surface-2)] text-[var(--primary)] flex items-center justify-center shrink-0">
-                  <HardDrive className="w-4 h-4" />
-                </span>
-                <span className="min-w-0">
-                  <span className="block text-[13.5px] font-bold text-[var(--text)] truncate">
-                    {t('data_backup')}
-                  </span>
-                  <span className="block text-[11px] text-[var(--text-soft)] truncate">
-                    Excel (CSV) · JSON
-                  </span>
-                </span>
-              </span>
-              <ChevronDown
-                className={`w-4 h-4 text-[var(--text-soft)] shrink-0 ${
-                  openSection === 'backup' ? 'rotate-180 text-[var(--primary)]' : ''
-                }`}
-              />
-            </button>
-
-            {openSection === 'backup' && (
-              <div className="px-3.5 pb-3.5 pt-2.5 border-t border-[var(--border-subtle)] bg-[var(--surface-2)]/35">
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      try {
-                        const res = await exportFullBackup(
-                          isOwner,
-                          'csv',
-                          !ownAccess.perms.view_customer_phone,
-                        );
-                        showToast(
-                          res === 'shared'
-                            ? lang === 'bn'
-                              ? 'Excel ফাইল শেয়ারের জন্য প্রস্তুত'
-                              : 'Excel (CSV) ready to share'
-                            : lang === 'bn'
-                              ? 'Excel (CSV) ডাউনলোড হয়েছে'
-                              : 'Excel (CSV) exported',
-                        );
-                      } catch {
-                        showToast(t('error_generic'), { variant: 'error' });
-                      }
-                    }}
-                    className="py-2.5 rounded-xl bg-[var(--surface)] border border-[var(--border)] text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer tactile text-emerald-700 dark:text-emerald-400"
-                  >
-                    <Download className="w-4 h-4 shrink-0" />
-                    <span>{t('export_csv')}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      try {
-                        const res = await exportFullBackup(
-                          isOwner,
-                          'json',
-                          !ownAccess.perms.view_customer_phone,
-                        );
-                        showToast(
-                          res === 'shared'
-                            ? lang === 'bn'
-                              ? 'JSON ব্যাকআপ শেয়ারের জন্য প্রস্তুত'
-                              : 'JSON backup ready to share'
-                            : lang === 'bn'
-                              ? 'JSON ব্যাকআপ ডাউনলোড হয়েছে'
-                              : 'JSON backup exported',
-                        );
-                      } catch {
-                        showToast(t('error_generic'), { variant: 'error' });
-                      }
-                    }}
-                    className="py-2.5 rounded-xl bg-[var(--surface)] border border-[var(--border)] text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer tactile"
-                  >
-                    <Download className="w-4 h-4 text-[var(--primary)]" />
-                    <span>{t('export_json')}</span>
-                  </button>
-                </div>
-              </div>
-            )}
-          </div>
+          <BackupSettingsSection
+            expanded={openSection === 'backup'}
+            onToggle={() => toggleSection('backup')}
+            lang={lang}
+            title={t('data_backup')}
+            exportCsvLabel={t('export_csv')}
+            exportJsonLabel={t('export_json')}
+            errorGenericLabel={t('error_generic')}
+            isOwner={isOwner}
+            maskPhone={!ownAccess.perms.view_customer_phone}
+            showToast={showToast}
+          />
         )}
+
+        {/* Smart Alerts & Notifications */}
+        <AlertsSettingsSection
+          expanded={openSection === 'alerts'}
+          onToggle={() => toggleSection('alerts')}
+          lang={lang}
+          showToast={showToast}
+        />
 
         {/* Team Activity & Audit Log */}
         {isOwner && (
-          <div>
-            <button
-              type="button"
-              aria-expanded={openSection === 'audit'}
-              onClick={() => toggleSection('audit')}
-              className="w-full min-h-[54px] px-3.5 py-2.5 flex items-center justify-between gap-3 cursor-pointer text-left"
-            >
-              <span className="flex items-center gap-3 min-w-0">
-                <span className="w-8 h-8 rounded-xl bg-[var(--surface-2)] text-[var(--primary)] flex items-center justify-center shrink-0">
-                  <Activity className="w-4 h-4" />
-                </span>
-                <span className="min-w-0">
-                  <span className="flex items-center gap-1.5 text-[13.5px] font-bold text-[var(--text)] truncate">
-                    <span className="truncate">
-                      {lang === 'bn' ? 'টিম অ্যাক্টিভিটি ও অডিট লগ' : 'Team Activity & Audit Log'}
-                    </span>
-                    <Lock className="w-3 h-3 text-[var(--primary)] shrink-0" />
-                  </span>
-                  <span className="block text-[11px] text-[var(--text-soft)] truncate">
-                    {lang === 'bn'
-                      ? 'অর্ডার, স্ট্যাটাস, পেমেন্ট ও রুলস পরিবর্তন'
-                      : 'Orders, status updates, duty & permission changes'}
-                  </span>
-                </span>
-              </span>
-              <ChevronDown
-                className={`w-4 h-4 text-[var(--text-soft)] shrink-0 ${
-                  openSection === 'audit' ? 'rotate-180 text-[var(--primary)]' : ''
-                }`}
-              />
-            </button>
+          <AuditLogSection
+            expanded={openSection === 'audit'}
+            onToggle={() => toggleSection('audit')}
+            lang={lang}
+            auditLogs={auditLogs}
+            auditFetching={auditFetching}
+            onRefresh={() => void refetchAuditLogs()}
+          />
+        )}
 
-            {openSection === 'audit' && (
-              <div className="px-3.5 pb-3.5 pt-2.5 border-t border-[var(--border-subtle)] space-y-2.5 bg-[var(--surface-2)]/35">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[11px] font-semibold text-[var(--text-soft)]">
-                    {lang === 'bn'
-                      ? `সর্বশেষ ${auditLogs.length}টি কার্যক্রম`
-                      : `Latest ${auditLogs.length} activities`}
-                  </span>
-                  <button
-                    type="button"
-                    disabled={auditFetching}
-                    onClick={() => {
-                      triggerHaptic('light');
-                      void refetchAuditLogs();
-                    }}
-                    className="px-2.5 py-1 rounded-full bg-[var(--surface)] border border-[var(--border)] text-[11px] font-bold text-[var(--primary)] inline-flex items-center gap-1 cursor-pointer tactile disabled:opacity-60"
-                  >
-                    <RefreshCw className="w-3 h-3" />
-                    <span>{lang === 'bn' ? 'রিফ্রেশ' : 'Refresh'}</span>
-                  </button>
-                </div>
+        {/* Owner Connected Staff Devices */}
+        {isOwner && (
+          <ConnectedDevicesSection
+            expanded={openSection === 'devices'}
+            onToggle={() => toggleSection('devices')}
+            lang={lang}
+            staffList={staffList}
+            showToast={showToast}
+          />
+        )}
 
-                {auditLogs.length === 0 ? (
-                  <div className="p-4 rounded-xl bg-[var(--surface)] border border-[var(--border-subtle)] text-center text-xs text-[var(--text-soft)]">
-                    {auditFetching
-                      ? lang === 'bn'
-                        ? 'লোড হচ্ছে...'
-                        : 'Loading...'
-                      : lang === 'bn'
-                        ? 'এখনো কোনো অ্যাক্টিভিটি লগ পাওয়া যায়নি'
-                        : 'No activity logs recorded yet'}
-                  </div>
-                ) : (
-                  <div className="space-y-1.5 max-h-80 overflow-y-auto pr-0.5">
-                    {auditLogs.map((log) => {
-                      const actionLabels: Record<string, [string, string]> = {
-                        created: ['নতুন অর্ডার', 'New Order'],
-                        updated: ['অর্ডার এডিট', 'Order Edited'],
-                        status_changed: ['স্ট্যাটাস পরিবর্তন', 'Status Changed'],
-                        payment_settled: ['পেমেন্ট আপডেট', 'Payment Updated'],
-                        deleted: ['অর্ডার ডিলিট', 'Order Deleted'],
-                        access_changed: ['অ্যাক্সেস পরিবর্তন', 'Access Updated'],
-                        duty_changed: ['ডিউটি শিফট', 'Duty Updated'],
-                        staff_merged: ['টিম মার্জ/রিমুভ', 'Member Merged'],
-                      };
-                      const [bnLbl, enLbl] = actionLabels[log.action] || [log.action, log.action];
-                      return (
-                        <div
-                          key={log.id}
-                          className="p-2.5 rounded-xl bg-[var(--surface)] border border-[var(--border-subtle)] flex items-start justify-between gap-2 text-xs"
-                        >
-                          <div className="min-w-0 space-y-0.5">
-                            <div className="flex items-center gap-1.5 flex-wrap">
-                              <span className="font-bold text-[var(--text)]">{log.actor_name}</span>
-                              <span
-                                className={`px-1.5 py-0.5 rounded-full text-[9.5px] font-bold border ${
-                                  log.category === 'team'
-                                    ? 'bg-violet-500/12 border-violet-500/25 text-violet-700 dark:text-violet-300'
-                                    : 'bg-[var(--primary)]/10 border-[var(--primary)]/25 text-[var(--primary)]'
-                                }`}
-                              >
-                                {lang === 'bn' ? bnLbl : enLbl}
-                              </span>
-                              {log.order_no ? (
-                                <span className="text-[11px] font-extrabold text-[var(--text)] tabular-nums">
-                                  #{log.order_no}
-                                </span>
-                              ) : null}
-                            </div>
-                            {log.target_name && (
-                              <div className="text-[11px] text-[var(--text-soft)] truncate">
-                                {log.target_name}
-                              </div>
-                            )}
-                          </div>
-                          <span className="text-[10px] font-medium text-[var(--text-muted)] tabular-nums shrink-0 whitespace-nowrap">
-                            {formatDateTime(log.created_at, lang)}
-                          </span>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
+        {/* Owner Crash & Error Monitor */}
+        {isOwner && (
+          <ErrorMonitorSection
+            expanded={openSection === 'errors'}
+            onToggle={() => toggleSection('errors')}
+            lang={lang}
+            showToast={showToast}
+          />
         )}
       </section>
 
       {/* 4. App & Account Group (Updates, About, Sign Out) */}
       <section className="bg-[var(--surface)] border border-[var(--border)] rounded-2xl divide-y divide-[var(--border-subtle)] overflow-hidden">
         {/* App Updates Row */}
-        <div>
-          <button
-            type="button"
-            disabled={checkingUpdate || downloadingUpdate}
-            onClick={handleCheckUpdates}
-            className="w-full min-h-[54px] px-3.5 py-2.5 flex items-center justify-between gap-2.5 cursor-pointer disabled:opacity-70 text-left"
-          >
-            <span className="flex items-center gap-3 min-w-0">
-              <span
-                className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${
-                  updateInfo?.hasUpdate
-                    ? 'bg-[var(--primary)]/14 text-[var(--primary)]'
-                    : updateInfo && !updateInfo.hasUpdate
-                      ? 'bg-emerald-500/14 text-emerald-600 dark:text-emerald-400'
-                      : 'bg-[var(--surface-2)] text-[var(--primary)]'
-                }`}
-              >
-                {checkingUpdate ? (
-                  <Loader2 className="w-4 h-4" />
-                ) : updateInfo && !updateInfo.hasUpdate ? (
-                  <ShieldCheck className="w-4 h-4" />
-                ) : (
-                  <Smartphone className="w-4 h-4" />
-                )}
-              </span>
-              <span className="min-w-0">
-                <span className="block text-[13.5px] font-bold text-[var(--text)] truncate">
-                  {lang === 'bn' ? 'অ্যাপ আপডেট ও ভার্সন' : 'App Updates & Version'}
-                </span>
-                <span className="block text-[11px] text-[var(--text-soft)] truncate tabular-nums">
-                  {checkingUpdate
-                    ? lang === 'bn'
-                      ? 'যাচাই করা হচ্ছে...'
-                      : 'Checking latest release...'
-                    : updateInfo?.hasUpdate
-                      ? lang === 'bn'
-                        ? `নতুন আপডেট v${updateInfo.latestVersion} প্রস্তুত`
-                        : `Update v${updateInfo.latestVersion} available`
-                      : `v${currentVersion}${currentVersionCode > 0 ? ` (${currentVersionCode})` : ''}`}
-                </span>
-              </span>
-            </span>
-
-            <span className="inline-flex items-center gap-1.5 shrink-0">
-              <span
-                className={`px-2 py-0.5 rounded-full text-[11px] font-bold tabular-nums ${
-                  updateInfo?.hasUpdate
-                    ? 'bg-[var(--primary)]/14 text-[var(--primary)] border border-[var(--primary)]/35'
-                    : 'bg-[var(--surface-2)] text-[var(--text-soft)]'
-                }`}
-              >
-                {updateInfo?.hasUpdate ? `New · v${updateInfo.latestVersion}` : `v${currentVersion}`}
-              </span>
-              <ChevronRight className="w-4 h-4 text-[var(--text-soft)]" />
-            </span>
-          </button>
-
-          {updateInfo?.hasUpdate && (
-            <div className="px-3.5 pb-3.5 pt-2.5 border-t border-[var(--border-subtle)] bg-[var(--surface-2)]/35 space-y-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <div className="min-w-0">
-                  <span className="block text-xs font-extrabold text-emerald-700 dark:text-emerald-300 truncate">
-                    {updateInfo.releaseName}
-                  </span>
-                  <span className="block text-[10.5px] font-semibold text-[var(--text-soft)] tabular-nums">
-                    {lang === 'bn'
-                      ? `ইনস্টলড: v${currentVersion} → নতুন: v${updateInfo.latestVersion}`
-                      : `Installed: v${currentVersion} → New: v${updateInfo.latestVersion}`}
-                  </span>
-                </div>
-                {updateInfo.apkSize && (
-                  <span className="text-[11px] font-semibold text-[var(--text-soft)] tabular-nums shrink-0">
-                    {(updateInfo.apkSize / (1024 * 1024)).toFixed(1)} MB
-                  </span>
-                )}
-              </div>
-
-              {updateInfo.releaseNotes && (
-                <p className="text-[11px] text-[var(--text-soft)] whitespace-pre-line line-clamp-4 m-0">
-                  {updateInfo.releaseNotes}
-                </p>
-              )}
-
-              {downloadingUpdate && (
-                <div className="space-y-1">
-                  <div className="flex justify-between text-[11px] font-bold text-[var(--primary)] tabular-nums">
-                    <span>
-                      {verifyingUpdate
-                        ? lang === 'bn'
-                          ? 'APK যাচাই করা হচ্ছে...'
-                          : 'Verifying APK...'
-                        : lang === 'bn'
-                          ? `অ্যাপের ভেতরেই ডাউনলোড হচ্ছে${downloadBytesLabel ? ` (${downloadBytesLabel})` : '...'}`
-                          : `Downloading in app${downloadBytesLabel ? ` (${downloadBytesLabel})` : '...'}`}
-                    </span>
-                    <span>{downloadProgress}%</span>
-                  </div>
-                  <div className="h-2 rounded-full bg-[var(--surface)] border border-[var(--border)] overflow-hidden">
-                    <div
-                      className="h-full rounded-full bg-[var(--primary)] transition-all duration-150"
-                      style={{ width: `${Math.max(8, downloadProgress)}%` }}
-                    />
-                  </div>
-                </div>
-              )}
-
-              {updateIssueReason && !downloadingUpdate && (
-                <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-[11px] font-semibold text-amber-800 dark:text-amber-200 space-y-2">
-                  <p className="m-0 leading-relaxed">
-                    {updateIssueReason === 'signature_mismatch'
-                      ? lang === 'bn'
-                        ? 'ফোনের পুরোনো অ্যাপের সিগনেচার ও নতুন APK-এর সিগনেচার আলাদা। অ্যান্ড্রয়েডের নিয়মে আলাদা সিগনেচারে ওভাররাইট করা যায় না—তাই শুধু একবার পুরোনো অ্যাপটি আনইনস্টল করে নতুনটি ইনস্টল করুন (আপনার সব অর্ডার ও ডেটা ক্লাউডে ১০০% নিরাপদ আছে)। এরপর থেকে সব আপডেট সরাসরি অ্যাপ থেকেই ইনস্টল হবে।'
-                        : 'Installed build uses a different signing key than the new APK. Uninstall once and install the new build cleanly (all orders & data stay 100% safe in the cloud).'
-                      : updateIssueReason === 'permission_required'
-                        ? lang === 'bn'
-                          ? 'APK ডাউনলোড সম্পন্ন হয়েছে! নিচের বাটনে চাপ দিয়ে "Install unknown apps" চালু করুন—ফিরে এলেই আপডেট সরাসরি ইনস্টল হবে।'
-                          : 'APK is downloaded! Enable "Install unknown apps" below and return to install automatically.'
-                        : updateIssueReason}
-                  </p>
-                  {updateIssueReason === 'permission_required' && (
-                    <button
-                      type="button"
-                      onClick={() => openInstallPermissionSettingsNative()}
-                      className="h-8 px-3 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold cursor-pointer tactile"
-                    >
-                      {lang === 'bn' ? 'অনুমতি সেটিংস খুলুন' : 'Open Permission Settings'}
-                    </button>
-                  )}
-                </div>
-              )}
-
-              <button
-                type="button"
-                disabled={downloadingUpdate}
-                onClick={handleInstallUpdate}
-                className="w-full py-2.5 rounded-xl bg-[var(--primary)] hover:bg-[var(--primary-dark)] text-white text-xs font-bold flex items-center justify-center gap-2 cursor-pointer tactile disabled:opacity-60"
-              >
-                {downloadingUpdate ? (
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                ) : isNativeApp() ? (
-                  <Download className="w-4 h-4" />
-                ) : (
-                  <RefreshCw className="w-4 h-4" />
-                )}
-                <span>
-                  {downloadingUpdate
-                    ? verifyingUpdate
-                      ? lang === 'bn'
-                        ? 'যাচাই করা হচ্ছে...'
-                        : 'Verifying APK...'
-                      : lang === 'bn'
-                        ? `ডাউনলোড হচ্ছে (${downloadProgress}%)...`
-                        : `Downloading (${downloadProgress}%)...`
-                    : pendingApkCached && isNativeApp()
-                      ? lang === 'bn'
-                        ? `এখনই ইনস্টল করুন (v${updateInfo.latestVersion} প্রস্তুত)`
-                        : `Install Now (v${updateInfo.latestVersion} ready)`
-                      : updateIssueReason
-                        ? lang === 'bn'
-                          ? `আবার চেষ্টা করুন (v${updateInfo.latestVersion})`
-                          : `Retry In-App Update (v${updateInfo.latestVersion})`
-                        : isNativeApp()
-                          ? lang === 'bn'
-                            ? `v${updateInfo.latestVersion} ডাউনলোড ও ইনস্টল করুন`
-                            : `Download & Install v${updateInfo.latestVersion}`
-                          : lang === 'bn'
-                            ? 'এখনই আপডেট ও রিলোড করুন'
-                            : 'Update & Reload Now'}
-                </span>
-              </button>
-            </div>
-          )}
-        </div>
+        <AppUpdateSection
+          lang={lang}
+          currentVersion={currentVersion}
+          currentVersionCode={currentVersionCode}
+          updateInfo={updateInfo}
+          checkingUpdate={checkingUpdate}
+          downloadingUpdate={downloadingUpdate}
+          verifyingUpdate={verifyingUpdate}
+          downloadProgress={downloadProgress}
+          downloadBytesLabel={downloadBytesLabel}
+          pendingApkCached={pendingApkCached}
+          updateIssueReason={updateIssueReason}
+          onCheckUpdates={handleCheckUpdates}
+          onInstallUpdate={handleInstallUpdate}
+        />
 
         {/* About App & Developer Row */}
         <button
@@ -3441,116 +2981,14 @@ export const SettingsPage: React.FC<{ topSlot?: React.ReactNode }> = ({ topSlot 
         <DutyStatusModal open={dutyModalOpen} onClose={() => setDutyModalOpen(false)} />
       )}
 
-      {updateFallbackModalOpen &&
-        typeof document !== 'undefined' &&
-        createPortal(
-          <div
-            className="fixed inset-0 z-[9999] bg-black/50 flex items-center justify-center p-4"
-            role="dialog"
-            aria-modal="true"
-            onClick={() => setUpdateFallbackModalOpen(false)}
-          >
-            <div
-              onClick={(e) => e.stopPropagation()}
-              className="w-full max-w-sm rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-2xl p-5 space-y-4"
-            >
-              <div className="flex items-start justify-between gap-3">
-                <div className="flex items-center gap-3">
-                  <span className="w-10 h-10 rounded-xl bg-blue-50 dark:bg-blue-500/20 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
-                    <Smartphone className="w-5 h-5" />
-                  </span>
-                  <div>
-                    <h3 className="text-sm font-extrabold text-slate-900 dark:text-slate-100">
-                      {lang === 'bn' ? 'অ্যাপ আপডেট' : 'App Update'}
-                    </h3>
-                    <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 tabular-nums">
-                      {lang === 'bn' ? 'বর্তমান ভার্সন:' : 'Current Version:'} v{currentVersion}
-                    </p>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setUpdateFallbackModalOpen(false)}
-                  aria-label="Close"
-                  className="w-8 h-8 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 flex items-center justify-center cursor-pointer tactile"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-
-              <p className="text-xs font-semibold text-slate-700 dark:text-slate-200 leading-relaxed">
-                {updateIssueReason === 'signature_mismatch'
-                  ? lang === 'bn'
-                    ? 'ফোনে থাকা অ্যাপ ও নতুন APK-এর সিগনেচার এক নয়। নিচের বাটন থেকে নতুন APK ব্রাউজারে ডাউনলোড করুন এবং ফোনের পুরোনো SheVeils অ্যাপটি একবার আনইনস্টল করে নতুনটি ইনস্টল করুন (অর্ডার ডেটা ক্লাউডে নিরাপদ আছে)।'
-                    : 'The new APK uses a different signing key than your installed version. Download the APK in your browser below, uninstall the old app once, and install the new one (your cloud data stays safe).'
-                  : updateIssueReason
-                    ? lang === 'bn'
-                      ? `ইন-অ্যাপ ইনস্টল সমস্যা (${updateIssueReason})। সরাসরি ব্রাউজার থেকে APK ডাউনলোড করে ইনস্টল করুন:`
-                      : `In-app install failed (${updateIssueReason}). Download and install directly from the browser:`
-                    : lang === 'bn'
-                      ? 'নতুন আপডেট চেক করতে নিচের বাটনে ট্যাপ করুন'
-                      : 'Tap the button below to check for new updates'}
-              </p>
-
-              <div className="space-y-2">
-                {typeof window !== 'undefined' &&
-                typeof window.AndroidUpdater?.openExternalUrl === 'function' ? (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      triggerHaptic('light');
-                      openLatestReleaseInBrowser(updateInfo?.apkUrl || GITHUB_LATEST_RELEASE_PAGE);
-                      setUpdateFallbackModalOpen(false);
-                    }}
-                    className="w-full h-11 rounded-xl bg-[var(--primary)] hover:bg-[var(--primary-dark)] text-white text-xs font-bold flex items-center justify-center gap-2 cursor-pointer tactile"
-                  >
-                    <ExternalLink className="w-4 h-4" />
-                    <span>
-                      {updateInfo?.apkUrl
-                        ? lang === 'bn'
-                          ? 'ব্রাউজারে APK ডাউনলোড করুন'
-                          : 'Download APK in Browser'
-                        : lang === 'bn'
-                          ? 'রিলিজ পেজ খুলুন'
-                          : 'Open Release Page'}
-                    </span>
-                  </button>
-                ) : (
-                  <a
-                    href={updateInfo?.apkUrl || GITHUB_LATEST_RELEASE_PAGE}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    onClick={() => {
-                      triggerHaptic('light');
-                      setUpdateFallbackModalOpen(false);
-                    }}
-                    className="w-full h-11 rounded-xl bg-[var(--primary)] hover:bg-[var(--primary-dark)] text-white text-xs font-bold flex items-center justify-center gap-2 cursor-pointer tactile no-underline"
-                  >
-                    <ExternalLink className="w-4 h-4" />
-                    <span>
-                      {updateInfo?.apkUrl
-                        ? lang === 'bn'
-                          ? 'ব্রাউজারে APK ডাউনলোড করুন'
-                          : 'Download APK in Browser'
-                        : lang === 'bn'
-                          ? 'রিলিজ পেজ খুলুন'
-                          : 'Open Release Page'}
-                    </span>
-                  </a>
-                )}
-
-                <button
-                  type="button"
-                  onClick={() => setUpdateFallbackModalOpen(false)}
-                  className="w-full h-9 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-xs font-bold cursor-pointer tactile"
-                >
-                  {lang === 'bn' ? 'বন্ধ করুন' : 'Close'}
-                </button>
-              </div>
-            </div>
-          </div>,
-          document.body,
-        )}
+      <UpdateFallbackModal
+        open={updateFallbackModalOpen}
+        onClose={() => setUpdateFallbackModalOpen(false)}
+        lang={lang}
+        currentVersion={currentVersion}
+        updateInfo={updateInfo}
+        updateIssueReason={updateIssueReason}
+      />
     </div>
   );
 };

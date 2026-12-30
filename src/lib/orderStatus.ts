@@ -234,7 +234,7 @@ export function resolveEffectiveOrderStatus(
 }
 
 const PARTIAL_DELIVERY_NOTE_RE =
-  /partly|partial|আংশিক|পার্শিয়াল|পার্শিয়াল|অর্ধেক|half\s*deliv|\b[0-9০-৯]+\s*(?:ta|ti|pcs|pc|টি|টা)\s*(?:return|ret|রিটার্ন|ফেরত)/i;
+  /partly|partial|আংশিক|পার্শিয়াল|পার্শিয়াল|অর্ধেক|half\s*deliv|(?:^|[\s,.;:()\-])[0-9০-৯]+\s*(?:ta|ti|pcs|pc|টি|টা)\s*(?:return|ret|রিটার্ন|ফেরত)/i;
 
 export interface PartlyDeliveredSignal {
   matched: boolean;

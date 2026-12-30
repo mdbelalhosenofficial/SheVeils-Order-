@@ -441,8 +441,154 @@ export function buildOrderDetailsText(o: Order, lang: Lang): string {
   return lines.join('\n');
 }
 
+export interface QuotationItemInput {
+  name: string;
+  variant?: string;
+  size?: string;
+  qty: number;
+  unitPrice?: number;
+  subtotal: number;
+  kind?: 'new' | 'return';
+}
+
+function toBnDigitsStr(val: string | number): string {
+  return String(val).replace(/\d/g, (d) => '০১২৩৪৫৬৭৮৯'[Number(d)]);
+}
+
+function fmtQuoteMoney(amount: number, isBn: boolean): string {
+  const formatted = Math.max(0, Math.round(Number(amount) || 0)).toLocaleString('en-IN');
+  return '৳' + (isBn ? toBnDigitsStr(formatted) : formatted);
+}
+
+function fmtQuoteSizeLabel(rawSize: string): string {
+  const s = rawSize.trim();
+  if (!s) return '';
+  return /^\d+(\.\d+)?$/.test(s) ? `${s}"` : s;
+}
+
+function formatGroupedQuotationLines(
+  items: QuotationItemInput[],
+  isBn: boolean,
+  honorific: 'ম্যাম' | 'আপু',
+  isReturn = false,
+): string[] {
+  interface VariantBucket {
+    variant: string;
+    sizes: Map<string, number>;
+    hasSized: boolean;
+    totalQty: number;
+  }
+  interface ProductGroup {
+    name: string;
+    variantOrder: string[];
+    variants: Map<string, VariantBucket>;
+    totalQty: number;
+    subtotal: number;
+  }
+
+  const groupOrder: string[] = [];
+  const groups = new Map<string, ProductGroup>();
+
+  for (const it of items) {
+    const cleanName = (it.name || '').trim() || (isBn ? 'প্রোডাক্ট' : 'Item');
+    const nameKey = cleanName.toLowerCase();
+    const cleanVariant = (it.variant || '').trim();
+    const variantKey = cleanVariant.toLowerCase();
+    const cleanSize = fmtQuoteSizeLabel(it.size || '');
+    const qty = Math.max(1, Number(it.qty) || 1);
+    const sub = Math.max(0, Number(it.subtotal) || 0);
+
+    let grp = groups.get(nameKey);
+    if (!grp) {
+      grp = {
+        name: cleanName,
+        variantOrder: [],
+        variants: new Map(),
+        totalQty: 0,
+        subtotal: 0,
+      };
+      groups.set(nameKey, grp);
+      groupOrder.push(nameKey);
+    }
+    grp.totalQty += qty;
+    grp.subtotal += sub;
+
+    let vBucket = grp.variants.get(variantKey);
+    if (!vBucket) {
+      vBucket = {
+        variant: cleanVariant,
+        sizes: new Map(),
+        hasSized: false,
+        totalQty: 0,
+      };
+      grp.variants.set(variantKey, vBucket);
+      grp.variantOrder.push(variantKey);
+    }
+    vBucket.totalQty += qty;
+    if (cleanSize) {
+      vBucket.hasSized = true;
+      vBucket.sizes.set(cleanSize, (vBucket.sizes.get(cleanSize) || 0) + qty);
+    } else {
+      vBucket.sizes.set('__nosize__', (vBucket.sizes.get('__nosize__') || 0) + qty);
+    }
+  }
+
+  const formatSizeEntries = (bucket: VariantBucket): string => {
+    const parts: string[] = [];
+    bucket.sizes.forEach((qty, sz) => {
+      if (sz === '__nosize__') return;
+      parts.push(qty > 1 ? `${sz}×${qty}` : sz);
+    });
+    const noSizeQty = bucket.sizes.get('__nosize__') || 0;
+    if (noSizeQty > 0 && parts.length > 0) {
+      parts.push(isBn ? `${toBnDigitsStr(noSizeQty)}টি` : `×${noSizeQty}`);
+    }
+    return parts.join(', ');
+  };
+
+  return groupOrder.map((key, idx) => {
+    const grp = groups.get(key)!;
+    const lead = isReturn
+      ? isBn
+        ? 'ফেরত: '
+        : 'Return: '
+      : idx === 0
+        ? isBn
+          ? `${honorific}, `
+          : "Ma'am, "
+        : '';
+    const qtyTag = isBn ? `${toBnDigitsStr(grp.totalQty)}টি` : `${grp.totalQty} pcs`;
+    const priceTag = grp.subtotal > 0 ? ` ${fmtQuoteMoney(grp.subtotal, isBn)}` : '';
+
+    // Single variant bucket (with or without color name)
+    if (grp.variantOrder.length === 1) {
+      const vb = grp.variants.get(grp.variantOrder[0])!;
+      const detailParts: string[] = [];
+      if (vb.variant) detailParts.push(vb.variant);
+      if (vb.hasSized) {
+        const sizeList = formatSizeEntries(vb);
+        if (sizeList) detailParts.push(sizeList);
+      }
+      const detailSuffix = detailParts.length > 0 ? ` (${detailParts.join(', ')})` : '';
+      return `${lead}${qtyTag} ${grp.name}${detailSuffix}${priceTag}`;
+    }
+
+    // Multiple variants for the same product — never repeat the product name
+    const varParts = grp.variantOrder.map((vk) => {
+      const vb = grp.variants.get(vk)!;
+      const vName = vb.variant || (isBn ? 'অন্যান্য' : 'Standard');
+      if (vb.hasSized) {
+        return `${vName}: ${formatSizeEntries(vb)}`;
+      }
+      const vQty = isBn ? `${toBnDigitsStr(vb.totalQty)}টি` : `×${vb.totalQty}`;
+      return `${vName}: ${vQty}`;
+    });
+    return `${lead}${qtyTag} ${grp.name} (${varParts.join(' | ')})${priceTag}`;
+  });
+}
+
 export function buildQuotationText(params: {
-  items: Array<{ name: string; qty: number; subtotal: number; kind?: 'new' | 'return' }>;
+  items: QuotationItemInput[];
   location: 'inside' | 'outside';
   deliveryConfig: DeliverySettings;
   deliveryCharge: number;
@@ -451,6 +597,7 @@ export function buildQuotationText(params: {
   advance: number;
   isExchange?: boolean;
   lang: Lang;
+  honorific?: 'ম্যাম' | 'আপু';
   template?: QuoteTemplateConfig;
   customAppends?: string[];
 }): string {
@@ -464,6 +611,7 @@ export function buildQuotationText(params: {
     advance,
     isExchange,
     lang,
+    honorific = 'ম্যাম',
     template,
     customAppends = [],
   } = params;
@@ -474,46 +622,30 @@ export function buildQuotationText(params: {
     if (cleanAppends.length > 0) {
       const introOnly = (isBn ? template?.introBn : template?.introEn)?.trim();
       const footerOnly = (isBn ? template?.footerBn : template?.footerEn)?.trim();
-      return [introOnly, ...cleanAppends, footerOnly].filter(Boolean).join('\n\n');
+      return [introOnly, ...cleanAppends, footerOnly].filter(Boolean).join('\n');
     }
-    return isBn ? 'প্রথমে একটি প্রোডাক্ট বা মেসেজ সিলেক্ট করুন।' : 'Please select a product or message first.';
+    return isBn
+      ? 'প্রথমে কমপক্ষে একটি প্রোডাক্ট যোগ করুন।'
+      : 'Please add at least one product first.';
   }
 
   const sendItems = items.filter((i) => i.kind !== 'return');
   const returnItems = items.filter((i) => i.kind === 'return');
-  const sendTotal = sendItems.reduce((s, i) => s + i.subtotal, 0);
-  const returnTotal = returnItems.reduce((s, i) => s + i.subtotal, 0);
+  const sendTotal = sendItems.reduce((s, i) => s + (Number(i.subtotal) || 0), 0);
+  const returnTotal = returnItems.reduce((s, i) => s + (Number(i.subtotal) || 0), 0);
   const productTotal = isExchange ? Math.max(0, sendTotal - returnTotal) : sendTotal;
 
-  const origDel = deliveryConfig[location] ?? (location === 'inside' ? 80 : 120);
-  const effectiveDel = isFreeDelivery ? 0 : deliveryCharge;
+  const origDel = Math.max(
+    0,
+    Number(deliveryConfig[location]) || (location === 'inside' ? 80 : 120),
+  );
+  const effectiveDel = isFreeDelivery ? 0 : Math.max(0, Number(deliveryCharge) || 0);
+  const rawDiscount = Math.max(0, Number(discount) || 0);
+  const effDiscount = Math.min(rawDiscount, productTotal + effectiveDel);
   const originalTotal = productTotal + origDel;
-  const finalTotal = Math.max(0, productTotal + effectiveDel - discount);
-  const effectiveAdv = Math.min(advance, finalTotal);
+  const finalTotal = Math.max(0, productTotal + effectiveDel - effDiscount);
+  const effectiveAdv = Math.min(Math.max(0, Number(advance) || 0), finalTotal);
   const dueAmt = Math.max(0, finalTotal - effectiveAdv);
-
-  const customPrefixRaw = (isBn ? template?.prefixBn : template?.prefixEn)?.trim();
-  const prefix = customPrefixRaw ? `${customPrefixRaw} ` : isBn ? 'ম্যাম, ' : "Ma'am, ";
-  const formatLine = (it: { name: string; qty: number; subtotal: number }) => {
-    const qStr = isBn
-      ? `${fmtBnDigits(it.qty, true).replace('৳', '')}টা`
-      : `${it.qty} pcs`;
-    return `${prefix}${qStr} ${it.name} ${fmtBnDigits(it.subtotal, isBn)}`;
-  };
-
-  let bodyItems = '';
-  if (isExchange) {
-    const newPart = sendItems.map(formatLine).join('\n');
-    const retPart = returnItems
-      .map((it) => (isBn ? `↩️ ফেরত: ${it.qty}টা ${it.name} (${fmtBnDigits(it.subtotal, true)})` : `↩️ Return: ${it.qty} pcs ${it.name} (${fmtBnDigits(it.subtotal, false)})`))
-      .join('\n');
-    const diffLine = isBn
-      ? `মূল্যের পার্থক্য: ${productTotal > 0 ? fmtBnDigits(productTotal, true) : '৳০ (সমান মূল্য)'}`
-      : `Price Difference: ${productTotal > 0 ? fmtBnDigits(productTotal, false) : '৳0 (Equal Price)'}`;
-    bodyItems = [newPart, retPart, diffLine].filter(Boolean).join('\n');
-  } else {
-    bodyItems = sendItems.map(formatLine).join('\n');
-  }
 
   const locName = isBn
     ? location === 'inside'
@@ -523,59 +655,100 @@ export function buildQuotationText(params: {
       ? 'Inside Dhaka City'
       : 'Outside Dhaka City';
 
-  const delLine = isBn
-    ? `ডেলিভারি চার্জ: ${locName} ${fmtBnDigits(origDel, true)}`
-    : `Delivery Charge: ${locName} ${fmtBnDigits(origDel, false)}`;
+  const blocks: string[] = [];
 
-  const introLine = (isBn ? template?.introBn : template?.introEn)?.trim();
-  let msg = (introLine ? `${introLine}\n\n` : '') + bodyItems + '\n' + delLine + '\n\n';
+  const customIntro = (isBn ? template?.introBn : template?.introEn)?.trim();
+  if (customIntro) blocks.push(customIntro);
 
-  if (discount <= 0 && !isFreeDelivery) {
-    msg += isBn
-      ? `মোট ${fmtBnDigits(finalTotal, true)} হবে।`
-      : `Total is ${fmtBnDigits(finalTotal, false)}.`;
-  } else {
-    msg += isBn
-      ? `মোট ${fmtBnDigits(originalTotal, true)} হতো।\n`
-      : `Original total was ${fmtBnDigits(originalTotal, false)}.\n`;
-    if (isFreeDelivery && discount > 0) {
-      msg += isBn
-        ? `🎁 ডেলিভারি ফ্রি + ${fmtBnDigits(discount, true)} ডিসকাউন্ট — আপনার জন্য মাত্র ${fmtBnDigits(finalTotal, true)}।`
-        : `🎁 Delivery is free + ${fmtBnDigits(discount, false)} discount — you pay only ${fmtBnDigits(finalTotal, false)}.`;
-    } else if (isFreeDelivery) {
-      msg += isBn
-        ? `🎁 ডেলিভারি চার্জটা ফ্রি করে দিয়েছি — আপনার জন্য মাত্র ${fmtBnDigits(finalTotal, true)}।`
-        : `🎁 Delivery is free — you pay only ${fmtBnDigits(finalTotal, false)}.`;
-    } else {
-      msg += isBn
-        ? `🎁 ${fmtBnDigits(discount, true)} ডিসকাউন্ট দিয়েছি — আপনার জন্য মাত্র ${fmtBnDigits(finalTotal, true)}।`
-        : `🎁 You got a ${fmtBnDigits(discount, false)} discount — you pay only ${fmtBnDigits(finalTotal, false)}.`;
+  const itemLines: string[] = [];
+  if (isExchange) {
+    if (sendItems.length > 0) {
+      itemLines.push(...formatGroupedQuotationLines(sendItems, isBn, honorific, false));
     }
+    if (returnItems.length > 0) {
+      itemLines.push(...formatGroupedQuotationLines(returnItems, isBn, honorific, true));
+    }
+    itemLines.push(
+      isBn
+        ? `মূল্যের পার্থক্য: ${productTotal > 0 ? fmtQuoteMoney(productTotal, true) : '৳০ (সমান মূল্য)'}`
+        : `Price Difference: ${productTotal > 0 ? fmtQuoteMoney(productTotal, false) : '৳0 (Equal Price)'}`,
+    );
+  } else {
+    itemLines.push(...formatGroupedQuotationLines(sendItems, isBn, honorific, false));
+  }
+  if (itemLines.length > 0) blocks.push(itemLines.join('\n'));
+
+  const chargeLines: string[] = [];
+  if (isFreeDelivery) {
+    chargeLines.push(
+      isBn
+        ? `ডেলিভারি চার্জ (${locName}): ${fmtQuoteMoney(origDel, true)} (ফ্রি)`
+        : `Delivery Charge (${locName}): ${fmtQuoteMoney(origDel, false)} (Free)`,
+    );
+  } else {
+    chargeLines.push(
+      isBn
+        ? `ডেলিভারি চার্জ (${locName}): ${fmtQuoteMoney(effectiveDel, true)}`
+        : `Delivery Charge (${locName}): ${fmtQuoteMoney(effectiveDel, false)}`,
+    );
+  }
+
+  if (effDiscount > 0) {
+    chargeLines.push(
+      isBn
+        ? `ডিসকাউন্ট: −${fmtQuoteMoney(effDiscount, true)}`
+        : `Discount: −${fmtQuoteMoney(effDiscount, false)}`,
+    );
+  }
+  blocks.push(chargeLines.join('\n'));
+
+  const totalLines: string[] = [];
+  if (isFreeDelivery && effDiscount > 0) {
+    totalLines.push(
+      isBn
+        ? `মোট ${fmtQuoteMoney(originalTotal, true)} হতো, তবে ডেলিভারি চার্জ ফ্রি ও ${fmtQuoteMoney(effDiscount, true)} ডিসকাউন্ট হওয়ায় ${fmtQuoteMoney(finalTotal, true)}- হবে ${honorific}।`
+        : `Total was ${fmtQuoteMoney(originalTotal, false)}, with free delivery & ${fmtQuoteMoney(effDiscount, false)} discount it's only ${fmtQuoteMoney(finalTotal, false)}, Ma'am.`,
+    );
+  } else if (isFreeDelivery) {
+    totalLines.push(
+      isBn
+        ? `মোট ${fmtQuoteMoney(originalTotal, true)} হতো, তবে ডেলিভারি চার্জ ফ্রি হওয়ায় ${fmtQuoteMoney(finalTotal, true)}- হবে ${honorific}।`
+        : `Total was ${fmtQuoteMoney(originalTotal, false)}, with free delivery it's only ${fmtQuoteMoney(finalTotal, false)}, Ma'am.`,
+    );
+  } else if (effDiscount > 0) {
+    totalLines.push(
+      isBn
+        ? `মোট ${fmtQuoteMoney(originalTotal, true)} হতো, তবে ${fmtQuoteMoney(effDiscount, true)} ডিসকাউন্ট হওয়ায় ${fmtQuoteMoney(finalTotal, true)}- হবে ${honorific}।`
+        : `Total was ${fmtQuoteMoney(originalTotal, false)}, with ${fmtQuoteMoney(effDiscount, false)} discount it's only ${fmtQuoteMoney(finalTotal, false)}, Ma'am.`,
+    );
+  } else {
+    totalLines.push(
+      isBn
+        ? `মোট ${fmtQuoteMoney(finalTotal, true)}- হবে ${honorific}।`
+        : `Total ${fmtQuoteMoney(finalTotal, false)}, Ma'am.`,
+    );
   }
 
   if (effectiveAdv > 0 && dueAmt > 0) {
-    msg += isBn
-      ? `\n\n💵 অগ্রিম ${fmtBnDigits(effectiveAdv, true)} দিলেই অর্ডার কনফার্ম।\n🔴 বাকি ${fmtBnDigits(dueAmt, true)} ডেলিভারির সময় দিলেই হবে।`
-      : `\n\n💵 Pay ${fmtBnDigits(effectiveAdv, false)} advance to confirm.\n🔴 Remaining ${fmtBnDigits(dueAmt, false)} at delivery.`;
+    totalLines.push(
+      isBn
+        ? `অগ্রিম ${fmtQuoteMoney(effectiveAdv, true)}, বাকি ${fmtQuoteMoney(dueAmt, true)} ডেলিভারিতে।`
+        : `Advance ${fmtQuoteMoney(effectiveAdv, false)}, remaining ${fmtQuoteMoney(dueAmt, false)} at delivery.`,
+    );
   } else if (effectiveAdv > 0 && dueAmt === 0) {
-    msg += isBn ? `\n\n✅ সম্পূর্ণ পেমেন্ট সম্পন্ন।` : `\n\n✅ Fully paid.`;
+    totalLines.push(isBn ? 'সম্পূর্ণ পেমেন্ট পরিশোধিত।' : 'Fully paid.');
   }
+  blocks.push(totalLines.join('\n'));
 
   const customClosing = (isBn ? template?.closingBn : template?.closingEn)?.trim();
-  msg += customClosing
-    ? `\n\n${customClosing}`
-    : isBn
-      ? `\n\nম্যাম, আপনি কি ${isExchange ? 'এক্সচেঞ্জটি' : 'অর্ডারটি'} কনফার্ম করতে চাচ্ছেন?`
-      : `\n\nMa'am, would you like to confirm this ${isExchange ? 'exchange' : 'order'}?`;
+  if (customClosing) blocks.push(customClosing);
 
   if (cleanAppends.length > 0) {
-    msg += `\n\n${cleanAppends.join('\n\n')}`;
+    blocks.push(cleanAppends.join('\n'));
   }
-
   const footerNote = (isBn ? template?.footerBn : template?.footerEn)?.trim();
-  if (footerNote) {
-    msg += `\n\n${footerNote}`;
-  }
+  if (footerNote) blocks.push(footerNote);
 
-  return msg;
+  return blocks.join('\n\n');
 }
+

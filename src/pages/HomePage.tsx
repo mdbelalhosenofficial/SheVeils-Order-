@@ -2,7 +2,6 @@ import React, { useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
   BarChart3,
-  Calculator,
   Calendar,
   ChevronRight,
   Clock,
@@ -57,19 +56,18 @@ import {
   useDhakaClock,
 } from '@/lib/duty';
 import { exportOrdersCSV } from '@/lib/exportData';
-import { copyTextNativeOrWeb, isNativeApp } from '@/lib/native';
+import { copyTextNativeOrWeb } from '@/lib/native';
 import {
   buildOrdersPrintHtml,
-  hasNativePrintBridge,
   printOrdersTable,
   shareOrdersPrintSheetNative,
+  shouldShowPrintPreviewModal,
 } from '@/lib/printOrders';
 import { triggerHaptic } from '@/lib/haptics';
 import { SourceIcon } from '@/components/SourceBadge';
 import type { Order } from '@/types';
 
 import { OrderDetailModal } from '@/components/OrderDetailModal';
-import { QuotationModal } from '@/components/QuotationModal';
 import NativePrintPreviewModal from '@/components/NativePrintPreviewModal';
 import { DutyStatusModal } from '@/components/DutyStatusModal';
 import { setStudioLaunchPayload } from '@/lib/studioBridge';
@@ -122,7 +120,6 @@ export const HomePage: React.FC = () => {
   const [detailOrder, setDetailOrder] = useState<Order | null>(null);
   const [nativePrintHtml, setNativePrintHtml] = useState<string | null>(null);
   const [dutyModalOpen, setDutyModalOpen] = useState(false);
-  const [quoteOpen, setQuoteOpen] = useState(false);
 
   const staffNameMap = useMemo(() => {
     const m = new Map<string, string>();
@@ -289,7 +286,7 @@ export const HomePage: React.FC = () => {
       ? t('today')
       : t('all_orders');
 
-    if (isNativeApp() && !hasNativePrintBridge()) {
+    if (shouldShowPrintPreviewModal()) {
       setNativePrintHtml(
         buildOrdersPrintHtml({
           orders: todayOrdersForActions,
@@ -302,13 +299,32 @@ export const HomePage: React.FC = () => {
       return;
     }
 
-    printOrdersTable({
+    const ok = printOrdersTable({
       orders: todayOrdersForActions,
       company,
       dateFilterLabel: label,
       lang,
       maskPhone: !perms.view_customer_phone,
+      onError: (msg) => {
+        showToast(
+          lang === 'bn'
+            ? `প্রিন্ট করা যায়নি: ${msg}। শেয়ার করে চেষ্টা করুন।`
+            : `Print failed: ${msg}. Try Share instead.`,
+          { variant: 'error' },
+        );
+      },
     });
+    if (!ok) {
+      setNativePrintHtml(
+        buildOrdersPrintHtml({
+          orders: todayOrdersForActions,
+          company,
+          dateFilterLabel: label,
+          lang,
+          maskPhone: !perms.view_customer_phone,
+        }),
+      );
+    }
   };
 
   const handleQuickExport = async () => {
@@ -635,22 +651,6 @@ export const HomePage: React.FC = () => {
             </button>
           )}
 
-          <button
-            type="button"
-            onClick={() => {
-              triggerHaptic('medium');
-              setQuoteOpen(true);
-            }}
-            className="min-w-[76px] flex-1 rounded-xl py-2 px-2 flex flex-col items-center justify-center gap-1.5 text-center cursor-pointer hover:bg-[var(--surface-2)]"
-          >
-            <span className="w-9 h-9 rounded-full bg-[var(--primary)]/12 text-[var(--primary)] flex items-center justify-center">
-              <Calculator className="w-4 h-4" />
-            </span>
-            <span className="text-[11px] font-bold text-[var(--text)] whitespace-nowrap">
-              {t('quick_quote')}
-            </span>
-          </button>
-
           {perms.view_analytics && (
             <button
               type="button"
@@ -910,10 +910,15 @@ export const HomePage: React.FC = () => {
           html={nativePrintHtml}
           onClose={() => setNativePrintHtml(null)}
           onShareFallback={async () => {
+            const label = allOrders.some(
+              (o) => new Date(o.created_at).getTime() >= todayRange.startMs,
+            )
+              ? t('today')
+              : t('all_orders');
             await shareOrdersPrintSheetNative({
               orders: todayOrdersForActions,
               company,
-              dateFilterLabel: t('today'),
+              dateFilterLabel: label,
               lang,
               maskPhone: !perms.view_customer_phone,
             });
@@ -925,13 +930,6 @@ export const HomePage: React.FC = () => {
         <DutyStatusModal
           open={dutyModalOpen}
           onClose={() => setDutyModalOpen(false)}
-        />
-      )}
-
-      {quoteOpen && (
-        <QuotationModal
-          open={quoteOpen}
-          onClose={() => setQuoteOpen(false)}
         />
       )}
     </div>

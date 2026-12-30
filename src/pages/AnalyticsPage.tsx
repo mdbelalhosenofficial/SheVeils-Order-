@@ -1,15 +1,17 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   ChevronDown,
   ChevronRight,
   ChevronUp,
   Clock,
   Compass,
+  FileText,
   Lock,
   MapPin,
   Megaphone,
   Package,
+  Printer,
   TrendingDown,
   TrendingUp,
   Wallet,
@@ -26,6 +28,7 @@ import {
   useOwnerSettings,
   usePendingQueueOrders,
   useProductCosts,
+  useProducts,
   useProfitSummary,
   useSalesSummary,
   useSettings,
@@ -47,6 +50,8 @@ import {
 import { OrderDetailModal } from '@/components/OrderDetailModal';
 import { ExpenseManagerPanel } from '@/components/ExpenseManagerPanel';
 import { CustomerDistrictAnalytics } from '@/components/CustomerDistrictAnalytics';
+import { AnalyticsInsightsCards } from '@/components/AnalyticsInsightsCards';
+import { MonthlyClosingModal } from '@/components/MonthlyClosingModal';
 import type { Order } from '@/types';
 
 type PeriodKind = 'today' | 'week' | 'month' | 'year' | 'all' | 'custom';
@@ -93,6 +98,7 @@ export const AnalyticsPage: React.FC = () => {
   const canViewProfit = isOwner || perms.view_profit_loss;
   const canManageExpenses = isOwner || perms.manage_expenses;
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
 
   const [period, setPeriod] = useState<PeriodKind>('month');
   const [customFrom, setCustomFrom] = useState(() => getDhakaTodayStr());
@@ -100,9 +106,19 @@ export const AnalyticsPage: React.FC = () => {
   const [expandedProduct, setExpandedProduct] = useState<string | null>(null);
   const [drilldown, setDrilldown] = useState<AnalyticsDrilldownTarget | null>(null);
   const [detailOrder, setDetailOrder] = useState<Order | null>(null);
+  const [monthlyClosingOpen, setMonthlyClosingOpen] = useState(false);
   const periodChipRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const periodScrollRef = useRef<HTMLDivElement | null>(null);
   const periodChangedRef = useRef(false);
+
+  useEffect(() => {
+    if (searchParams.get('action') === 'monthly-closing') {
+      const next = new URLSearchParams(searchParams);
+      next.delete('action');
+      setSearchParams(next, { replace: true });
+      setMonthlyClosingOpen(true);
+    }
+  }, [searchParams, setSearchParams]);
 
   const selectPeriod = useCallback(
     (next: PeriodKind) => {
@@ -148,6 +164,7 @@ export const AnalyticsPage: React.FC = () => {
   const { data: profit, isLoading: profitLoading } = useProfitSummary(pFrom, pTo);
   const { data: ownerSettings } = useOwnerSettings();
   const { data: settings } = useSettings();
+  const { data: products = [] } = useProducts();
   const { data: productCosts = [] } = useProductCosts();
   const { data: staffList = [] } = useStaffList();
   const { data: rangeOrdersData } = useOrdersInRange(pFrom, pTo);
@@ -974,6 +991,49 @@ export const AnalyticsPage: React.FC = () => {
         </>
       )}
 
+      {/* Month-End Closing & Photocopy Audit Pack CTA */}
+      {(canViewAnalytics || perms.export_print_orders) && (
+        <section className="glass-panel rounded-3xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 border border-[var(--primary)]/20">
+          <div className="min-w-0">
+            <h2 className="text-xs sm:text-[13px] font-extrabold text-[var(--text)] flex items-center gap-1.5">
+              <FileText className="w-4 h-4 text-[var(--primary)] shrink-0" />
+              <span>
+                {lang === 'bn'
+                  ? 'মাসিক ক্লোজিং ও প্রিন্ট রিপোর্ট (A4)'
+                  : 'Monthly Closing & Print Audit (A4)'}
+              </span>
+            </h2>
+            <p className="text-[11px] text-[var(--text-soft)] mt-0.5 leading-snug">
+              {lang === 'bn'
+                ? 'গত মাসের সাথে তুলনা, স্টাফ বিক্রি, ইনভেন্টরি স্টক শিট, জেলা হিসাব, ঝুঁকিপূর্ণ ও সব কাস্টমার তালিকা একসাথে বা আলাদা পাতায় প্রিন্ট/ফটোকপি করুন।'
+                : 'MoM comparison, staff sales, physical inventory sheet, districts, risky watchlist & full customer directory ready for photocopy.'}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              triggerHaptic('light');
+              setMonthlyClosingOpen(true);
+            }}
+            className="shrink-0 h-9 px-4 rounded-full bg-[var(--primary)] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer tactile shadow-md"
+          >
+            <Printer className="w-3.5 h-3.5" />
+            <span>{lang === 'bn' ? 'মাসিক রিপোর্ট তৈরি' : 'Open Closing Pack'}</span>
+          </button>
+        </section>
+      )}
+
+      {/* Growth vs Previous Period, District Return Rates & Product Net Profit Ranking */}
+      <AnalyticsInsightsCards
+        lang={lang}
+        pFrom={pFrom}
+        pTo={pTo}
+        rangedOrders={rangedOrders}
+        allOrders={ordersPool}
+        productCosts={productCosts}
+        canViewProfit={canViewProfit}
+      />
+
       {/* District Sales, Customer Extremes, Cancelled & Repeat Customers Pie Charts */}
       <CustomerDistrictAnalytics
         orders={rangedOrders}
@@ -1186,6 +1246,23 @@ export const AnalyticsPage: React.FC = () => {
         onClose={() => setDetailOrder(null)}
         onEdit={(o) => navigate('/new', { state: { editOrder: o } })}
       />
+
+      {settings && (
+        <MonthlyClosingModal
+          open={monthlyClosingOpen}
+          onClose={() => setMonthlyClosingOpen(false)}
+          company={settings.company}
+          allOrders={ordersPool}
+          products={products}
+          productCosts={productCosts}
+          staffList={staffList}
+          canViewAllOrders={canViewAllOrders}
+          canViewTeamSales={canSeeTeamSales}
+          canViewProfit={canViewProfit}
+          maskPhone={!perms.view_customer_phone}
+          currentUserId={staff?.id || user?.id}
+        />
+      )}
     </div>
   );
 };

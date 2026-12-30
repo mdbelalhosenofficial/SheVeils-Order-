@@ -21,9 +21,16 @@ export const GITHUB_RELEASES_LIST_API = `https://api.github.com/repos/${GITHUB_R
 export const GITHUB_RELEASES_PAGE = `https://github.com/${GITHUB_REPO}/releases`;
 export const GITHUB_LATEST_RELEASE_PAGE = `https://github.com/${GITHUB_REPO}/releases/latest`;
 
-const UPDATE_CACHE_KEY = 'sheveils_update_check_cache_v3';
-const AUTO_CHECK_TTL_MS = 15 * 60 * 1000; // 15 minutes (fast update pickup)
-const MISSING_APK_TTL_MS = 60 * 1000; // Retry quickly if APK asset wasn't uploaded yet
+const UPDATE_CACHE_KEY = 'sheveils_update_check_cache_v4';
+const LEGACY_UPDATE_CACHE_KEYS = [
+  'sheveils_update_check_cache_v1',
+  'sheveils_update_check_cache_v2',
+  'sheveils_update_check_cache_v3',
+];
+const AUTO_CHECK_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours when up-to-date (avoids hammering GitHub during heavy order bursts)
+const AUTO_CHECK_UPDATE_TTL_MS = 30 * 60 * 1000; // 30 minutes when a genuine update exists
+const CACHE_MAX_FALLBACK_AGE_MS = 6 * 60 * 60 * 1000; // Never resurrect stale cached hasUpdate:true forever
+const MISSING_APK_TTL_MS = 2 * 60 * 1000; // Retry if APK asset wasn't uploaded yet
 
 export interface NativeUpdaterAppInfo {
   versionName: string;
@@ -118,7 +125,12 @@ export function canInstallPendingApkForVersion(targetVersion: string): boolean {
   if (!info?.pendingApkReady) return false;
   const ver = normalizeVersion(targetVersion);
   if (!ver) return false;
-  return info.pendingApkVersion.toLowerCase().includes(ver.toLowerCase());
+  // Never offer to install a cached APK that is the same or older than the currently installed version
+  if (info.versionName && compareVersions(ver, info.versionName) <= 0) {
+    return false;
+  }
+  const pendingVer = normalizeVersion(info.pendingApkVersion);
+  return pendingVer ? compareVersions(pendingVer, ver) === 0 : false;
 }
 
 export function installPendingApkNative(): boolean {
@@ -182,23 +194,34 @@ export function compareVersions(a: string, b: string): number {
   return 0;
 }
 
-function isNewerBuildAvailable(
+/**
+ * Extracts a strict release semver tag (e.g. "v3.2.2" or "3.2.2").
+ * Rejects prereleases ("-beta", "-alpha", "-rc") and arbitrary strings with numbers/dates.
+ */
+export function extractStrictSemverTag(raw: string): string | null {
+  const s = String(raw || '').trim();
+  if (!s) return null;
+  if (/(?:alpha|beta|rc|dev|nightly|draft|pre)/i.test(s)) return null;
+  const m = s.match(/^v?(\d{1,3}\.\d{1,4}(?:\.\d{1,4})?)$/i);
+  if (!m) return null;
+  const major = parseInt(m[1].split('.')[0], 10);
+  // Sanity guard against year-like numbers (e.g. 2026.12.30) masquerading as app versions
+  if (!Number.isFinite(major) || major >= 100) return null;
+  return m[1];
+}
+
+export function isNewerBuildAvailable(
   currentVersion: string,
-  currentVersionCode: number,
+  _currentVersionCode: number,
   latestVersion: string,
-  latestVersionCode?: number,
+  _latestVersionCode?: number,
 ): boolean {
-  const semverCmp = compareVersions(latestVersion, currentVersion);
-  if (semverCmp > 0) return true;
-  if (semverCmp < 0) return false;
-  if (
-    currentVersionCode > 0 &&
-    typeof latestVersionCode === 'number' &&
-    latestVersionCode > currentVersionCode
-  ) {
-    return true;
-  }
-  return false;
+  const cur = normalizeVersion(currentVersion);
+  const lat = normalizeVersion(latestVersion);
+  if (!cur || !lat) return false;
+  // Strictly compare semver release version ONLY.
+  // Never nag users to update when they already have the same versionName (even if CI rebuilt with a higher run_number/versionCode).
+  return compareVersions(lat, cur) > 0;
 }
 
 export function hasNativeUpdaterBridge(): boolean {
@@ -308,28 +331,38 @@ export function parseReleasesAtom(
 
   const tagFromLink = linkHref.match(/\/releases\/tag\/([^/?#]+)/i)?.[1];
   const tagFromId = idText.split('/').filter(Boolean).pop();
-  const candidates = [
-    tagFromLink ? decodeURIComponent(tagFromLink) : '',
-    tagFromId || '',
-    titleText,
-  ].filter(Boolean);
+  const decodedLinkTag = tagFromLink ? decodeURIComponent(tagFromLink).trim() : '';
+  const decodedIdTag = tagFromId ? tagFromId.trim() : '';
 
-  const rawTag =
-    candidates.find((c) => /\d+\.\d+/.test(c)) || candidates[0] || '';
+  // Strictly trust release tag URL/ID only — never parse release titles (which may contain dates or unrelated numbers)
+  const strictVersion =
+    extractStrictSemverTag(decodedLinkTag) || extractStrictSemverTag(decodedIdTag);
 
-  if (!rawTag) {
-    throw new Error('Could not extract release tag from Atom feed');
+  if (!strictVersion) {
+    return {
+      hasUpdate: false,
+      currentVersion,
+      latestVersion: currentVersion,
+      releaseName: titleText || `v${currentVersion}`,
+      releaseNotes: '',
+      releaseUrl: linkHref || GITHUB_LATEST_RELEASE_PAGE,
+      apkUrl: null,
+      apkName: null,
+      apkSize: null,
+      publishedAt: updatedText || null,
+      checkedAt: new Date().toISOString(),
+      source: 'atom',
+    };
   }
 
-  const latestTag = rawTag.trim();
-  const latestVersion = normalizeVersion(latestTag) || currentVersion;
-  const hasUpdate = compareVersions(latestVersion, currentVersion) > 0;
+  const latestVersion = strictVersion;
+  const hasUpdate = isNewerBuildAvailable(currentVersion, 0, latestVersion);
 
   return {
     hasUpdate,
     currentVersion,
     latestVersion,
-    releaseName: titleText || latestTag,
+    releaseName: titleText || decodedLinkTag || `v${latestVersion}`,
     releaseNotes: stripHtml(contentText),
     releaseUrl: linkHref || GITHUB_LATEST_RELEASE_PAGE,
     apkUrl: null,
@@ -341,6 +374,31 @@ export function parseReleasesAtom(
   };
 }
 
+const pendingNativeFetches = new Map<
+  string,
+  {
+    resolve: (body: string) => void;
+    reject: (err: Error) => void;
+    timer: number;
+  }
+>();
+
+function ensureNativeFetchDispatcher(): void {
+  if (typeof window === 'undefined') return;
+  window.__onSheVeilsFetchResult = (payload: NativeFetchResult) => {
+    if (!payload || !payload.callbackId) return;
+    const pending = pendingNativeFetches.get(payload.callbackId);
+    if (!pending) return;
+    pendingNativeFetches.delete(payload.callbackId);
+    window.clearTimeout(pending.timer);
+    if (payload.ok && typeof payload.body === 'string') {
+      pending.resolve(payload.body);
+    } else {
+      pending.reject(new Error(payload.error || `Native fetch failed (${payload.status || 0})`));
+    }
+  };
+}
+
 function fetchTextNative(url: string): Promise<string> {
   return new Promise((resolve, reject) => {
     const bridge = window.AndroidUpdater;
@@ -349,31 +407,23 @@ function fetchTextNative(url: string): Promise<string> {
       return;
     }
 
+    ensureNativeFetchDispatcher();
     const callbackId = `cb_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-    const prevHandler = window.__onSheVeilsFetchResult;
-    const timeoutId = window.setTimeout(() => {
-      if (window.__onSheVeilsFetchResult === handler) {
-        window.__onSheVeilsFetchResult = prevHandler;
-      }
-      reject(new Error('Native fetch timed out'));
+    const timer = window.setTimeout(() => {
+      const pending = pendingNativeFetches.get(callbackId);
+      if (!pending) return;
+      pendingNativeFetches.delete(callbackId);
+      pending.reject(new Error('Native fetch timed out'));
     }, 12000);
 
-    const handler = (payload: NativeFetchResult) => {
-      if (!payload || payload.callbackId !== callbackId) {
-        if (prevHandler) prevHandler(payload);
-        return;
-      }
-      window.clearTimeout(timeoutId);
-      window.__onSheVeilsFetchResult = prevHandler;
-      if (payload.ok && typeof payload.body === 'string') {
-        resolve(payload.body);
-      } else {
-        reject(new Error(payload.error || `Native fetch failed (${payload.status || 0})`));
-      }
-    };
-
-    window.__onSheVeilsFetchResult = handler;
-    bridge.fetchText(url, callbackId);
+    pendingNativeFetches.set(callbackId, { resolve, reject, timer });
+    try {
+      bridge.fetchText(url, callbackId);
+    } catch (err) {
+      pendingNativeFetches.delete(callbackId);
+      window.clearTimeout(timer);
+      reject(err instanceof Error ? err : new Error('Native fetch invocation failed'));
+    }
   });
 }
 
@@ -441,7 +491,8 @@ async function fetchVersionManifest(
 ): Promise<AppUpdateInfo> {
   const raw = await fetchTextSmart(GITHUB_VERSION_MANIFEST_URL, 'application/json,*/*');
   const data = JSON.parse(raw) as VersionManifestJson;
-  const latestVersion = normalizeVersion(data.version || data.tag || '');
+  const latestVersion =
+    extractStrictSemverTag(data.version || '') || extractStrictSemverTag(data.tag || '');
   if (!latestVersion) {
     throw new Error('Invalid version manifest');
   }
@@ -500,14 +551,19 @@ function mapGithubReleaseToUpdateInfo(
   currentVersionCode: number,
   source: 'api' | 'releases_list',
 ): AppUpdateInfo {
-  const rawTag = String(data.tag_name || data.name || currentVersion).trim();
-  const latestVersion = normalizeVersion(rawTag) || currentVersion;
-  const hasUpdate = compareVersions(latestVersion, currentVersion) > 0;
+  const rawTag = String(data.tag_name || '').trim();
+  const strictVer = extractStrictSemverTag(rawTag);
   const assets = Array.isArray(data.assets) ? data.assets : [];
   const apkAsset =
     assets.find((a) => String(a.name || '').toLowerCase() === 'sheveils.apk') ||
     assets.find((a) => String(a.name || '').toLowerCase().endsWith('.apk')) ||
     null;
+
+  // Never trigger an update from drafts, prereleases, invalid tags, or releases without an APK asset
+  const validRelease = !data.draft && !data.prerelease && Boolean(strictVer) && Boolean(apkAsset);
+  const latestVersion = strictVer || currentVersion;
+  const hasUpdate =
+    validRelease && isNewerBuildAvailable(currentVersion, currentVersionCode, latestVersion);
 
   return {
     hasUpdate,
@@ -544,13 +600,38 @@ async function fetchReleasesListApi(
   if (!Array.isArray(list) || list.length === 0) {
     throw new Error('No releases found');
   }
-  const withApk = list.find(
-    (r) =>
-      !r.draft &&
-      Array.isArray(r.assets) &&
-      r.assets.some((a) => String(a.name || '').toLowerCase().endsWith('.apk')),
-  );
-  const chosen = withApk || list.find((r) => !r.draft) || list[0];
+  const eligible = list
+    .filter((r) => {
+      if (r.draft || r.prerelease) return false;
+      const ver = extractStrictSemverTag(String(r.tag_name || ''));
+      if (!ver) return false;
+      const assets = Array.isArray(r.assets) ? r.assets : [];
+      return assets.some((a) => String(a.name || '').toLowerCase().endsWith('.apk'));
+    })
+    .sort((a, b) =>
+      compareVersions(
+        extractStrictSemverTag(String(b.tag_name || '')) || '0.0.0',
+        extractStrictSemverTag(String(a.tag_name || '')) || '0.0.0',
+      ),
+    );
+  const chosen = eligible[0];
+  if (!chosen) {
+    return {
+      hasUpdate: false,
+      currentVersion,
+      currentVersionCode: currentVersionCode || undefined,
+      latestVersion: currentVersion,
+      releaseName: `v${currentVersion}`,
+      releaseNotes: '',
+      releaseUrl: GITHUB_LATEST_RELEASE_PAGE,
+      apkUrl: null,
+      apkName: null,
+      apkSize: null,
+      publishedAt: null,
+      checkedAt: new Date().toISOString(),
+      source: 'releases_list',
+    };
+  }
   return mapGithubReleaseToUpdateInfo(chosen, currentVersion, currentVersionCode, 'releases_list');
 }
 
@@ -577,20 +658,34 @@ async function fetchReleasesAtom(
   return info;
 }
 
+function clearLegacyUpdateCaches(): void {
+  try {
+    for (const key of LEGACY_UPDATE_CACHE_KEYS) {
+      localStorage.removeItem(key);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
 export function readCachedUpdateCheck(currentVersion: string): AppUpdateInfo | null {
   try {
+    clearLegacyUpdateCaches();
     const raw = localStorage.getItem(UPDATE_CACHE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as AppUpdateInfo & { savedAtMs?: number };
     if (!parsed || typeof parsed !== 'object') return null;
 
+    const ageMs = Date.now() - (Number(parsed.savedAtMs) || 0);
+    if (ageMs < 0 || ageMs > CACHE_MAX_FALLBACK_AGE_MS) {
+      localStorage.removeItem(UPDATE_CACHE_KEY);
+      return null;
+    }
+
     const currentVersionCode = getInstalledVersionCode();
-    const latestNorm = normalizeVersion(parsed.latestVersion) || currentVersion;
-    const stillHasUpdate = isNewerBuildAvailable(
-      currentVersion,
-      currentVersionCode,
-      latestNorm,
-      parsed.latestVersionCode,
+    const latestNorm = extractStrictSemverTag(parsed.latestVersion || '');
+    const stillHasUpdate = Boolean(
+      latestNorm && isNewerBuildAvailable(currentVersion, currentVersionCode, latestNorm),
     );
 
     if (normalizeVersion(parsed.currentVersion) !== normalizeVersion(currentVersion) && !stillHasUpdate) {
@@ -602,9 +697,10 @@ export function readCachedUpdateCheck(currentVersion: string): AppUpdateInfo | n
       ...parsed,
       currentVersion,
       currentVersionCode: currentVersionCode || undefined,
-      latestVersion: latestNorm,
+      latestVersion: latestNorm || currentVersion,
       hasUpdate: stillHasUpdate,
       apkUrl: stillHasUpdate ? parsed.apkUrl : null,
+      apkName: stillHasUpdate ? parsed.apkName : null,
     };
   } catch {
     return null;
@@ -613,6 +709,7 @@ export function readCachedUpdateCheck(currentVersion: string): AppUpdateInfo | n
 
 function writeCachedUpdateCheck(info: AppUpdateInfo): void {
   try {
+    clearLegacyUpdateCaches();
     localStorage.setItem(
       UPDATE_CACHE_KEY,
       JSON.stringify({
@@ -694,15 +791,26 @@ export async function checkForAppUpdate(): Promise<AppUpdateInfo> {
 }
 
 export async function checkForAppUpdateSmart(force = false): Promise<AppUpdateInfo | null> {
+  // On Web / AI Studio Preview, updates are delivered automatically via Vite PWA/hosting —
+  // never nag web users in the background about GitHub Android APK releases.
+  if (!force && !isNativeApp()) {
+    return null;
+  }
+
   const currentVersion = await getInstalledAppVersion();
   const currentVersionCode = getInstalledVersionCode();
   if (!force) {
     try {
+      clearLegacyUpdateCaches();
       const raw = localStorage.getItem(UPDATE_CACHE_KEY);
       if (raw) {
         const parsed = JSON.parse(raw) as AppUpdateInfo & { savedAtMs?: number };
         const ageMs = Date.now() - (Number(parsed.savedAtMs) || 0);
-        const ttl = parsed.hasUpdate && !parsed.apkUrl ? MISSING_APK_TTL_MS : AUTO_CHECK_TTL_MS;
+        const ttl = parsed.hasUpdate
+          ? parsed.apkUrl
+            ? AUTO_CHECK_UPDATE_TTL_MS
+            : MISSING_APK_TTL_MS
+          : AUTO_CHECK_TTL_MS;
         if (
           normalizeVersion(parsed.currentVersion) === normalizeVersion(currentVersion) &&
           (parsed.currentVersionCode || 0) === currentVersionCode &&
@@ -808,7 +916,15 @@ export async function applyAppUpdate(
     }
     if ('caches' in window) {
       const keys = await caches.keys();
-      await Promise.all(keys.map((k) => caches.delete(k)));
+      await Promise.all(
+        keys
+          .filter(
+            (k) =>
+              !k.startsWith('sheveils-isnet-') &&
+              !k.startsWith('sheveils-studio-fonts-'),
+          )
+          .map((k) => caches.delete(k)),
+      );
     }
   } catch {
     // ignore SW/cache cleanup errors

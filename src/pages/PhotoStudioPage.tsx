@@ -84,6 +84,7 @@ import {
   createDefaultTextLayer,
   DEFAULT_MAGNIFIER_STATE,
   getAllStudioFonts,
+  getFontById,
   getFormatById,
   IMAGE_LOOK_PRESETS,
   IMAGE_MASK_SHAPES,
@@ -117,6 +118,8 @@ import {
 } from '@/lib/studioTemplates';
 import {
   addCustomStudioFont,
+  ensureGoogleFontLoaded,
+  ensureStudioDocumentFontsLoaded,
   loadCustomStudioFontsOnce,
   removeCustomStudioFont,
 } from '@/lib/studioFonts';
@@ -129,6 +132,8 @@ import {
   renderStudioDocument,
   type LayerBounds,
 } from '@/lib/studioRenderer';
+import { StudioPositionPanel } from '@/components/studio/StudioPositionPanel';
+import { CustomTemplatesPanel } from '@/components/studio/CustomTemplatesPanel';
 import {
   isAndroidMlKitBgAvailable,
   runAndroidMlKitSubjectSegment,
@@ -137,11 +142,17 @@ import {
 } from '@/lib/androidBgRemove';
 import {
   cleanMaskEdges,
+  getImglyCacheSummary,
+  getSavedImglyModel,
+  IMGLY_MODEL_APPROX_MB,
+  isImglyModelCached,
   preloadImglyLibrary,
   runImglyBackgroundRemoval,
+  saveImglyModel,
   type EdgeCleanStrength,
   type ImglyBgModel,
   type ImglyBgProgress,
+  type ImglyCacheSummary,
 } from '@/lib/imglyBgRemove';
 import {
   makeDraftThumbnail,
@@ -165,95 +176,20 @@ import { MaskShapeGlyph, StickerThumbGlyph } from '@/components/studio/StudioSha
 
 type StudioTab = StudioLaunchTab;
 
-const QUICK_COLOR_SWATCHES: Array<{ hex: string; name: string }> = [
-  { hex: '#FFFFFF', name: 'White' },
-  { hex: '#111214', name: 'Black' },
-  { hex: '#C8A355', name: 'Gold' },
-  { hex: '#0D4A31', name: 'Emerald' },
-  { hex: '#D89A8A', name: 'Rose Gold' },
-  { hex: '#CBD5E1', name: 'Silver' },
-  { hex: '#7F1D1D', name: 'Maroon' },
-  { hex: '#1E3A5F', name: 'Navy' },
-  { hex: '#F5EFE0', name: 'Cream' },
-  { hex: '#B87333', name: 'Copper' },
-  { hex: '#B76E79', name: 'Dusty Rose' },
-  { hex: '#DC2626', name: 'Crimson' },
-];
-
-/** Converts any CSS color (hex, #rgb, rgb/rgba, transparent) to a valid #rrggbb for <input type="color"> */
-function toSafeHexColor(value: string | undefined | null, fallback = '#C8A355'): string {
-  if (!value) return fallback;
-  const v = value.trim();
-  if (/^#[0-9a-f]{6}$/i.test(v)) return v;
-  if (/^#[0-9a-f]{3}$/i.test(v)) {
-    return `#${v[1]}${v[1]}${v[2]}${v[2]}${v[3]}${v[3]}`;
-  }
-  const m = v.match(/^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i);
-  if (m) {
-    const hex = (n: string) => Math.max(0, Math.min(255, Number(n))).toString(16).padStart(2, '0');
-    return `#${hex(m[1])}${hex(m[2])}${hex(m[3])}`;
-  }
-  if (/^#[0-9a-f]{8}$/i.test(v)) return v.slice(0, 7);
-  return fallback;
-}
-
-const FRAME_OPTIONS: Array<{ id: BackgroundFrameStyle; bn: string; en: string }> = [
-  { id: 'none', bn: 'ফ্রেম নেই', en: 'None' },
-  { id: 'gold-double', bn: 'গোল্ড ডাবল', en: 'Gold Double' },
-  { id: 'corner-flourish', bn: 'কর্নার ফ্রেম', en: 'Corners' },
-  { id: 'emerald-border', bn: 'এমেরাল্ড', en: 'Emerald' },
-  { id: 'arch-frame', bn: 'আর্চ ফ্রেম', en: 'Arch' },
-  { id: 'wave-footer', bn: 'ওয়েভ ফুটার', en: 'Wave' },
-  { id: 'split-panel', bn: 'স্প্লিট', en: 'Split' },
-];
-
-const MASK_SHAPE_OPTIONS: Array<{ id: ImageMaskShape; bn: string; en: string }> =
-  IMAGE_MASK_SHAPES.map((m) => ({ id: m.id, bn: m.labelBn, en: m.labelEn }));
-
-const SHADOW_PRESETS: Array<{ id: string; bn: string; en: string; blur: number; opacity: number }> = [
-  { id: 'none', bn: 'নেই', en: 'None', blur: 0, opacity: 0 },
-  { id: 'soft', bn: 'হালকা', en: 'Soft', blur: 18, opacity: 0.2 },
-  { id: 'float', bn: 'ফ্লোট', en: 'Float', blur: 32, opacity: 0.3 },
-  { id: 'deep', bn: 'গভীর', en: 'Deep', blur: 48, opacity: 0.42 },
-];
-
-const SHAPE_OPTIONS: Array<{ id: StudioShapeKind; bn: string; en: string }> = [
-  { id: 'rounded', bn: 'রাউন্ড কার্ড', en: 'Card' },
-  { id: 'arch', bn: 'আর্চ ফ্রেম', en: 'Arch' },
-  { id: 'circle', bn: 'সার্কেল', en: 'Circle' },
-  { id: 'pill', bn: 'পিল শেপ', en: 'Pill' },
-  { id: 'rect', bn: 'আয়তক্ষেত্র', en: 'Rect' },
-  { id: 'line', bn: 'ডিভাইডার লাইন', en: 'Line' },
-  { id: 'dashed-frame', bn: 'ড্যাশ ফ্রেম', en: 'Dashed' },
-  { id: 'ribbon', bn: 'রিবন ব্যানার', en: 'Ribbon' },
-  { id: 'badge-star', bn: 'স্টার সিল', en: 'Star' },
-  { id: 'quote-mark', bn: 'কোটেশন “”', en: 'Quote' },
-];
-
-const TEMPLATE_CATEGORIES: Array<{
-  id: 'all' | 'product' | 'sale' | 'banner' | 'story' | 'brand';
-  bn: string;
-  en: string;
-}> = [
-  { id: 'all', bn: 'সব', en: 'All' },
-  { id: 'product', bn: 'প্রোডাক্ট', en: 'Product' },
-  { id: 'sale', bn: 'অফার', en: 'Sale' },
-  { id: 'banner', bn: 'ব্যানার', en: 'Banner' },
-  { id: 'story', bn: 'স্টোরি', en: 'Story' },
-  { id: 'brand', bn: 'ব্র্যান্ড', en: 'Brand' },
-];
-
-const QUICK_PRICE_PRESETS = ['290', '350', '490', '650', '890', '1250'];
-const QUICK_BADGE_LABELS = ['', 'NEW', 'BEST SELLER', 'SAVE 20%', 'EID OFFER', 'LIMITED'];
-
-const MAX_HISTORY = 30;
-
-function cloneDoc(doc: StudioDocument): StudioDocument {
-  return {
-    ...doc,
-    layers: doc.layers.map((l) => ({ ...l })),
-  };
-}
+import {
+  cloneDoc,
+  FRAME_OPTIONS,
+  MASK_SHAPE_OPTIONS,
+  MAX_HISTORY,
+  QUICK_BADGE_LABELS,
+  QUICK_COLOR_SWATCHES,
+  QUICK_PRICE_PRESETS,
+  SHADOW_PRESETS,
+  SHAPE_OPTIONS,
+  TEMPLATE_CATEGORIES,
+  toSafeHexColor,
+} from '@/components/studio/studioPageConstants';
+import { StudioShapeColorPanel } from '@/components/studio/StudioShapeColorPanel';
 
 function readFileAsDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -415,6 +351,7 @@ export const PhotoStudioPage: React.FC = () => {
   const [showFormatModal, setShowFormatModal] = useState(false);
   const [showExportModal, setShowExportModal] = useState(false);
   const [showDraftsModal, setShowDraftsModal] = useState(false);
+  const [showCustomTemplates, setShowCustomTemplates] = useState(false);
   const [croppingLayerId, setCroppingLayerId] = useState<string | null>(null);
   const [quickEditTextId, setQuickEditTextId] = useState<string | null>(null);
   const [quickEditBadgeId, setQuickEditBadgeId] = useState<string | null>(null);
@@ -454,7 +391,15 @@ export const PhotoStudioPage: React.FC = () => {
   const isDrawingMaskRef = useRef(false);
 
   // Runtime-CDN ISNet background removal state (from bg-remove-pro, zero bundled model)
-  const [imglyModel, setImglyModel] = useState<ImglyBgModel>('isnet_fp16');
+  const [imglyModel, setImglyModel] = useState<ImglyBgModel>(() => getSavedImglyModel());
+  const [imglyCache, setImglyCache] = useState<ImglyCacheSummary>({
+    supported: true,
+    cachedModels: { isnet_quint8: false, isnet_fp16: false, isnet: false },
+    modelSizesMb: { ...IMGLY_MODEL_APPROX_MB },
+    totalBytes: 0,
+    entryCount: 0,
+    persisted: false,
+  });
   const [imglyBusyLayerId, setImglyBusyLayerId] = useState<string | null>(null);
   const [imglyProgress, setImglyProgress] = useState<ImglyBgProgress | null>(null);
   const [imglyError, setImglyError] = useState<string | null>(null);
@@ -571,6 +516,30 @@ export const PhotoStudioPage: React.FC = () => {
       clearStudioCaches();
     };
   }, []);
+
+  // Load any Google Fonts used by active text layers on demand (cached persistently offline)
+  const activeTextFontIdsKey = useMemo(
+    () =>
+      Array.from(
+        new Set(
+          doc.layers
+            .filter((l): l is TextLayer => l.type === 'text')
+            .map((l) => l.fontId)
+            .filter(Boolean),
+        ),
+      ).join(','),
+    [doc.layers],
+  );
+
+  useEffect(() => {
+    if (!activeTextFontIdsKey) return;
+    const families = activeTextFontIdsKey
+      .split(',')
+      .map((id) => getFontById(id)?.family)
+      .filter(Boolean);
+    if (families.length === 0) return;
+    void ensureStudioDocumentFontsLoaded(families, () => setFontsVersion((v) => v + 1));
+  }, [activeTextFontIdsKey]);
 
   // If launched directly into AI Cleaner, navigate to the dedicated standalone page
   useEffect(() => {
@@ -693,10 +662,11 @@ export const PhotoStudioPage: React.FC = () => {
     setEraserBrushArmed(false);
   }, [selectedId]);
 
-  // Silently pre-warm the runtime BG Remove CDN library when opening the BG Remove panel
+  // Silently pre-warm the runtime BG Remove CDN library & check saved models when opening the panel
   useEffect(() => {
     if (activeTab === 'eraser') {
       preloadImglyLibrary();
+      void getImglyCacheSummary().then(setImglyCache);
     }
   }, [activeTab]);
 
@@ -1080,19 +1050,24 @@ export const PhotoStudioPage: React.FC = () => {
     setImglyError(null);
     setMlkitError(null);
     setImglyBusyLayerId(layer.id);
+    const modelAlreadyCached = await isImglyModelCached(imglyModel);
     setImglyProgress({
       progress: null,
       key: 'init',
-      message:
-        lang === 'bn'
-          ? 'AI কাজ করছে… প্রথমবার মডেল ডাউনলোডে কয়েক মিনিট লাগতে পারে।'
-          : 'AI is working… First-time model download may take a few minutes.',
+      message: modelAlreadyCached
+        ? lang === 'bn'
+          ? 'সেভ করা AI চালু হচ্ছে…'
+          : 'Starting saved AI…'
+        : lang === 'bn'
+          ? 'প্রথমবার মডেল ডাউনলোড হচ্ছে (শুধু একবারই)…'
+          : 'Downloading AI model once (saved permanently)…',
     });
     setEraserBrushArmed(false);
     try {
       const result = await runImglyBackgroundRemoval(layer.src, imglyModel, (p) => {
         setImglyProgress(p);
       });
+      void getImglyCacheSummary(true).then(setImglyCache);
       await new Promise<void>((resolve) => {
         let settled = false;
         const done = () => {
@@ -1402,19 +1377,35 @@ export const PhotoStudioPage: React.FC = () => {
                 ] as const
               ).map((m) => {
                 const active = imglyModel === m.id;
+                const saved = Boolean(imglyCache.cachedModels[m.id]);
+                const mb = imglyCache.modelSizesMb[m.id] || IMGLY_MODEL_APPROX_MB[m.id];
                 return (
                   <button
                     key={m.id}
                     type="button"
                     disabled={isAnyBusy}
-                    onClick={() => setImglyModel(m.id)}
-                    className={`h-7 rounded-md text-[10.5px] font-semibold transition-all cursor-pointer disabled:opacity-50 ${
+                    onClick={() => {
+                      setImglyModel(m.id);
+                      saveImglyModel(m.id);
+                    }}
+                    className={`py-1 rounded-md text-[10.5px] font-semibold transition-all cursor-pointer disabled:opacity-50 flex flex-col items-center justify-center leading-tight ${
                       active
                         ? 'bg-[#166241] text-white shadow-sm'
                         : 'text-[var(--st-text-muted)] hover:text-[var(--st-text)]'
                     }`}
                   >
-                    {lang === 'bn' ? m.bn : m.en}
+                    <span>{lang === 'bn' ? m.bn : m.en}</span>
+                    <span
+                      className={`text-[8.5px] font-medium ${
+                        active
+                          ? 'text-emerald-100'
+                          : saved
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : 'opacity-70'
+                      }`}
+                    >
+                      {saved ? (lang === 'bn' ? '✓ সেভ' : '✓ Saved') : `~${mb}MB`}
+                    </span>
                   </button>
                 );
               })}
@@ -1613,158 +1604,14 @@ export const PhotoStudioPage: React.FC = () => {
     );
   };
 
-  const renderShapeColorControls = (layer: ShapeLayer) => {
-    const fillHex = toSafeHexColor(layer.fillColor, '#166241');
-    const strokeHex = toSafeHexColor(layer.strokeColor, '#C8A355');
-    const isTransparentFill = layer.fillColor === 'transparent';
-
-    return (
-      <div className="p-2.5 rounded-xl bg-[var(--st-elev)] border border-[var(--st-border)] space-y-3">
-        <div className="flex items-center justify-between">
-          <span className="text-[11.5px] font-semibold text-[var(--st-text)] flex items-center gap-1.5">
-            <Palette className="w-3.5 h-3.5 text-[#C8A355]" />
-            {lang === 'bn' ? 'শেপের রঙ ও স্টাইল' : 'Shape Color & Style'}
-          </span>
-          {!isTransparentFill && (
-            <button
-              type="button"
-              onClick={() => updateLayer<ShapeLayer>(layer.id, { fillColor: 'transparent' }, true)}
-              className="text-[10px] font-medium text-[var(--st-text-muted)] hover:text-[#C8A355] cursor-pointer"
-            >
-              {lang === 'bn' ? 'ভিতর স্বচ্ছ' : 'No Fill'}
-            </button>
-          )}
-        </div>
-
-        {/* Fill swatches */}
-        <div className="space-y-1.5">
-          <div className="flex items-center justify-between text-[10px] text-[var(--st-text-muted)]">
-            <span>{lang === 'bn' ? 'ভিতরের রঙ (Fill)' : 'Fill Color'}</span>
-            <span className="font-mono uppercase">
-              {isTransparentFill ? (lang === 'bn' ? 'স্বচ্ছ' : 'NONE') : fillHex}
-            </span>
-          </div>
-          <div className="grid grid-cols-6 gap-1.5">
-            {QUICK_COLOR_SWATCHES.map((sw) => {
-              const active =
-                !isTransparentFill && fillHex.toLowerCase() === sw.hex.toLowerCase();
-              return (
-                <button
-                  key={sw.hex}
-                  type="button"
-                  title={sw.name}
-                  onClick={() => updateLayer<ShapeLayer>(layer.id, { fillColor: sw.hex }, true)}
-                  style={{ backgroundColor: sw.hex }}
-                  className={`h-7 rounded-md border cursor-pointer transition-transform active:scale-95 ${
-                    active
-                      ? 'border-[#C8A355] ring-2 ring-[#C8A355]/75'
-                      : 'border-white/25'
-                  }`}
-                />
-              );
-            })}
-          </div>
-        </div>
-
-        {/* Custom Fill & Stroke Pickers */}
-        <div className="grid grid-cols-2 gap-2">
-          <label className="flex items-center justify-between bg-[var(--st-surface)] border border-[var(--st-border)] px-2.5 py-1.5 rounded-lg cursor-pointer">
-            <span className="text-[10.5px] text-[var(--st-text-soft)]">
-              {lang === 'bn' ? 'কাস্টম ফিল' : 'Fill Picker'}
-            </span>
-            <input
-              type="color"
-              value={fillHex}
-              onChange={(e) =>
-                updateLayer<ShapeLayer>(layer.id, { fillColor: e.target.value })
-              }
-              className="w-6 h-5 bg-transparent cursor-pointer border-0 p-0"
-            />
-          </label>
-          <label className="flex items-center justify-between bg-[var(--st-surface)] border border-[var(--st-border)] px-2.5 py-1.5 rounded-lg cursor-pointer">
-            <span className="text-[10.5px] text-[var(--st-text-soft)]">
-              {lang === 'bn' ? 'বর্ডার রঙ' : 'Stroke'}
-            </span>
-            <input
-              type="color"
-              value={strokeHex}
-              onChange={(e) =>
-                updateLayer<ShapeLayer>(layer.id, {
-                  strokeColor: e.target.value,
-                  strokeWidth: layer.strokeWidth > 0 ? layer.strokeWidth : 2,
-                })
-              }
-              className="w-6 h-5 bg-transparent cursor-pointer border-0 p-0"
-            />
-          </label>
-        </div>
-
-        {/* Quick Stroke swatches */}
-        <div className="grid grid-cols-6 gap-1.5">
-          {QUICK_COLOR_SWATCHES.slice(0, 6).map((sw) => {
-            const active = strokeHex.toLowerCase() === sw.hex.toLowerCase();
-            return (
-              <button
-                key={`st-${sw.hex}`}
-                type="button"
-                title={`Stroke ${sw.name}`}
-                onClick={() =>
-                  updateLayer<ShapeLayer>(
-                    layer.id,
-                    {
-                      strokeColor: sw.hex,
-                      strokeWidth: layer.strokeWidth > 0 ? layer.strokeWidth : 2,
-                    },
-                    true,
-                  )
-                }
-                style={{ backgroundColor: sw.hex }}
-                className={`h-5 rounded-md border cursor-pointer ${
-                  active ? 'border-[#C8A355] ring-2 ring-[#C8A355]/75' : 'border-white/25'
-                }`}
-              />
-            );
-          })}
-        </div>
-
-        <StudioSlider
-          label={lang === 'bn' ? 'বর্ডার পুরুত্ব' : 'Stroke Width'}
-          value={layer.strokeWidth}
-          min={0}
-          max={20}
-          suffix="px"
-          onChange={(v) => updateLayer<ShapeLayer>(layer.id, { strokeWidth: v })}
-        />
-        <StudioSlider
-          label={lang === 'bn' ? 'কর্নার রাউন্ড' : 'Corner Radius'}
-          value={layer.cornerRadius}
-          min={0}
-          max={120}
-          suffix="px"
-          onChange={(v) => updateLayer<ShapeLayer>(layer.id, { cornerRadius: v })}
-        />
-        <button
-          type="button"
-          onClick={() =>
-            updateLayer<ShapeLayer>(layer.id, { shadowEnabled: !layer.shadowEnabled }, true)
-          }
-          className={`w-full h-8 rounded-lg text-[10.5px] font-medium border cursor-pointer transition-colors ${
-            layer.shadowEnabled
-              ? 'bg-[#166241]/20 border-[#166241] text-emerald-400'
-              : 'bg-[var(--st-surface)] border-[var(--st-border)] text-[var(--st-text-muted)]'
-          }`}
-        >
-          {lang === 'bn'
-            ? layer.shadowEnabled
-              ? 'ড্রপ শ্যাডো চালু ✓'
-              : 'ড্রপ শ্যাডো যোগ করুন'
-            : layer.shadowEnabled
-              ? 'Drop Shadow On ✓'
-              : 'Add Drop Shadow'}
-        </button>
-      </div>
-    );
-  };
+  const renderShapeColorControls = (layer: ShapeLayer) => (
+    <StudioShapeColorPanel
+      layer={layer}
+      lang={lang}
+      onUpdate={(patch, pushUndo) => updateLayer<ShapeLayer>(layer.id, patch, pushUndo)}
+      SliderComponent={StudioSlider}
+    />
+  );
 
   const renderLogoColorControls = (layer: LogoLayer) => {
     const safeTintHex = toSafeHexColor(layer.tintColor, '#C8A355');
@@ -3563,6 +3410,14 @@ export const PhotoStudioPage: React.FC = () => {
             {/* ==================== TEMPLATES & BACKGROUND ==================== */}
             {activeTab === 'templates' && (
               <div className="space-y-4">
+                <button
+                  type="button"
+                  onClick={() => setShowCustomTemplates(true)}
+                  className="w-full h-9 rounded-lg bg-[#C8A355]/15 hover:bg-[#C8A355]/25 border border-[#C8A355]/45 text-[11.5px] font-bold text-[#9A6B1F] dark:text-[#E8C27A] inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Share2 className="w-3.5 h-3.5" />
+                  <span>{lang === 'bn' ? 'টিম টেমপ্লেট সেভ / শেয়ার করুন' : 'Save & Share Team Templates'}</span>
+                </button>
                 <div className="flex items-center gap-2">
                   <div className="relative flex-1 min-w-0">
                     <Search className="w-3.5 h-3.5 text-[var(--st-text-muted)] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -4420,9 +4275,16 @@ export const PhotoStudioPage: React.FC = () => {
                       <SectionLabel>{lang === 'bn' ? 'ফন্ট' : 'Font Family'}</SectionLabel>
                       <select
                         value={selectedLayer.fontId}
-                        onChange={(e) =>
-                          updateLayer<TextLayer>(selectedLayer.id, { fontId: e.target.value }, true)
-                        }
+                        onChange={(e) => {
+                          const nextFontId = e.target.value;
+                          updateLayer<TextLayer>(selectedLayer.id, { fontId: nextFontId }, true);
+                          const family = getFontById(nextFontId)?.family;
+                          if (family) {
+                            void ensureGoogleFontLoaded(family, () =>
+                              setFontsVersion((v) => v + 1),
+                            );
+                          }
+                        }}
                         className="w-full h-9 px-2.5 rounded-lg bg-[var(--st-elev)] border border-[var(--st-border-strong)] text-xs text-[var(--st-text)]"
                       >
                         {customFonts.length > 0 && (
@@ -5577,133 +5439,20 @@ export const PhotoStudioPage: React.FC = () => {
 
             {/* ==================== ARRANGE / POSITION / SHAPE ==================== */}
             {activeTab === 'position' && (
-              <div className="space-y-4">
-                {selectedLayer?.type === 'logo' && renderLogoColorControls(selectedLayer)}
-                {selectedLayer?.type === 'shape' && renderShapeColorControls(selectedLayer)}
-                <div className="flex items-center justify-between">
-                  <span className="text-[11px] font-medium text-[var(--st-text-muted)]">
-                    {lang === 'bn' ? 'নাজ স্টেপ' : 'Nudge Step'}
-                  </span>
-                  <div className="flex gap-1">
-                    {([1, 5, 15] as const).map((s) => (
-                      <button
-                        key={s}
-                        type="button"
-                        onClick={() => setNudgeStepPx(s)}
-                        className={`px-2.5 py-1 rounded-md text-[10.5px] font-medium tabular-nums cursor-pointer ${
-                          nudgeStepPx === s
-                            ? 'bg-[#C8A355] text-[#141619]'
-                            : 'bg-[var(--st-elev)] text-[var(--st-text-muted)]'
-                        }`}
-                      >
-                        {s}px
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                {/* Precision D-Pad */}
-                <div className="grid grid-cols-3 gap-1.5 max-w-[186px] mx-auto">
-                  <div />
-                  <button
-                    type="button"
-                    onClick={() => handleNudge(0, -nudgeStepPx)}
-                    className="h-10 rounded-lg bg-[var(--st-elev)] hover:bg-[var(--st-elev-hover)] border border-[var(--st-border)] flex items-center justify-center cursor-pointer"
-                  >
-                    <ArrowUp className="w-4 h-4" />
-                  </button>
-                  <div />
-                  <button
-                    type="button"
-                    onClick={() => handleNudge(-nudgeStepPx, 0)}
-                    className="h-10 rounded-lg bg-[var(--st-elev)] hover:bg-[var(--st-elev-hover)] border border-[var(--st-border)] flex items-center justify-center cursor-pointer"
-                  >
-                    <ArrowLeft className="w-4 h-4" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleAlign('cx')}
-                    className="h-10 rounded-lg bg-[var(--st-emerald-soft)] border border-[#166241]/60 text-emerald-200 text-[10px] font-semibold cursor-pointer"
-                  >
-                    MID
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleNudge(nudgeStepPx, 0)}
-                    className="h-10 rounded-lg bg-[var(--st-elev)] hover:bg-[var(--st-elev-hover)] border border-[var(--st-border)] flex items-center justify-center cursor-pointer"
-                  >
-                    <ArrowRight className="w-4 h-4" />
-                  </button>
-                  <div />
-                  <button
-                    type="button"
-                    onClick={() => handleNudge(0, nudgeStepPx)}
-                    className="h-10 rounded-lg bg-[var(--st-elev)] hover:bg-[var(--st-elev-hover)] border border-[var(--st-border)] flex items-center justify-center cursor-pointer"
-                  >
-                    <ArrowDown className="w-4 h-4" />
-                  </button>
-                  <div />
-                </div>
-
-                {selectedLayer && (
-                  <>
-                    <div className="grid grid-cols-6 gap-1">
-                      <button type="button" onClick={() => handleAlign('left')} title="Left" className="h-8 rounded-lg bg-[var(--st-elev)] hover:bg-[var(--st-elev-hover)] flex items-center justify-center cursor-pointer"><AlignLeft className="w-3.5 h-3.5" /></button>
-                      <button type="button" onClick={() => handleAlign('cx')} title="Center X" className="h-8 rounded-lg bg-[var(--st-elev)] hover:bg-[var(--st-elev-hover)] flex items-center justify-center cursor-pointer"><AlignCenterHorizontal className="w-3.5 h-3.5" /></button>
-                      <button type="button" onClick={() => handleAlign('right')} title="Right" className="h-8 rounded-lg bg-[var(--st-elev)] hover:bg-[var(--st-elev-hover)] flex items-center justify-center cursor-pointer"><AlignRight className="w-3.5 h-3.5" /></button>
-                      <button type="button" onClick={() => handleAlign('top')} title="Top" className="h-8 rounded-lg bg-[var(--st-elev)] hover:bg-[var(--st-elev-hover)] text-[10px] font-semibold cursor-pointer">T</button>
-                      <button type="button" onClick={() => handleAlign('cy')} title="Middle Y" className="h-8 rounded-lg bg-[var(--st-elev)] hover:bg-[var(--st-elev-hover)] flex items-center justify-center cursor-pointer"><AlignCenterVertical className="w-3.5 h-3.5" /></button>
-                      <button type="button" onClick={() => handleAlign('bottom')} title="Bottom" className="h-8 rounded-lg bg-[var(--st-elev)] hover:bg-[var(--st-elev-hover)] text-[10px] font-semibold cursor-pointer">B</button>
-                    </div>
-
-                    <div className="space-y-3 pt-2 border-t border-[var(--st-border)]">
-                      <StudioSlider
-                        label={lang === 'bn' ? 'সাইজ (Scale)' : 'Scale'}
-                        value={Math.round(selectedLayer.scale * 100)}
-                        min={20}
-                        max={280}
-                        suffix="%"
-                        onChange={(v) => updateLayer(selectedLayer.id, { scale: v / 100 })}
-                      />
-                      <StudioSlider
-                        label={lang === 'bn' ? 'ঘোরান (Rotate)' : 'Rotate'}
-                        value={selectedLayer.rotation}
-                        min={-180}
-                        max={180}
-                        suffix="°"
-                        onChange={(v) => updateLayer(selectedLayer.id, { rotation: v })}
-                      />
-                      <StudioSlider
-                        label={lang === 'bn' ? 'অপাসিটি' : 'Opacity'}
-                        value={Math.round(selectedLayer.opacity * 100)}
-                        min={10}
-                        max={100}
-                        suffix="%"
-                        onChange={(v) => updateLayer(selectedLayer.id, { opacity: v / 100 })}
-                      />
-                    </div>
-
-                    <div className="grid grid-cols-2 gap-2 pt-2">
-                      <button
-                        type="button"
-                        onClick={handleDuplicateSelected}
-                        className="h-9 rounded-lg bg-[var(--st-elev)] hover:bg-[var(--st-elev-hover)] border border-[var(--st-border)] font-medium flex items-center justify-center gap-1.5 cursor-pointer"
-                      >
-                        <Copy className="w-3.5 h-3.5" />
-                        <span>{lang === 'bn' ? 'কপি' : 'Duplicate'}</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteLayer(selectedLayer.id)}
-                        className="h-9 rounded-lg bg-[#B84242]/18 hover:bg-[#B84242]/30 border border-[#B84242]/40 text-[var(--st-danger)] font-medium flex items-center justify-center gap-1.5 cursor-pointer"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                        <span>{lang === 'bn' ? 'মুছুন' : 'Delete'}</span>
-                      </button>
-                    </div>
-                  </>
-                )}
-              </div>
+              <StudioPositionPanel
+                lang={lang}
+                selectedLayer={selectedLayer}
+                nudgeStepPx={nudgeStepPx}
+                onNudgeStepChange={setNudgeStepPx}
+                onNudge={handleNudge}
+                onAlign={handleAlign}
+                onUpdateLayer={updateLayer}
+                onDuplicateSelected={handleDuplicateSelected}
+                onDeleteLayer={handleDeleteLayer}
+                renderLogoColorControls={renderLogoColorControls}
+                renderShapeColorControls={renderShapeColorControls}
+                SliderComponent={StudioSlider}
+              />
             )}
 
             {/* ==================== LAYERS STACK ==================== */}
@@ -5791,6 +5540,14 @@ export const PhotoStudioPage: React.FC = () => {
                 >
                   <FolderOpen className="w-5 h-5 text-[var(--st-text-muted)]" />
                   <span className="truncate max-w-full">{lang === 'bn' ? 'প্রজেক্ট' : 'projects'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowCustomTemplates(true)}
+                  className="shrink-0 w-[64px] h-[54px] rounded-xl bg-[#C8A355]/12 hover:bg-[#C8A355]/20 border border-[#C8A355]/40 flex flex-col items-center justify-center gap-1 text-[9.5px] font-semibold text-[#9A6B1F] dark:text-[#E8C27A] cursor-pointer"
+                >
+                  <Share2 className="w-5 h-5" />
+                  <span className="truncate max-w-full">{lang === 'bn' ? 'টিম' : 'team'}</span>
                 </button>
                 <button
                   type="button"
@@ -6400,6 +6157,20 @@ export const PhotoStudioPage: React.FC = () => {
         productSizesMap={settings?.company?.product_sizes}
         onClose={() => setProductPickerOpen(false)}
         onSelect={handleInsertProduct}
+      />
+      {/* ==================== SHAREABLE TEAM TEMPLATES MODAL ==================== */}
+      <CustomTemplatesPanel
+        open={showCustomTemplates}
+        onClose={() => setShowCustomTemplates(false)}
+        lang={lang}
+        currentDoc={doc}
+        authorName={settings?.company?.name || 'SheVeils Team'}
+        onApplyTemplate={(nextDoc, tplName) => {
+          setDoc(JSON.parse(JSON.stringify(nextDoc)) as StudioDocument);
+          setProjectTitle(tplName);
+          showToast(lang === 'bn' ? `"${tplName}" প্রয়োগ হয়েছে ✓` : `Applied "${tplName}" ✓`);
+        }}
+        showToast={showToast}
       />
     </div>
   );

@@ -1,3 +1,5 @@
+import { loadCoreStudioFontsOnce } from './studioFonts';
+
 export type StudioFormatId =
   | 'ig_post'
   | 'ig_portrait'
@@ -79,28 +81,8 @@ export function getAllStudioFonts(): StudioFontOption[] {
   return [...Array.from(customFontRegistry.values()), ...STUDIO_FONTS];
 }
 
-let fontsRequested = false;
-
 export function loadStudioFontsOnce(onLoaded?: () => void): void {
-  if (typeof document === 'undefined') return;
-  if (!fontsRequested) {
-    fontsRequested = true;
-    const link = document.createElement('link');
-    link.rel = 'stylesheet';
-    link.id = 'sheveils-studio-fonts';
-    link.href =
-      'https://fonts.googleapis.com/css2?family=Anek+Bangla:wght@600;700;800&family=Atma:wght@600;700&family=Baloo+Da+2:wght@600;700;800&family=Bebas+Neue&family=Cinzel:wght@600;700;800&family=Cormorant+Garamond:ital,wght@0,600;0,700;1,600&family=Galada&family=Hind+Siliguri:wght@500;600;700&family=Mina:wght@400;700&family=Noto+Serif+Bengali:wght@600;700;800&family=Oswald:wght@500;600;700&family=Pacifico&family=Playfair+Display:ital,wght@0,600;0,700;0,800;1,600&family=Plus+Jakarta+Sans:wght@500;700;800&family=Tiro+Bangla:ital@0;1&display=swap';
-    link.onload = () => {
-      if (document.fonts && typeof document.fonts.ready?.then === 'function') {
-        void document.fonts.ready.then(() => onLoaded?.());
-      } else {
-        onLoaded?.();
-      }
-    };
-    document.head.appendChild(link);
-  } else if (onLoaded && document.fonts && typeof document.fonts.ready?.then === 'function') {
-    void document.fonts.ready.then(() => onLoaded());
-  }
+  loadCoreStudioFontsOnce(onLoaded);
 }
 
 export type PriceBadgeVariant =

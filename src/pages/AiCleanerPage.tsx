@@ -36,6 +36,12 @@ import {
   type StripResult,
 } from '@/lib/metadataStripper';
 
+import {
+  computeSafeCanvasSize,
+  createFastThumbnailDataUrl,
+  releaseCanvasMemory,
+} from '@/lib/imageMemory';
+
 interface CleanedItem {
   id: string;
   file: File;
@@ -44,15 +50,6 @@ interface CleanedItem {
   error: string | null;
   result: StripResult | null;
   expanded: boolean;
-}
-
-function readFileAsDataUrl(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result || ''));
-    reader.onerror = () => reject(new Error('Failed to read file'));
-    reader.readAsDataURL(file);
-  });
 }
 
 function getVerdictMeta(verdict: AiVerdictKind, isBn: boolean) {
@@ -123,6 +120,72 @@ export default function AiCleanerPage() {
   const [mode, setMode] = useState<StripMode>('lossless');
   const [items, setItems] = useState<CleanedItem[]>([]);
   const [dragOver, setDragOver] = useState(false);
+  const [batchWatermark, setBatchWatermark] = useState(false);
+  const [watermarkText, setWatermarkText] = useState('SheVeils');
+  const [watermarkStyle, setWatermarkStyle] = useState<'corner' | 'diagonal'>('corner');
+
+  const applyWatermarkToDataUrl = (dataUrl: string, mimeType: string): Promise<string> => {
+    const label = watermarkText.trim() || 'SheVeils';
+    return new Promise((resolve) => {
+      const img = new Image();
+      img.onload = () => {
+        const { width, height } = computeSafeCanvasSize(
+          img.naturalWidth || img.width,
+          img.naturalHeight || img.height,
+          2400,
+        );
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          releaseCanvasMemory(canvas);
+          resolve(dataUrl);
+          return;
+        }
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
+        ctx.drawImage(img, 0, 0, width, height);
+        const minSide = Math.min(canvas.width, canvas.height);
+        ctx.save();
+        if (watermarkStyle === 'diagonal') {
+          const fontSize = Math.max(18, Math.round(minSide * 0.055));
+          ctx.font = `700 ${fontSize}px system-ui, -apple-system, sans-serif`;
+          ctx.fillStyle = 'rgba(255, 255, 255, 0.24)';
+          ctx.strokeStyle = 'rgba(0, 0, 0, 0.12)';
+          ctx.lineWidth = Math.max(1, fontSize * 0.04);
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.translate(canvas.width / 2, canvas.height / 2);
+          ctx.rotate(-Math.PI / 6);
+          const stepX = Math.max(fontSize * 6, 220);
+          const stepY = Math.max(fontSize * 4, 150);
+          for (let y = -canvas.height; y <= canvas.height; y += stepY) {
+            for (let x = -canvas.width; x <= canvas.width; x += stepX) {
+              ctx.strokeText(label, x, y);
+              ctx.fillText(label, x, y);
+            }
+          }
+        } else {
+          const fontSize = Math.max(16, Math.round(minSide * 0.04));
+          const pad = Math.round(minSide * 0.035);
+          ctx.font = `700 ${fontSize}px system-ui, -apple-system, sans-serif`;
+          ctx.textAlign = 'right';
+          ctx.textBaseline = 'bottom';
+          ctx.shadowColor = 'rgba(0, 0, 0, 0.45)';
+          ctx.shadowBlur = Math.max(4, Math.round(fontSize * 0.25));
+          ctx.fillStyle = 'rgba(255, 255, 255, 0.88)';
+          ctx.fillText(label, canvas.width - pad, canvas.height - pad);
+        }
+        ctx.restore();
+        const encoded = canvas.toDataURL(mimeType || 'image/jpeg', 0.94);
+        releaseCanvasMemory(canvas);
+        resolve(encoded);
+      };
+      img.onerror = () => resolve(dataUrl);
+      img.src = dataUrl;
+    });
+  };
 
   const processItem = async (id: string, file: File, targetMode: StripMode) => {
     try {
@@ -171,7 +234,7 @@ export default function AiCleanerPage() {
       const id = `clean-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
       let previewUrl = '';
       try {
-        previewUrl = await readFileAsDataUrl(file);
+        previewUrl = await createFastThumbnailDataUrl(file, 240, 0.78);
       } catch {
         previewUrl = '';
       }
@@ -215,25 +278,29 @@ export default function AiCleanerPage() {
   const handleDownloadOne = async (item: CleanedItem) => {
     if (!item.result) return;
     try {
-      const url = await blobToDataUrl(item.result.cleanBlob);
+      let url = await blobToDataUrl(item.result.cleanBlob);
+      if (batchWatermark) {
+        url = await applyWatermarkToDataUrl(url, item.result.mimeType);
+      }
       const ext = item.result.format === 'jpeg' ? 'jpg' : item.result.format;
-      const cleanName = sanitizeCleanFilename(item.file.name, ext);
+      const baseName = sanitizeCleanFilename(item.file.name, ext);
+      const cleanName = batchWatermark ? baseName.replace(/(\.[^.]+)$/, '_wm$1') : baseName;
       const res = await saveOrShareDataUrl({
         dataUrl: url,
         fileName: cleanName,
         mimeType: item.result.mimeType,
-        shareTitle: 'Clean Image',
+        shareTitle: batchWatermark ? 'Watermarked Clean Image' : 'Clean Image',
         preferShare: false,
       });
       triggerHaptic('success');
       showToast(
         res === 'shared'
           ? isBn
-            ? 'ক্লিন ছবি শেয়ারের জন্য প্রস্তুত'
-            : 'Clean image ready'
+            ? 'ছবি শেয়ারের জন্য প্রস্তুত'
+            : 'Image ready'
           : isBn
-            ? 'ক্লিন ছবি সেভ হয়েছে ✓'
-            : 'Clean image saved ✓',
+            ? batchWatermark ? 'ওয়াটারমার্কসহ ক্লিন ছবি সেভ হয়েছে ✓' : 'ক্লিন ছবি সেভ হয়েছে ✓'
+            : batchWatermark ? 'Watermarked clean image saved ✓' : 'Clean image saved ✓',
       );
     } catch (err) {
       showToast((err as Error).message || 'Download failed', { variant: 'error' });
@@ -361,6 +428,61 @@ export default function AiCleanerPage() {
                 ? 'ছবিটি AI কিনা ও ভেতরে কী কী গোপন ডাটা ছিল তা বিস্তারিত দেখিয়ে কোয়ালিটি না কমিয়েই সব ট্যাগ সরিয়ে দেবে।'
                 : 'Inspects AI evidence and all hidden metadata, then strips every tag losslessly without changing pixels.'}
           </p>
+
+          {/* Optional Batch Watermark Stamp */}
+          <div className="pt-2.5 border-t border-[var(--border)] space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[12px] font-bold text-[var(--text)]">
+                {isBn ? 'ব্যাচ ওয়াটারমার্ক (সেভ করার সময়)' : 'Batch Watermark on Export'}
+              </span>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={batchWatermark}
+                onClick={() => setBatchWatermark((v) => !v)}
+                className={`w-10 h-6 rounded-full p-0.5 transition-colors cursor-pointer shrink-0 ${
+                  batchWatermark ? 'bg-[#166241]' : 'bg-[var(--border)]'
+                }`}
+              >
+                <span
+                  className={`block w-5 h-5 rounded-full bg-white shadow-xs transition-transform ${
+                    batchWatermark ? 'translate-x-4' : 'translate-x-0'
+                  }`}
+                />
+              </button>
+            </div>
+            {batchWatermark && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <input
+                  type="text"
+                  value={watermarkText}
+                  onChange={(e) => setWatermarkText(e.target.value)}
+                  placeholder="SheVeils"
+                  className="h-9 px-3 rounded-xl bg-[var(--bg)] border border-[var(--border)] text-xs font-semibold text-[var(--text)] focus:outline-none"
+                />
+                <div className="grid grid-cols-2 gap-1 p-0.5 rounded-xl bg-[var(--bg)] border border-[var(--border)]">
+                  <button
+                    type="button"
+                    onClick={() => setWatermarkStyle('corner')}
+                    className={`rounded-lg text-[11px] font-bold cursor-pointer ${
+                      watermarkStyle === 'corner' ? 'bg-[#166241] text-white' : 'text-[var(--text-muted)]'
+                    }`}
+                  >
+                    {isBn ? 'কর্নার' : 'Corner'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setWatermarkStyle('diagonal')}
+                    className={`rounded-lg text-[11px] font-bold cursor-pointer ${
+                      watermarkStyle === 'diagonal' ? 'bg-[#166241] text-white' : 'text-[var(--text-muted)]'
+                    }`}
+                  >
+                    {isBn ? 'ডায়াগোনাল' : 'Diagonal'}
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
         </section>
 
         {/* Big Inviting Upload / Drop Zone */}

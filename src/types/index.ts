@@ -197,11 +197,16 @@ export interface OrderEvent {
   created_at: string;
 }
 
+export type SavedMessageCategory = 'order' | 'courier' | 'offer' | 'greeting';
+
 export interface SavedMessage {
   id: string;
   title: string;
   body: string;
   sort: number;
+  category?: SavedMessageCategory | null;
+  is_pinned?: boolean;
+  updated_at?: string;
 }
 
 export interface QuoteTemplateConfig {

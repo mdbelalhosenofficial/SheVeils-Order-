@@ -57,6 +57,8 @@ import {
   sendTeamMessageNotification,
   syncScheduledShiftAlerts,
 } from '@/lib/dutyNotification';
+import { preloadAllRouteModules } from '@/App';
+import { startStaffDeviceTracking, stopStaffDeviceTracking } from '@/lib/deviceTracker';
 import { SyncStatusModal } from './SyncStatusModal';
 import { NotificationPermissionPrompt } from './NotificationPermissionPrompt';
 
@@ -102,6 +104,35 @@ const LayoutWorkers: React.FC<{
     onUnreadChange(unreadCounts.total || 0);
   }, [onUnreadChange, unreadCounts.total]);
 
+  // Track active staff device in Realtime Presence (+ persistent DB heartbeat when migration 022 is applied)
+  useEffect(() => {
+    if (!user?.id) {
+      stopStaffDeviceTracking();
+      return;
+    }
+    startStaffDeviceTracking({
+      userId: user.id,
+      staffName: staff?.name || '',
+    });
+    return () => {
+      stopStaffDeviceTracking();
+    };
+  }, [staff?.name, user?.id]);
+
+  // Warm core tab modules during idle time so tab switches feel native-instant
+  useEffect(() => {
+    const win = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (win.requestIdleCallback) {
+      const id = win.requestIdleCallback(() => preloadAllRouteModules(), { timeout: 2500 });
+      return () => win.cancelIdleCallback?.(id);
+    }
+    const timer = window.setTimeout(() => preloadAllRouteModules(), 1200);
+    return () => window.clearTimeout(timer);
+  }, []);
+
   // Global realtime listener so complaints & suggestions notify ONLY Belal immediately
   useEffect(() => {
     const uid = user?.id || '';
@@ -146,7 +177,15 @@ const LayoutWorkers: React.FC<{
     };
   }, [isBelal, lang, showToast, user?.id]);
 
+  const langRef = useRef(lang);
+  langRef.current = lang;
+  const lastUpdateCheckAtRef = useRef(0);
+
   useEffect(() => {
+    if (!native) {
+      onUpdateFound(null);
+      return;
+    }
     let mounted = true;
     const win = window as Window & {
       requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
@@ -157,11 +196,18 @@ const LayoutWorkers: React.FC<{
     let updateTimer: number | null = null;
 
     const runUpdateCheck = () => {
+      const now = Date.now();
+      if (now - lastUpdateCheckAtRef.current < 60_000) return;
+      lastUpdateCheckAtRef.current = now;
       checkForAppUpdateSmart(false).then((info) => {
         if (!mounted || !info) return;
         onUpdateFound(info.hasUpdate ? info : null);
         if (info.hasUpdate) {
-          void sendAppUpdateSystemNotification(info.latestVersion, info.releaseNotes || '', lang);
+          void sendAppUpdateSystemNotification(
+            info.latestVersion,
+            info.releaseNotes || '',
+            langRef.current,
+          );
         }
       });
     };
@@ -187,7 +233,7 @@ const LayoutWorkers: React.FC<{
       }
       if (updateTimer !== null) window.clearTimeout(updateTimer);
     };
-  }, [lang, native, onUpdateFound]);
+  }, [native, onUpdateFound]);
 
   useEffect(() => {
     const currentMember =
@@ -349,7 +395,14 @@ export const Layout: React.FC = () => {
   const [availableUpdate, setAvailableUpdate] = useState<AppUpdateInfo | null>(null);
   const [updateBannerDismissedVersion, setUpdateBannerDismissedVersion] = useState<string>(() => {
     try {
-      return sessionStorage.getItem('sheveils_update_banner_dismissed_ver') || '';
+      const raw = localStorage.getItem('sheveils_update_banner_dismissed_v2');
+      if (raw) {
+        const parsed = JSON.parse(raw) as { version?: string; at?: number };
+        if (parsed.version && Date.now() - (Number(parsed.at) || 0) < 24 * 60 * 60 * 1000) {
+          return parsed.version;
+        }
+      }
+      return '';
     } catch {
       return '';
     }
@@ -391,7 +444,10 @@ export const Layout: React.FC = () => {
     if (!availableUpdate) return;
     setUpdateBannerDismissedVersion(availableUpdate.latestVersion);
     try {
-      sessionStorage.setItem('sheveils_update_banner_dismissed_ver', availableUpdate.latestVersion);
+      localStorage.setItem(
+        'sheveils_update_banner_dismissed_v2',
+        JSON.stringify({ version: availableUpdate.latestVersion, at: Date.now() }),
+      );
     } catch {
       // ignore
     }

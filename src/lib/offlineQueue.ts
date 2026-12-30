@@ -7,9 +7,11 @@ import type {
   OrderStatus,
   PendingOrderPayload,
   PositionPresetId,
+  SavedMessageCategory,
   StaffPermissions,
 } from '@/types';
 import { toLegacyStatusFallback } from './orderStatus';
+import { remapLocalMessageMeta, removeLocalMessageMeta } from './savedMessagesMeta';
 import { supabase } from './supabase';
 
 const QUEUE_KEY = 'sheveils_pending_orders_v1';
@@ -70,6 +72,8 @@ export type PendingAppAction =
       title: string;
       body: string;
       sort: number;
+      category?: SavedMessageCategory;
+      is_pinned?: boolean;
       createdAt: string;
       _failed?: boolean;
       _error?: string;
@@ -80,6 +84,8 @@ export type PendingAppAction =
       messageId: string;
       title: string;
       body: string;
+      category?: SavedMessageCategory;
+      is_pinned?: boolean;
       createdAt: string;
       _failed?: boolean;
       _error?: string;
@@ -263,7 +269,15 @@ export async function enqueuePendingAppAction(
     if (createHit && createHit.type === 'saved_message_create') {
       const next = current.map((a) =>
         a.id === createHit.id
-          ? { ...a, title: action.title, body: action.body, _failed: false, _error: undefined }
+          ? {
+              ...a,
+              title: action.title,
+              body: action.body,
+              ...(action.category !== undefined ? { category: action.category } : {}),
+              ...(action.is_pinned !== undefined ? { is_pinned: action.is_pinned } : {}),
+              _failed: false,
+              _error: undefined,
+            }
           : a,
       );
       await set(APP_ACTIONS_QUEUE_KEY, next);
@@ -846,25 +860,59 @@ export async function flushPendingAppActions(): Promise<{
   for (const action of actions) {
     try {
       if (action.type === 'saved_message_create') {
-        const { data, error } = await supabase
+        const basePayload = {
+          title: action.title,
+          body: action.body,
+          sort: action.sort,
+        };
+        const withMetaPayload = {
+          ...basePayload,
+          ...(action.category ? { category: action.category } : {}),
+          ...(typeof action.is_pinned === 'boolean' ? { is_pinned: action.is_pinned } : {}),
+        };
+        let res = await supabase
           .from('saved_messages')
-          .insert({
-            title: action.title,
-            body: action.body,
-            sort: action.sort,
-          })
+          .insert(withMetaPayload)
           .select('id')
           .single();
-        if (error) throw error;
-        if (data?.id) tempToRealMsgId.set(action.tempId, String(data.id));
+        if (
+          res.error &&
+          (res.error.code === '42703' ||
+            /category|is_pinned|Could not find/i.test(String(res.error.message || '')))
+        ) {
+          res = await supabase.from('saved_messages').insert(basePayload).select('id').single();
+        }
+        if (res.error) throw res.error;
+        if (res.data?.id) {
+          const realId = String(res.data.id);
+          tempToRealMsgId.set(action.tempId, realId);
+          remapLocalMessageMeta(action.tempId, realId);
+        }
         touchedDomains.add('messages');
       } else if (action.type === 'saved_message_update') {
         const targetId = tempToRealMsgId.get(action.messageId) || action.messageId;
         if (!targetId.startsWith('temp-')) {
-          const { error } = await supabase
+          const basePatch = { title: action.title, body: action.body };
+          const withMetaPatch = {
+            ...basePatch,
+            ...(action.category !== undefined ? { category: action.category } : {}),
+            ...(typeof action.is_pinned === 'boolean' ? { is_pinned: action.is_pinned } : {}),
+          };
+          let { error } = await supabase
             .from('saved_messages')
-            .update({ title: action.title, body: action.body })
+            .update(withMetaPatch)
             .eq('id', targetId);
+          if (
+            error &&
+            (error.code === '42703' ||
+              /category|is_pinned|Could not find/i.test(String(error.message || '')))
+          ) {
+            const retry = await supabase
+              .from('saved_messages')
+              .update(basePatch)
+              .eq('id', targetId);
+            error = retry.error;
+          }
           if (error) throw error;
           touchedDomains.add('messages');
         }
@@ -873,6 +921,7 @@ export async function flushPendingAppActions(): Promise<{
         if (!targetId.startsWith('temp-')) {
           const { error } = await supabase.from('saved_messages').delete().eq('id', targetId);
           if (error) throw error;
+          removeLocalMessageMeta(targetId);
           touchedDomains.add('messages');
         }
       } else if (action.type === 'saved_message_reorder') {

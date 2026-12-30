@@ -1,4 +1,4 @@
-import { useEffect, useCallback, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useCallback, useMemo, useRef, useState } from 'react';
 import {
   useInfiniteQuery,
   useMutation,
@@ -33,9 +33,7 @@ import {
   flushPendingActions,
   flushPendingAppActions,
   flushPendingOrders,
-  getPendingActions,
   getPendingAppActions,
-  getPendingOrders,
   patchPendingOrder,
   pendingPayloadToOptimisticOrder,
   removePendingOrder,
@@ -74,6 +72,10 @@ import {
 } from '@/lib/queryClient';
 import { writeLocalDutySchedule } from '@/lib/duty';
 import { resolveCurrentPermissions, writeLocalStaffProfile } from '@/lib/permissions';
+import {
+  applyLocalMetaToMessages,
+  sortSavedMessages,
+} from '@/lib/savedMessagesMeta';
 import type {
   AppSettings,
   CustomerLookupResult,
@@ -100,87 +102,41 @@ import type {
 // Sync & Offline Queue Store (Zero-Loop Snapshot)
 // ============================================================================
 
-export type SyncStateKind = 'synced' | 'syncing' | 'offline' | 'error';
+import {
+  getSyncSnapshot,
+  getSyncStateKind,
+  refreshPendingQueueStats,
+  updateSyncSnapshot,
+  useSyncStore,
+  type SyncStateKind,
+  type SyncStoreSnapshot,
+} from './appData/syncStore';
+import {
+  DHAKA_OFFSET_MS,
+  filterOrdersLocally,
+  getDateRangeIso,
+  getDhakaTodayRange,
+  getStableTodayEndIso,
+  type DateFilterKind,
+  type OrdersAuthScope,
+  type OrdersQueryParams,
+} from './appData/dateUtils';
 
-interface SyncStoreSnapshot {
-  online: boolean;
-  realtimeConnected: boolean;
-  syncing: boolean;
-  pendingOrders: PendingOrderPayload[];
-  pendingActions: PendingOrderAction[];
-  pendingAppActions: PendingAppAction[];
-  pendingOrdersCount: number;
-  pendingActionsCount: number;
-  pendingAppActionsCount: number;
-  pendingCount: number;
-  failedCount: number;
-  lastSyncedAt: string | null;
-  lastError: string | null;
-}
-
-let syncSnapshot: SyncStoreSnapshot = {
-  online: typeof navigator !== 'undefined' ? navigator.onLine : true,
-  realtimeConnected: false,
-  syncing: false,
-  pendingOrders: [],
-  pendingActions: [],
-  pendingAppActions: [],
-  pendingOrdersCount: 0,
-  pendingActionsCount: 0,
-  pendingAppActionsCount: 0,
-  pendingCount: 0,
-  failedCount: 0,
-  lastSyncedAt: null,
-  lastError: null,
+export {
+  getSyncStateKind,
+  refreshPendingQueueStats,
+  useSyncStore,
+  filterOrdersLocally,
+  getDateRangeIso,
+  getDhakaTodayRange,
+  getStableTodayEndIso,
+  type SyncStateKind,
+  type SyncStoreSnapshot,
+  type DateFilterKind,
+  type OrdersAuthScope,
+  type OrdersQueryParams,
 };
-
-const syncListeners = new Set<() => void>();
-
-function updateSyncSnapshot(patch: Partial<SyncStoreSnapshot>) {
-  syncSnapshot = { ...syncSnapshot, ...patch };
-  syncListeners.forEach((fn) => fn());
-}
-
-export function useSyncStore() {
-  return useSyncExternalStore(
-    (cb) => {
-      syncListeners.add(cb);
-      return () => {
-        syncListeners.delete(cb);
-      };
-    },
-    () => syncSnapshot,
-  );
-}
-
-export function getSyncStateKind(s: SyncStoreSnapshot): SyncStateKind {
-  if (!s.online) return 'offline';
-  if (s.lastError || s.failedCount > 0) return 'error';
-  if (s.syncing || s.pendingCount > 0) return 'syncing';
-  return 'synced';
-}
-
-export async function refreshPendingQueueStats(): Promise<PendingOrderPayload[]> {
-  const [queue, actions, appActions] = await Promise.all([
-    getPendingOrders(),
-    getPendingActions(),
-    getPendingAppActions(),
-  ]);
-  updateSyncSnapshot({
-    pendingOrders: queue,
-    pendingActions: actions,
-    pendingAppActions: appActions,
-    pendingOrdersCount: queue.length,
-    pendingActionsCount: actions.length,
-    pendingAppActionsCount: appActions.length,
-    pendingCount: queue.length + actions.length + appActions.length,
-    failedCount:
-      queue.filter((q) => q._failed).length +
-      actions.filter((a) => a._failed).length +
-      appActions.filter((a) => a._failed).length,
-  });
-  return queue;
-}
+export { DHAKA_OFFSET_MS };
 
 // ============================================================================
 // Row Mapper (Supports BOTH PostgREST `order_items` and RPC `items`)
@@ -539,24 +495,109 @@ async function fetchSettingsQuery(): Promise<AppSettings> {
   }
 }
 
+let supportsSavedMessageMetaColumns = true;
+
+export function getSavedMessageMetaColumnSupport(): boolean {
+  return supportsSavedMessageMetaColumns;
+}
+
+export function setSavedMessageMetaColumnSupport(supported: boolean): void {
+  supportsSavedMessageMetaColumns = supported;
+}
+
+async function mergePendingSavedMessages(serverRows: SavedMessage[]): Promise<SavedMessage[]> {
+  try {
+    const pending = await getPendingAppActions();
+    if (pending.length === 0) return sortSavedMessages(applyLocalMetaToMessages(serverRows));
+
+    const deletedIds = new Set<string>();
+    const updates = new Map<string, Partial<SavedMessage>>();
+    const creates: SavedMessage[] = [];
+    let latestReorder: Map<string, number> | null = null;
+
+    for (const action of pending) {
+      if (action.type === 'saved_message_create') {
+        creates.push({
+          id: action.tempId,
+          title: action.title,
+          body: action.body,
+          sort: action.sort,
+          ...(action.category ? { category: action.category } : {}),
+          ...(typeof action.is_pinned === 'boolean' ? { is_pinned: action.is_pinned } : {}),
+        });
+      } else if (action.type === 'saved_message_update') {
+        updates.set(action.messageId, {
+          title: action.title,
+          body: action.body,
+          ...(action.category !== undefined ? { category: action.category } : {}),
+          ...(typeof action.is_pinned === 'boolean' ? { is_pinned: action.is_pinned } : {}),
+        });
+      } else if (action.type === 'saved_message_delete') {
+        deletedIds.add(action.messageId);
+      } else if (action.type === 'saved_message_reorder') {
+        latestReorder = new Map(action.items.map((it) => [it.id, it.sort]));
+      }
+    }
+
+    const merged = [
+      ...serverRows
+        .filter((r) => !deletedIds.has(r.id))
+        .map((r) => {
+          const patch = updates.get(r.id);
+          return patch ? { ...r, ...patch } : r;
+        }),
+      ...creates.filter((c) => !deletedIds.has(c.id)),
+    ].map((r) => {
+      const sortOverride = latestReorder?.get(r.id);
+      return sortOverride !== undefined ? { ...r, sort: sortOverride } : r;
+    });
+
+    return sortSavedMessages(applyLocalMetaToMessages(merged));
+  } catch {
+    return sortSavedMessages(applyLocalMetaToMessages(serverRows));
+  }
+}
+
 async function fetchSavedMessagesQuery(): Promise<SavedMessage[]> {
   if (!navigator.onLine) {
     const cached = readLocalJson<SavedMessage[]>('messages');
-    if (cached) return cached;
+    if (cached) return mergePendingSavedMessages(cached);
   }
   try {
-    const { data, error } = await supabase
-      .from('saved_messages')
-      .select('id, title, body, sort')
-      .order('sort', { ascending: true })
-      .order('created_at', { ascending: true });
-    if (error) throw error;
-    const rows = (data || []) as SavedMessage[];
-    writeLocalJson('messages', rows);
-    return rows;
+    let rows: SavedMessage[] = [];
+    if (supportsSavedMessageMetaColumns) {
+      const { data, error } = await supabase
+        .from('saved_messages')
+        .select('id, title, body, sort, category, is_pinned, updated_at')
+        .order('is_pinned', { ascending: false })
+        .order('sort', { ascending: true })
+        .order('created_at', { ascending: true });
+      if (!error) {
+        rows = (data || []) as SavedMessage[];
+      } else if (
+        error.code === '42703' ||
+        /category|is_pinned|updated_at|Could not find/i.test(String(error.message || ''))
+      ) {
+        supportsSavedMessageMetaColumns = false;
+      } else {
+        throw error;
+      }
+    }
+    if (!supportsSavedMessageMetaColumns) {
+      const { data, error } = await supabase
+        .from('saved_messages')
+        .select('id, title, body, sort')
+        .order('sort', { ascending: true })
+        .order('created_at', { ascending: true });
+      if (error) throw error;
+      rows = (data || []) as SavedMessage[];
+    }
+    const merged = await mergePendingSavedMessages(rows);
+    writeLocalJson('messages', merged);
+    return merged;
   } catch (err) {
     const cached = readLocalJson<SavedMessage[]>('messages');
-    if (cached && isNetworkError(err)) return cached;
+    if (cached && isNetworkError(err)) return mergePendingSavedMessages(cached);
     throw err;
   }
 }
@@ -826,100 +867,9 @@ export function useOwnerSettings() {
 // Orders Infinite List + Instant Client-Side Filter + Local Snapshot
 // ============================================================================
 
-export type DateFilterKind = 'all' | 'today' | 'week' | 'month';
-
-export interface OrdersQueryParams {
-  search: string;
-  dateFilter: DateFilterKind;
-  statusFilter: OrderStatus | 'all';
-  sourceFilter: OrderSource | 'all';
-  staffFilter?: string | 'all';
-}
-
-export interface OrdersAuthScope {
-  userId?: string | null;
-  isOwner: boolean;
-}
-
-const DHAKA_OFFSET_MS = 6 * 60 * 60 * 1000;
-
-export function getDhakaTodayRange(nowMs = Date.now()): {
-  dateKey: string;
-  startIso: string;
-  endIso: string;
-  startMs: number;
-  endMs: number;
-} {
-  const dhaka = new Date(nowMs + DHAKA_OFFSET_MS);
-  const y = dhaka.getUTCFullYear();
-  const m = dhaka.getUTCMonth();
-  const d = dhaka.getUTCDate();
-  const startMs = Date.UTC(y, m, d, 0, 0, 0, 0) - DHAKA_OFFSET_MS;
-  const endMs = Date.UTC(y, m, d, 23, 59, 59, 999) - DHAKA_OFFSET_MS;
-  const dateKey = `${y}-${String(m + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
-  return {
-    dateKey,
-    startIso: new Date(startMs).toISOString(),
-    endIso: new Date(endMs).toISOString(),
-    startMs,
-    endMs,
-  };
-}
-
-export function getDateRangeIso(kind: DateFilterKind): { from?: string; to?: string } {
-  const dhaka = new Date(Date.now() + DHAKA_OFFSET_MS);
-  const y = dhaka.getUTCFullYear();
-  const m = dhaka.getUTCMonth();
-  const d = dhaka.getUTCDate();
-  if (kind === 'today') {
-    const start = new Date(Date.UTC(y, m, d, 0, 0, 0, 0) - DHAKA_OFFSET_MS);
-    return { from: start.toISOString() };
-  }
-  if (kind === 'week') {
-    const start = new Date(Date.UTC(y, m, d - 6, 0, 0, 0, 0) - DHAKA_OFFSET_MS);
-    return { from: start.toISOString() };
-  }
-  if (kind === 'month') {
-    const start = new Date(Date.UTC(y, m, 1, 0, 0, 0, 0) - DHAKA_OFFSET_MS);
-    return { from: start.toISOString() };
-  }
-  return {};
-}
-
-export function filterOrdersLocally(
-  orders: Order[],
-  params: OrdersQueryParams,
-  authScope?: OrdersAuthScope,
-): Order[] {
-  const { from } = getDateRangeIso(params.dateFilter);
-  const fromMs = from ? new Date(from).getTime() : 0;
-
-  const base = orders.filter((o) => {
-    if (o.deleted_at) return false;
-    if (authScope) {
-      if (!authScope.isOwner) {
-        if (!authScope.userId || o.created_by !== authScope.userId) return false;
-      } else if (params.staffFilter && params.staffFilter !== 'all') {
-        if (o.created_by !== params.staffFilter) return false;
-      }
-    }
-    if (params.statusFilter !== 'all' && normalizeOrderStatus(o.status) !== params.statusFilter) return false;
-    if (params.sourceFilter !== 'all' && o.source !== params.sourceFilter) return false;
-    if (fromMs > 0 && new Date(o.created_at).getTime() < fromMs) return false;
-    return true;
-  });
-
-  if (!params.search.trim()) return base;
-  return filterAndSortOrdersBySearch(base, params.search);
-}
-
 const PAGE_SIZE = 30;
 const MIRROR_BATCH_SIZE = 500;
 const MIRROR_MAX_ORDERS = 5000;
-
-export function getStableTodayEndIso(): string {
-  return getDhakaTodayRange().endIso;
-}
 
 export function useAllCachedOrders(): Order[] {
   const { user, canViewAllOrders } = useResolvedAccess();
@@ -979,7 +929,7 @@ export async function syncFullOrdersMirror(
 
       // Flush first batch immediately so Status Counts & Analytics become 100% exact within ~100ms
       if (offset === 0 && mapped.length === MIRROR_BATCH_SIZE) {
-        const withPending = applyPendingActionsToOrders(mapped, syncSnapshot.pendingActions);
+        const withPending = applyPendingActionsToOrders(mapped, getSyncSnapshot().pendingActions);
         mergePageIntoOrdersMirror(userId, isOwner, withPending);
       }
 
@@ -991,7 +941,7 @@ export async function syncFullOrdersMirror(
 
     if (!hadError) {
       if (allRows.length > 0) {
-        const withPending = applyPendingActionsToOrders(allRows, syncSnapshot.pendingActions);
+        const withPending = applyPendingActionsToOrders(allRows, getSyncSnapshot().pendingActions);
         return setOrdersMirror(userId, isOwner, withPending);
       }
       if (offset === 0) {
@@ -999,7 +949,7 @@ export async function syncFullOrdersMirror(
       }
     }
     if (allRows.length > 0) {
-      const withPending = applyPendingActionsToOrders(allRows, syncSnapshot.pendingActions);
+      const withPending = applyPendingActionsToOrders(allRows, getSyncSnapshot().pendingActions);
       mergePageIntoOrdersMirror(userId, isOwner, withPending);
     }
     return getOrdersMirrorSnapshot(userId, isOwner);
@@ -1017,11 +967,11 @@ function getLocalFilteredOrdersPage(
   const mirror = getOrdersMirrorSnapshot(userId, authScope.isOwner);
   const combined = mergeOrdersWithPendingQueue(
     mirror,
-    syncSnapshot.pendingOrders,
+    getSyncSnapshot().pendingOrders,
     userId,
     authScope.isOwner,
   );
-  const withPendingActions = applyPendingActionsToOrders(combined, syncSnapshot.pendingActions);
+  const withPendingActions = applyPendingActionsToOrders(combined, getSyncSnapshot().pendingActions);
   const filtered = filterOrdersLocally(withPendingActions, params, authScope).sort((a, b) =>
     String(b.created_at || '').localeCompare(String(a.created_at || '')),
   );
@@ -1119,7 +1069,7 @@ async function fetchOrdersPage(
 
     updateSyncSnapshot({ lastSyncedAt: new Date().toISOString(), lastError: null });
     const rawItems = mapOrderRows(data);
-    const itemsWithPending = applyPendingActionsToOrders(rawItems, syncSnapshot.pendingActions);
+    const itemsWithPending = applyPendingActionsToOrders(rawItems, getSyncSnapshot().pendingActions);
 
     if (authScope.userId && itemsWithPending.length > 0) {
       mergePageIntoOrdersMirror(authScope.userId, authScope.isOwner, itemsWithPending);
@@ -1200,7 +1150,7 @@ export function useOrdersInfinite(params: OrdersQueryParams) {
       if (basePool.length === 0) return undefined;
 
       const filtered = filterOrdersLocally(
-        applyPendingActionsToOrders(basePool, syncSnapshot.pendingActions),
+        applyPendingActionsToOrders(basePool, getSyncSnapshot().pendingActions),
         {
           search: normalizedSearch,
           dateFilter: params.dateFilter,
@@ -1512,7 +1462,7 @@ function buildLocalCustomerLookup(
   const mirrorOrders = getOrdersMirrorSnapshot(userId, Boolean(canViewAllOrders));
   const combined = mergeOrdersWithPendingQueue(
     mirrorOrders,
-    syncSnapshot.pendingOrders,
+    getSyncSnapshot().pendingOrders,
     userId,
     Boolean(canViewAllOrders),
   );
@@ -1794,7 +1744,7 @@ export function useOrdersInRange(pFrom: string | null, pTo: string | null) {
           error = retry.error;
         }
         if (error) throw error;
-        const mapped = applyPendingActionsToOrders(mapOrderRows(data), syncSnapshot.pendingActions);
+        const mapped = applyPendingActionsToOrders(mapOrderRows(data), getSyncSnapshot().pendingActions);
         if (userId && mapped.length > 0) {
           mergePageIntoOrdersMirror(userId, canViewAllOrders, mapped);
         }
@@ -1970,10 +1920,10 @@ function recomputeSummaryCachesFromMirror(qc: QueryClient): void {
     if (!uid) continue;
 
     const mirror = getOrdersMirrorSnapshot(uid, isOwnerScope);
-    const effectiveOrders = applyPendingActionsToOrders(mirror, syncSnapshot.pendingActions);
+    const effectiveOrders = applyPendingActionsToOrders(mirror, getSyncSnapshot().pendingActions);
     const nextSummary = computeLocalSalesSummary({
       orders: effectiveOrders,
-      pendingOrders: syncSnapshot.pendingOrders,
+      pendingOrders: getSyncSnapshot().pendingOrders,
       pFrom,
       pTo,
       userId: uid,
@@ -2000,10 +1950,10 @@ function recomputeSummaryCachesFromMirror(qc: QueryClient): void {
     const pFrom = (key[3] as string | null | undefined) ?? null;
     const pTo = (key[4] as string | null | undefined) ?? null;
     const mirror = getOrdersMirrorSnapshot(uid, isOwnerScope);
-    const effectiveOrders = applyPendingActionsToOrders(mirror, syncSnapshot.pendingActions);
+    const effectiveOrders = applyPendingActionsToOrders(mirror, getSyncSnapshot().pendingActions);
     const nextProfit = computeLocalProfitSummary({
       orders: effectiveOrders,
-      pendingOrders: syncSnapshot.pendingOrders,
+      pendingOrders: getSyncSnapshot().pendingOrders,
       pFrom,
       pTo,
       userId: uid,
@@ -2298,7 +2248,7 @@ function findOrderInCaches(qc: QueryClient, orderId: string): Order | undefined 
     );
     if (mirrorHit) return mirrorHit;
   }
-  const pendingHit = syncSnapshot.pendingOrders.find((p) => `local-${p.client_id}` === orderId);
+  const pendingHit = getSyncSnapshot().pendingOrders.find((p) => `local-${p.client_id}` === orderId);
   if (pendingHit) return pendingPayloadToOptimisticOrder(pendingHit);
   return undefined;
 }
@@ -3313,464 +3263,13 @@ export function useUpdateOrderPayment() {
   });
 }
 
-export function useUpdateStaffDutySchedule() {
-  const qc = useQueryClient();
-  const { user, isOwner, perms, refreshProfile } = useResolvedAccess();
-  const canManageTeamDuty = isOwner || perms.manage_team_duty;
-
-  return useMutation({
-    onMutate: async (params: { staffId?: string; schedule: DutySchedule }) => {
-      const targetId = params.staffId || user?.id || '';
-      if (!targetId) return {};
-      const stamped: DutySchedule = {
-        ...params.schedule,
-        updatedAt: new Date().toISOString(),
-      };
-      writeLocalDutySchedule(targetId, stamped);
-
-      qc.setQueryData<StaffMember[]>(['staff_list'], (old) => {
-        if (!old) return old;
-        const next = old.map((s) => (s.id === targetId ? { ...s, duty_schedule: stamped } : s));
-        writeLocalJson('staff', next);
-        return next;
-      });
-
-      qc.setQueryData<AppSettings>(['settings'], (old) => {
-        if (!old) return old;
-        const next: AppSettings = {
-          ...old,
-          company: {
-            ...old.company,
-            duty_schedules: {
-              ...(old.company?.duty_schedules || {}),
-              [targetId]: stamped,
-            },
-          },
-        };
-        writeLocalJson('settings', next);
-        return next;
-      });
-
-      return { targetId, stamped };
-    },
-    mutationFn: async (params: { staffId?: string; schedule: DutySchedule }) => {
-      const targetId = params.staffId || user?.id || '';
-      if (!targetId) throw new Error('Staff ID is missing');
-      if (targetId !== user?.id && !canManageTeamDuty) {
-        throw new Error('আপনার সহকর্মীর ডিউটি শিফট পরিবর্তনের অনুমতি নেই');
-      }
-      const stamped: DutySchedule = {
-        ...params.schedule,
-        updatedAt: new Date().toISOString(),
-      };
-      writeLocalDutySchedule(targetId, stamped);
-
-      const curSettings = qc.getQueryData<AppSettings>(['settings']);
-      const baseCompany = curSettings?.company || {
-        name: 'SheVeils',
-        address: 'Dhaka, Bangladesh',
-        phone: '',
-      };
-
-      const queueOfflineDuty = async () => {
-        await enqueuePendingAppAction({
-          id: `app-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-          type: 'update_duty_schedule',
-          staffId: targetId,
-          schedule: stamped,
-          isOwner,
-          baseCompany,
-          createdAt: new Date().toISOString(),
-        });
-        await refreshPendingQueueStats();
-        return { staffId: targetId, schedule: stamped, syncedToDb: false };
-      };
-
-      if (!isSupabaseConfigured || !navigator.onLine) {
-        return queueOfflineDuty();
-      }
-
-      try {
-        const { error: rpcErr } = await supabase.rpc('update_staff_duty_schedule', {
-          p_staff_id: targetId,
-          p_schedule: stamped,
-        });
-
-        let syncedToDb = !rpcErr;
-
-        // Mirror into settings.company.duty_schedules when Owner updates (ensures live sync even before 008 migration)
-        if (isOwner) {
-          const { error: settingsErr } = await supabase
-            .from('settings')
-            .update({
-              company: {
-                ...baseCompany,
-                duty_schedules: {
-                  ...(baseCompany.duty_schedules || {}),
-                  [targetId]: stamped,
-                },
-              },
-            })
-            .eq('id', 1);
-          if (!settingsErr) syncedToDb = true;
-        }
-
-        if (rpcErr && !syncedToDb) {
-          if (isNetworkError(rpcErr)) {
-            return queueOfflineDuty();
-          }
-          const msg = String(rpcErr.message || '');
-          const isMissingMigration =
-            rpcErr.code === '42883' ||
-            rpcErr.code === '42703' ||
-            /update_staff_duty_schedule|duty_schedule|does not exist|Could not find the function/i.test(msg);
-          if (!isMissingMigration) {
-            throw new Error(msg);
-          }
-        }
-
-        return { staffId: targetId, schedule: stamped, syncedToDb };
-      } catch (err) {
-        if (isNetworkError(err)) {
-          return queueOfflineDuty();
-        }
-        throw err;
-      }
-    },
-    onSuccess: (_res, vars) => {
-      if (navigator.onLine) {
-        qc.invalidateQueries({ queryKey: ['staff_list'] });
-        qc.invalidateQueries({ queryKey: ['owner_activity_logs'] });
-        if (isOwner) qc.invalidateQueries({ queryKey: ['settings'] });
-        if (!vars.staffId || vars.staffId === user?.id) {
-          void refreshProfile();
-        }
-      }
-    },
-  });
-}
-
-export function useUpdateStaffAccess() {
-  const qc = useQueryClient();
-  const { user, isOwner, refreshProfile } = useAuth();
-
-  return useMutation({
-    onMutate: async (params: {
-      staffId: string;
-      position: string | null;
-      positionPreset: PositionPresetId;
-      permissions: Partial<StaffPermissions>;
-    }) => {
-      const nowIso = new Date().toISOString();
-      writeLocalStaffProfile(params.staffId, {
-        position: params.position,
-        position_preset: params.positionPreset,
-        permissions: params.permissions,
-        updatedAt: nowIso,
-      });
-
-      qc.setQueryData<StaffMember[]>(['staff_list'], (old) => {
-        if (!old) return old;
-        const next = old.map((s) =>
-          s.id === params.staffId
-            ? {
-                ...s,
-                position: params.position,
-                position_preset: params.positionPreset,
-                permissions: params.permissions,
-              }
-            : s,
-        );
-        writeLocalJson('staff', next);
-        return next;
-      });
-
-      qc.setQueryData<StaffMember[] | null>(['team_admin_list'], (old) => {
-        if (!old) return old;
-        return old.map((s) =>
-          s.id === params.staffId
-            ? {
-                ...s,
-                position: params.position,
-                position_preset: params.positionPreset,
-                permissions: params.permissions,
-              }
-            : s,
-        );
-      });
-
-      qc.setQueryData<AppSettings>(['settings'], (old) => {
-        if (!old) return old;
-        const next: AppSettings = {
-          ...old,
-          company: {
-            ...old.company,
-            staff_profiles: {
-              ...(old.company?.staff_profiles || {}),
-              [params.staffId]: {
-                position: params.position,
-                position_preset: params.positionPreset,
-                permissions: params.permissions,
-                updatedAt: nowIso,
-              },
-            },
-          },
-        };
-        writeLocalJson('settings', next);
-        return next;
-      });
-
-      return { nowIso };
-    },
-    mutationFn: async (params: {
-      staffId: string;
-      position: string | null;
-      positionPreset: PositionPresetId;
-      permissions: Partial<StaffPermissions>;
-    }) => {
-      if (!isOwner) throw new Error('Only owner can manage staff positions and permissions');
-      const nowIso = new Date().toISOString();
-      const curSettings = qc.getQueryData<AppSettings>(['settings']);
-      const baseCompany = curSettings?.company || {
-        name: 'SheVeils',
-        address: 'Dhaka, Bangladesh',
-        phone: '',
-      };
-
-      const queueOfflineAccess = async () => {
-        await enqueuePendingAppAction({
-          id: `app-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-          type: 'update_staff_access',
-          staffId: params.staffId,
-          position: params.position,
-          positionPreset: params.positionPreset,
-          permissions: params.permissions,
-          baseCompany,
-          createdAt: nowIso,
-        });
-        await refreshPendingQueueStats();
-        return { ...params, syncedToDb: false };
-      };
-
-      if (!isSupabaseConfigured || !navigator.onLine) {
-        return queueOfflineAccess();
-      }
-
-      try {
-        const { error: rpcErr } = await supabase.rpc('update_staff_access', {
-          p_staff_id: params.staffId,
-          p_position: params.position,
-          p_position_preset: params.positionPreset,
-          p_permissions: params.permissions,
-        });
-        let synced = !rpcErr;
-
-        // Dual-sync via settings.company.staff_profiles for live sync even before SQL 010 is executed
-        const { error: settingsErr } = await supabase
-          .from('settings')
-          .update({
-            company: {
-              ...baseCompany,
-              staff_profiles: {
-                ...(baseCompany.staff_profiles || {}),
-                [params.staffId]: {
-                  position: params.position,
-                  position_preset: params.positionPreset,
-                  permissions: params.permissions,
-                  updatedAt: nowIso,
-                },
-              },
-            },
-          })
-          .eq('id', 1);
-        if (!settingsErr) synced = true;
-
-        if (rpcErr && !synced) {
-          if (isNetworkError(rpcErr)) return queueOfflineAccess();
-          const msg = String(rpcErr.message || '');
-          const isMissingMig =
-            rpcErr.code === '42883' ||
-            rpcErr.code === '42703' ||
-            /update_staff_access|position|permissions|does not exist|Could not find/i.test(msg);
-          if (!isMissingMig) throw new Error(msg);
-        }
-
-        return { ...params, syncedToDb: synced };
-      } catch (err) {
-        if (isNetworkError(err)) return queueOfflineAccess();
-        throw err;
-      }
-    },
-    onSuccess: (_res, vars) => {
-      if (navigator.onLine) {
-        qc.invalidateQueries({ queryKey: ['staff_list'] });
-        qc.invalidateQueries({ queryKey: ['team_admin_list'] });
-        qc.invalidateQueries({ queryKey: ['settings'] });
-        qc.invalidateQueries({ queryKey: ['owner_activity_logs'] });
-        if (vars.staffId === user?.id) {
-          void refreshProfile();
-        }
-      }
-    },
-  });
-}
-
-export function useTeamMembersWithEmail(enabled = true) {
-  const { user, isOwner } = useAuth();
-  return useQuery<StaffMember[] | null>({
-    queryKey: ['team_admin_list'],
-    enabled: enabled && Boolean(user) && isOwner && isSupabaseConfigured,
-    staleTime: 60_000,
-    queryFn: async () => {
-      const { data, error } = await supabase.rpc('get_team_members_with_email');
-      if (error) {
-        const msg = String(error.message || '');
-        if (
-          error.code === '42883' ||
-          /get_team_members_with_email|Could not find the function|does not exist/i.test(msg)
-        ) {
-          return null;
-        }
-        throw new Error(msg);
-      }
-      return Array.isArray(data) ? (data as StaffMember[]) : null;
-    },
-  });
-}
-
-export function useMergeAndRemoveStaff() {
-  const { user, isOwner } = useAuth();
-  const qc = useQueryClient();
-
-  return useMutation({
-    mutationFn: async (params: { removeId: string; keepId?: string | null }) => {
-      if (!isOwner) throw new Error('Only owner can manage team members');
-      if (params.removeId === user?.id) {
-        throw new Error('Cannot remove your own active account');
-      }
-
-      const { error: rpcErr } = await supabase.rpc('merge_and_remove_staff', {
-        p_remove_id: params.removeId,
-        p_keep_id: params.keepId || null,
-      });
-
-      if (rpcErr) {
-        const msg = String(rpcErr.message || '');
-        const missingRpc =
-          rpcErr.code === '42883' ||
-          /merge_and_remove_staff|Could not find the function|does not exist/i.test(msg);
-        if (!missingRpc) {
-          throw new Error(msg);
-        }
-
-        // Direct fallback via Owner RLS if 009 migration hasn't been run yet
-        if (params.keepId && params.keepId !== params.removeId) {
-          const { error: createdErr } = await supabase
-            .from('orders')
-            .update({ created_by: params.keepId })
-            .eq('created_by', params.removeId);
-          if (createdErr) throw createdErr;
-
-          const { error: updatedErr } = await supabase
-            .from('orders')
-            .update({ updated_by: params.keepId })
-            .eq('updated_by', params.removeId);
-          if (updatedErr) throw updatedErr;
-        }
-
-        const { error: delErr } = await supabase
-          .from('staff')
-          .delete()
-          .eq('id', params.removeId);
-        if (delErr) throw delErr;
-      }
-
-      return params;
-    },
-    onSuccess: (res) => {
-      qc.setQueryData<StaffMember[]>(['staff_list'], (old) => {
-        if (!old) return old;
-        const next = old.filter((s) => s.id !== res.removeId);
-        writeLocalJson('staff', next);
-        return next;
-      });
-      qc.setQueryData<StaffMember[] | null>(['team_admin_list'], (old) => {
-        if (!old) return old;
-        return old.filter((s) => s.id !== res.removeId);
-      });
-      qc.invalidateQueries({ queryKey: ['staff_list'] });
-      qc.invalidateQueries({ queryKey: ['team_admin_list'] });
-      qc.invalidateQueries({ queryKey: ['orders'] });
-      qc.invalidateQueries({ queryKey: ['orders_range'] });
-      qc.invalidateQueries({ queryKey: ['sales_summary'] });
-      qc.invalidateQueries({ queryKey: ['owner_activity_logs'] });
-    },
-  });
-}
-
-export function useOwnerActivityLogs(limit = 60, enabled = true) {
-  const { user, isOwner } = useAuth();
-  return useQuery<OwnerActivityLog[]>({
-    queryKey: ['owner_activity_logs', limit],
-    enabled: enabled && Boolean(user) && isOwner && isSupabaseConfigured,
-    staleTime: 30_000,
-    queryFn: async () => {
-      if (!navigator.onLine) {
-        const cached = readLocalJson<OwnerActivityLog[]>('owner_activity_logs');
-        if (cached) return cached;
-      }
-      try {
-        const { data, error } = await supabase.rpc('get_owner_activity_logs', {
-          p_limit: limit,
-        });
-        if (!error && Array.isArray(data)) {
-          const rows = data as OwnerActivityLog[];
-          writeLocalJson('owner_activity_logs', rows);
-          return rows;
-        }
-        if (error) {
-          const msg = String(error.message || '');
-          const fallbackNeeded =
-            error.code === '42883' ||
-            error.code === '42803' ||
-            /get_owner_activity_logs|Could not find the function|does not exist|GROUP BY/i.test(msg);
-          if (!fallbackNeeded) throw new Error(msg);
-        }
-
-        // Pre-011 fallback from order_events
-        const { data: evRows, error: evErr } = await supabase
-          .from('order_events')
-          .select('id, order_id, staff_id, action, detail, created_at, orders(order_no, name)')
-          .order('created_at', { ascending: false })
-          .limit(limit);
-        if (evErr) throw evErr;
-
-        const staffMap = getCachedStaffMap();
-        const mapped: OwnerActivityLog[] = (evRows || []).map((row) => {
-          const r = row as Record<string, unknown>;
-          const ord = (r.orders as { order_no?: number; name?: string } | null) || null;
-          const sid = typeof r.staff_id === 'string' ? r.staff_id : null;
-          return {
-            id: `order-${String(r.id)}`,
-            category: 'order',
-            action: String(r.action || 'updated'),
-            actor_name: (sid && staffMap.get(sid)) || 'System',
-            target_name: ord?.name || null,
-            order_no: ord?.order_no ?? null,
-            detail: (r.detail as Record<string, unknown> | null) || {},
-            created_at: String(r.created_at || ''),
-          };
-        });
-        writeLocalJson('owner_activity_logs', mapped);
-        return mapped;
-      } catch (err) {
-        const cached = readLocalJson<OwnerActivityLog[]>('owner_activity_logs');
-        if (cached && isNetworkError(err)) return cached;
-        throw err;
-      }
-    },
-  });
-}
+export {
+  useMergeAndRemoveStaff,
+  useOwnerActivityLogs,
+  useTeamMembersWithEmail,
+  useUpdateStaffAccess,
+  useUpdateStaffDutySchedule,
+} from './appData/teamHooks';
 
 // ============================================================================
 // Global Sync Function + Realtime Hook (mount ONCE in Layout shell only)
@@ -3857,7 +3356,7 @@ export function useRealtimeAndOfflineSync() {
     void refreshPendingQueueStats().then(() => {
       if (!active) return;
       if (
-        syncSnapshot.pendingCount > 0 &&
+        getSyncSnapshot().pendingCount > 0 &&
         navigator.onLine &&
         userId &&
         staffId &&
@@ -3869,7 +3368,7 @@ export function useRealtimeAndOfflineSync() {
 
     const onOnline = () => {
       updateSyncSnapshot({ online: true });
-      if (syncSnapshot.pendingCount > 0) {
+      if (getSyncSnapshot().pendingCount > 0) {
         void syncNow();
       }
     };
@@ -3941,7 +3440,7 @@ export function useRealtimeAndOfflineSync() {
         }
         const [mapped] = applyPendingActionsToOrders(
           mapOrderRows([rowRecord]),
-          syncSnapshot.pendingActions,
+          getSyncSnapshot().pendingActions,
         );
         if (!mapped) return;
         if (eventType === 'INSERT') {
@@ -4045,6 +3544,13 @@ export function useRealtimeAndOfflineSync() {
         { event: 'UPDATE', schema: 'public', table: 'settings' },
         () => {
           qc.invalidateQueries({ queryKey: ['settings'] });
+        },
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'saved_messages' },
+        () => {
+          qc.invalidateQueries({ queryKey: ['saved_messages'] });
         },
       )
       .subscribe((status) => {

@@ -8,7 +8,7 @@ import {
   getOrderStatusLabel,
   normalizeOrderStatus,
 } from './orderStatus';
-import { saveTextFileNativeOrWeb } from './native';
+import { isNativeApp, saveTextFileNativeOrWeb } from './native';
 import { maskPhoneNumber } from './permissions';
 import { CATALOG_BRAND_SLOGAN } from './catalogExporter';
 import { PRINT_LOGO_DARK_DATA_URL } from './printLogo';
@@ -18,6 +18,7 @@ declare global {
     AndroidPrint?: {
       printHtml?: (html: string, jobName?: string) => void;
     };
+    __onSheVeilsPrintError?: (payload?: { message?: string }) => void;
   }
 }
 
@@ -27,6 +28,20 @@ export function hasNativePrintBridge(): boolean {
   } catch {
     return false;
   }
+}
+
+export function isEmbeddedIframe(): boolean {
+  try {
+    return typeof window !== 'undefined' && window.self !== window.top;
+  } catch {
+    return true;
+  }
+}
+
+export function shouldShowPrintPreviewModal(): boolean {
+  if (isNativeApp() && !hasNativePrintBridge()) return true;
+  if (!isNativeApp() && isEmbeddedIframe()) return true;
+  return false;
 }
 
 function esc(s: unknown): string {
@@ -308,40 +323,108 @@ export function buildOrdersPrintHtml(params: {
   </html>`;
 }
 
-export function printOrdersHtmlDirect(html: string, jobName = 'SheVeils-Order-Report'): boolean {
+export function printOrdersHtmlDirect(
+  html: string,
+  jobName = 'SheVeils-Order-Report',
+  onError?: (message: string) => void,
+): boolean {
+  if (!html || !html.trim()) {
+    onError?.('Print document is empty');
+    return false;
+  }
+
   if (hasNativePrintBridge()) {
-    window.AndroidPrint!.printHtml!(html, jobName);
-    return true;
+    window.__onSheVeilsPrintError = (payload) => {
+      const msg = payload?.message?.trim() || 'Android print failed';
+      try {
+        window.dispatchEvent(new CustomEvent('sheveils-print-error', { detail: msg }));
+      } catch {
+        // ignore
+      }
+      onError?.(msg);
+    };
+    try {
+      window.AndroidPrint!.printHtml!(html, jobName);
+      return true;
+    } catch (err) {
+      const msg = (err as Error)?.message || 'Android print failed';
+      onError?.(msg);
+      return false;
+    }
   }
 
   const iframe = document.createElement('iframe');
-  // Keep offscreen with real A4 width so browser paginates all rows properly without clipping
-  iframe.style.cssText = 'position:fixed;left:-10000px;top:0;width:794px;height:1123px;border:0;visibility:hidden;';
+  // Keep offscreen with real A4 width and opacity:0 (avoid visibility:hidden which some Chromium builds skip/blank when printing)
+  iframe.style.cssText = 'position:fixed;left:-10000px;top:0;width:794px;height:1123px;border:0;opacity:0;pointer-events:none;';
   document.body.appendChild(iframe);
   const win = iframe.contentWindow;
   const doc = win?.document;
-  if (!doc || !win) return false;
-  doc.open();
-  doc.write(html);
-  doc.close();
+  if (!doc || !win) {
+    if (iframe.parentNode) document.body.removeChild(iframe);
+    onError?.('Unable to open print frame');
+    return false;
+  }
+
+  try {
+    doc.open();
+    doc.write(html);
+    doc.close();
+  } catch (err) {
+    if (iframe.parentNode) document.body.removeChild(iframe);
+    onError?.((err as Error)?.message || 'Failed to prepare print preview');
+    return false;
+  }
+
   const cleanup = () => {
-    setTimeout(() => {
+    window.setTimeout(() => {
       if (iframe.parentNode) document.body.removeChild(iframe);
     }, 1000);
   };
   win.onafterprint = cleanup;
-  win.requestAnimationFrame(() => {
-    window.setTimeout(() => {
-      try {
-        win.focus();
-        win.print();
-      } finally {
-        window.setTimeout(() => {
-          if (iframe.parentNode) document.body.removeChild(iframe);
-        }, 60_000);
-      }
-    }, 30);
+
+  let printed = false;
+  const triggerPrint = () => {
+    if (printed) return;
+    printed = true;
+    try {
+      win.focus();
+      win.print();
+    } catch (err) {
+      onError?.((err as Error)?.message || 'Browser print failed');
+    } finally {
+      window.setTimeout(() => {
+        if (iframe.parentNode) document.body.removeChild(iframe);
+      }, 60_000);
+    }
+  };
+
+  const imgs = Array.from(doc.querySelectorAll<HTMLImageElement>('img'));
+  const hasPendingImg = imgs.some((img) => !img.complete);
+  if (!hasPendingImg) {
+    // Embedded base64 images are already decoded/complete — print synchronously inside the click gesture
+    triggerPrint();
+    return true;
+  }
+
+  const imgWait = Promise.all(
+    imgs.map((img) =>
+      img.complete
+        ? Promise.resolve()
+        : new Promise<void>((resolve) => {
+            img.addEventListener('load', () => resolve(), { once: true });
+            img.addEventListener('error', () => resolve(), { once: true });
+          }),
+    ),
+  );
+
+  const fallbackTimer = window.setTimeout(triggerPrint, 500);
+  void imgWait.then(() => {
+    window.clearTimeout(fallbackTimer);
+    win.requestAnimationFrame(() => {
+      triggerPrint();
+    });
   });
+
   return true;
 }
 
@@ -352,10 +435,12 @@ export function printOrdersTable(params: {
   searchQuery?: string;
   lang: Lang;
   maskPhone?: boolean;
-}): void {
-  const html = buildOrdersPrintHtml(params);
+  onError?: (message: string) => void;
+}): boolean {
+  const { onError, ...htmlParams } = params;
+  const html = buildOrdersPrintHtml(htmlParams);
   const stamp = new Date().toISOString().slice(0, 10);
-  printOrdersHtmlDirect(html, `SheVeils-Orders-${stamp}`);
+  return printOrdersHtmlDirect(html, `SheVeils-Orders-${stamp}`, onError);
 }
 
 export async function shareOrdersPrintSheetNative(params: {

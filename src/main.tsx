@@ -9,8 +9,11 @@ import { I18nProvider } from '@/i18n';
 import { ToastProvider } from '@/hooks/useToast';
 import { AuthProvider } from '@/hooks/useAuth';
 import { isNativeApp } from '@/lib/native';
+import { installGlobalErrorMonitor } from '@/lib/errorMonitor';
 import App from './App';
 import './index.css';
+
+installGlobalErrorMonitor();
 
 if (isNativeApp() || import.meta.env.DEV) {
   // Native APK bundles dist/ locally and Vite dev uses unbundled pre-deps; stale SWs cause React module mismatches

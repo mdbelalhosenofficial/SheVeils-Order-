@@ -20,6 +20,8 @@ import {
   parseOrderSearch,
   sanitizePostgrestToken,
 } from './orderSearch';
+import { getAllCustomerNotes } from './customerNotes';
+import { loadCustomStudioTemplates } from './studioCustomTemplates';
 import type { Order } from '@/types';
 
 /**
@@ -338,6 +340,8 @@ export async function exportFullBackup(
     sizes: sizes || [],
     settings: safeSettings,
     saved_messages: savedMessages || [],
+    customer_notes: getAllCustomerNotes(),
+    custom_templates: loadCustomStudioTemplates(),
   };
 
   if (isOwner) {

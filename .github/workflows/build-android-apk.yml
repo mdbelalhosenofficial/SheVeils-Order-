@@ -37,9 +37,17 @@ jobs:
           path: ~/.android/debug.keystore
           key: sheveils-android-debug-keystore-v1
 
-      - name: Install dependencies
+      - name: Setup Bun (for lockfile-pinned install)
+        if: hashFiles('bun.lock', 'bun.lockb') != ''
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install dependencies (pinned)
         run: |
-          if [ -f package-lock.json ]; then
+          if [ -f bun.lock ] || [ -f bun.lockb ]; then
+            bun install --frozen-lockfile
+          elif [ -f package-lock.json ]; then
             npm ci --legacy-peer-deps
           else
             npm install --legacy-peer-deps
@@ -47,6 +55,9 @@ jobs:
 
       - name: Type check
         run: npm run lint
+
+      - name: Run unit tests
+        run: npm test
 
       - name: Sync App Version from GitHub Tag or package.json
         run: |
@@ -73,7 +84,7 @@ jobs:
           if [ ! -d "android" ]; then
             npx cap add android
           fi
-          npx --yes @capacitor/assets generate --android --iconBackgroundColor '#eef3ff' --splashBackgroundColor '#eef3ff'
+          npx --yes @capacitor/assets generate --android --iconBackgroundColor '#f0f2f5' --splashBackgroundColor '#f0f2f5'
           npx cap sync android
 
       - name: Cache Gradle packages

@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
+  CheckCircle2,
   ArrowLeft,
   Download,
   Eraser,
@@ -10,6 +11,7 @@ import {
   RotateCcw,
   Scissors,
   Sparkles,
+  Trash2,
   Undo2,
   Upload,
 } from 'lucide-react';
@@ -20,10 +22,16 @@ import { saveOrShareDataUrl } from '@/lib/native';
 import { setStudioLaunchPayload } from '@/lib/studioBridge';
 import {
   cleanMaskEdges,
+  clearImglyModelCache,
+  getImglyCacheSummary,
+  getSavedImglyModel,
+  IMGLY_MODEL_APPROX_MB,
   preloadImglyLibrary,
   runImglyBackgroundRemoval,
+  saveImglyModel,
   type EdgeCleanStrength,
   type ImglyBgModel,
+  type ImglyCacheSummary,
 } from '@/lib/imglyBgRemove';
 import {
   isAndroidMlKitBgAvailable,
@@ -83,7 +91,16 @@ export default function BgRemovePage() {
 
   const mlKitAvailable = isAndroidMlKitBgAvailable();
   const [engine, setEngine] = useState<EngineKind>('isnet');
-  const [model, setModel] = useState<ImglyBgModel>('isnet_fp16');
+  const [model, setModel] = useState<ImglyBgModel>(() => getSavedImglyModel());
+  const [cacheSummary, setCacheSummary] = useState<ImglyCacheSummary>({
+    supported: true,
+    cachedModels: { isnet_quint8: false, isnet_fp16: false, isnet: false },
+    modelSizesMb: { ...IMGLY_MODEL_APPROX_MB },
+    totalBytes: 0,
+    entryCount: 0,
+    persisted: false,
+  });
+  const [confirmClearCache, setConfirmClearCache] = useState(false);
 
   const [fileName, setFileName] = useState('photo');
   const [sourceUrl, setSourceUrl] = useState<string | null>(null);
@@ -104,10 +121,35 @@ export default function BgRemovePage() {
   const [undoCount, setUndoCount] = useState(0);
   const [saving, setSaving] = useState(false);
 
-  // Pre-warm ISNet CDN module silently so first tap feels much faster
+  const refreshCacheSummary = useCallback(async (force = false) => {
+    const info = await getImglyCacheSummary(force);
+    setCacheSummary(info);
+  }, []);
+
+  // Pre-warm ISNet CDN module & install persistent Cache Storage interceptor early
   useEffect(() => {
     preloadImglyLibrary();
-  }, []);
+    void refreshCacheSummary();
+  }, [refreshCacheSummary]);
+
+  const handleSelectModel = (next: ImglyBgModel) => {
+    setModel(next);
+    saveImglyModel(next);
+    setConfirmClearCache(false);
+  };
+
+  const handleClearModelCache = async () => {
+    if (!confirmClearCache) {
+      setConfirmClearCache(true);
+      setTimeout(() => setConfirmClearCache(false), 4000);
+      return;
+    }
+    setConfirmClearCache(false);
+    await clearImglyModelCache();
+    await refreshCacheSummary(true);
+    triggerHaptic('light');
+    showToast(isBn ? 'সেভ করা AI মডেল মুছে ফেলা হয়েছে' : 'Saved AI models cleared');
+  };
 
   const compositePreview = useCallback(() => {
     const disp = displayCanvasRef.current;
@@ -205,6 +247,7 @@ export default function BgRemovePage() {
           );
           nextMask = res.maskDataUrl;
           setLastEngineUsed('isnet');
+          void refreshCacheSummary(true);
         }
 
         baseMaskDataUrlRef.current = nextMask;
@@ -221,7 +264,7 @@ export default function BgRemovePage() {
         setStatusMsg('');
       }
     },
-    [hydrateOrigAndMask, isBn, showToast],
+    [hydrateOrigAndMask, isBn, refreshCacheSummary, showToast],
   );
 
   const handleFilePick = async (file: File | undefined) => {
@@ -550,27 +593,93 @@ export default function BgRemovePage() {
           )}
 
           {engine === 'isnet' && (
-            <div className="grid grid-cols-3 gap-1.5">
-              {(
-                [
-                  { id: 'isnet_fp16', label: isBn ? 'নিখুঁত (fp16)' : 'Balanced' },
-                  { id: 'isnet_quint8', label: isBn ? 'দ্রুত (quint8)' : 'Fast' },
-                  { id: 'isnet', label: isBn ? 'সর্বোচ্চ (full)' : 'Max' },
-                ] as const
-              ).map((m) => (
-                <button
-                  key={m.id}
-                  type="button"
-                  onClick={() => setModel(m.id)}
-                  className={`h-8 rounded-lg border text-[11px] font-semibold cursor-pointer ${
-                    model === m.id
-                      ? 'bg-[#166241]/14 border-[#166241] text-[#166241] dark:text-emerald-300'
-                      : 'bg-[var(--bg)] border-[var(--border)] text-[var(--text-muted)]'
-                  }`}
-                >
-                  {m.label}
-                </button>
-              ))}
+            <div className="space-y-2">
+              <div className="grid grid-cols-3 gap-1.5">
+                {(
+                  [
+                    { id: 'isnet_fp16', label: isBn ? 'নিখুঁত (fp16)' : 'Balanced' },
+                    { id: 'isnet_quint8', label: isBn ? 'দ্রুত (quint8)' : 'Fast' },
+                    { id: 'isnet', label: isBn ? 'সর্বোচ্চ (full)' : 'Max' },
+                  ] as const
+                ).map((m) => {
+                  const isCached = Boolean(cacheSummary.cachedModels[m.id]);
+                  const mb = cacheSummary.modelSizesMb[m.id] || IMGLY_MODEL_APPROX_MB[m.id];
+                  return (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => handleSelectModel(m.id)}
+                      className={`py-1.5 px-1.5 rounded-lg border text-center cursor-pointer flex flex-col items-center justify-center gap-0.5 ${
+                        model === m.id
+                          ? 'bg-[#166241]/14 border-[#166241] text-[#166241] dark:text-emerald-300'
+                          : 'bg-[var(--bg)] border-[var(--border)] text-[var(--text-muted)]'
+                      }`}
+                    >
+                      <span className="text-[11px] font-semibold leading-tight">{m.label}</span>
+                      <span
+                        className={`text-[9.5px] font-medium leading-tight inline-flex items-center gap-0.5 ${
+                          isCached
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : 'text-[var(--text-muted)] opacity-80'
+                        }`}
+                      >
+                        {isCached ? (
+                          <>
+                            <CheckCircle2 className="w-2.5 h-2.5 shrink-0" />
+                            <span>{isBn ? 'সেভ আছে' : 'Saved'}</span>
+                          </>
+                        ) : (
+                          <span>~{mb} MB</span>
+                        )}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="flex items-center justify-between gap-2 px-0.5 text-[10.5px]">
+                <span className="text-[var(--text-muted)] inline-flex items-center gap-1.5 min-w-0">
+                  {cacheSummary.cachedModels[model] ? (
+                    <>
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                      <span className="truncate text-emerald-700 dark:text-emerald-300 font-medium">
+                        {isBn
+                          ? 'ফোনে সেভ আছে — আর ডাউনলোড লাগবে না'
+                          : 'Saved on device — no re-download'}
+                      </span>
+                    </>
+                  ) : (
+                    <span className="truncate">
+                      {isBn
+                        ? 'একবার ডাউনলোড হলে ফোনে স্থায়ীভাবে সেভ থাকবে'
+                        : 'Downloads once & stays saved on device'}
+                    </span>
+                  )}
+                </span>
+
+                {cacheSummary.totalBytes > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => void handleClearModelCache()}
+                    className={`px-2 py-0.5 rounded-md border text-[10px] font-semibold inline-flex items-center gap-1 shrink-0 cursor-pointer ${
+                      confirmClearCache
+                        ? 'bg-red-600 border-red-600 text-white'
+                        : 'bg-[var(--bg)] border-[var(--border)] text-[var(--text-muted)] hover:text-red-600'
+                    }`}
+                  >
+                    <Trash2 className="w-2.5 h-2.5" />
+                    <span>
+                      {confirmClearCache
+                        ? isBn
+                          ? 'নিশ্চিত?'
+                          : 'Sure?'
+                        : isBn
+                          ? `${Math.max(1, Math.round(cacheSummary.totalBytes / (1024 * 1024)))} MB মুছুন`
+                          : `Clear ${Math.max(1, Math.round(cacheSummary.totalBytes / (1024 * 1024)))} MB`}
+                    </span>
+                  </button>
+                )}
+              </div>
             </div>
           )}
         </section>
