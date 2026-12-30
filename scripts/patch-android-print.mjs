@@ -31,8 +31,12 @@ const parts = appVersion.split('.').map((n) => Number.parseInt(n, 10) || 0);
 const [maj = 3, min = 2, pat = 0] = parts;
 const runNumber = Number.parseInt(process.env.GITHUB_RUN_NUMBER || '', 10);
 const runOffset = Number.isFinite(runNumber) && runNumber > 0 ? Math.min(9999, runNumber) : 0;
-// 2 digits each for minor and patch + 4 digits for runOffset (strictly > earlier 30250040 scheme)
-const computedVersionCode = maj * 100000000 + min * 1000000 + pat * 10000 + runOffset;
+// Keep v3.x.x on the 300M series; if restarting versionName at v1.x/v2.x, start at 400M+
+// so Android never rejects installing over existing v3.x.x devices (INSTALL_FAILED_VERSION_DOWNGRADE).
+const computedVersionCode =
+  maj < 3
+    ? 400000000 + maj * 10000000 + min * 500000 + pat * 10000 + runOffset
+    : maj * 100000000 + min * 1000000 + pat * 10000 + runOffset;
 
 // 1. Patch AndroidManifest.xml with VIBRATE, INTERNET, REQUEST_INSTALL_PACKAGES, FileProvider, DutyAlarmReceiver, and ApkInstallReceiver
 const manifestPath = path.resolve(
